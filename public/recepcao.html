@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Painel da Recepção / Hostess — Booking Restaurantes</title>
+  <meta name="description" content="Gestão operacional de mesas, reservas, chegadas, agrupamentos e walk-in.">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/recepcao.css">
+</head>
+<body class="reception-dashboard">
+  <header class="rec-topbar">
+    <div class="rec-topbar-left">
+      <a class="brand" href="/principal.html">
+        <span class="brand-mark">⌖</span>
+        <span>Booking <small>RECEPCÃO</small></span>
+      </a>
+      <h1 id="restaurantTitle">Casa Assunção</h1>
+    </div>
+    <div class="rec-topbar-right">
+      <div class="rec-legend">
+        <span class="l-item"><span class="dot green"></span> Livre</span>
+        <span class="l-item"><span class="dot blue"></span> Reservada</span>
+        <span class="l-item"><span class="dot red"></span> Ocupada</span>
+        <span class="l-item"><span class="dot orange"></span> Conta</span>
+      </div>
+      <a href="/pulse-operacao.html" target="_blank" class="button small" style="background:var(--copper);border:0;color:#fff;text-decoration:none;font-weight:750">📊 Pulse Operação ↗</a>
+      <a href="/kds.html" target="_blank" class="button ghost small">Cozinha KDS ↗</a>
+      <a href="/garcom.html" target="_blank" class="button ghost small">Terminal Garçom ↗</a>
+    </div>
+  </header>
+
+  <main class="rec-main">
+    <div id="notice" role="status" aria-live="polite"></div>
+
+    <!-- Barra de Alertas Operacionais (Agrupamento e Conta Solicitada) -->
+    <div id="alertsContainer" class="alerts-container"></div>
+
+    <div class="rec-grid">
+      <!-- Coluna Principal: Mapa do Salão e Mesas -->
+      <section class="rec-map-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Salão & Mesas em Tempo Real</h2>
+            <p class="help">Contornos indicam o status ao vivo. Clique em uma mesa para ações rápidas (ocupar walk-in ou liberar):</p>
+          </div>
+          <button type="button" class="button primary small" id="btnRefresh">Atualizar Agora ⟳</button>
+        </div>
+
+        <div class="rec-map-canvas-container">
+          <div class="rec-map-canvas" id="recMapCanvas">
+            <!-- Mesas renderizadas dinamicamente -->
+          </div>
+        </div>
+
+        <!-- Detalhes da Mesa Selecionada -->
+        <div id="recSelectedTableCard" class="rec-selected-table-card" hidden>
+          <div class="sel-table-header">
+            <div>
+              <h3 id="recSelTableCode">Mesa 01</h3>
+              <p id="recSelTableSub">Área Interna · Capacidade: 4 pessoas</p>
+            </div>
+            <span id="recSelTableStatusPill" class="table-status-pill status-green">Livre</span>
+          </div>
+
+          <div class="sel-table-actions" id="recSelTableActions">
+            <!-- Ações contextuais: Ocupar Walk-in se verde, Liberar se vermelha/laranja -->
+          </div>
+        </div>
+      </section>
+
+      <!-- Coluna Lateral: Reservas do Dia e A Chegar -->
+      <aside class="rec-reservations-panel">
+        <div class="panel-header">
+          <h3>Reservas de Hoje</h3>
+          <span id="reservationsCountBadge" class="badge">0 reservas</span>
+        </div>
+
+        <div class="rec-reservations-list" id="recReservationsList">
+          <div class="empty-text">Nenhuma reserva agendada para hoje.</div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <!-- Modal para Entrada Rápida Walk-in (Cliente sem reserva) -->
+  <div id="walkInModal" class="rec-modal" hidden>
+    <div class="rec-modal-dialog">
+      <div class="rec-modal-head">
+        <h3 id="walkInModalTitle">Check-in Walk-in (Mesa --)</h3>
+        <button type="button" class="modal-close" id="btnCloseWalkInModal">×</button>
+      </div>
+      <p class="help">Registre a entrada imediata de clientes que chegaram sem reserva:</p>
+      <form id="walkInForm" onsubmit="event.preventDefault();">
+        <div class="field">
+          <label for="walkInCustName">Nome do Cliente / Identificação</label>
+          <input type="text" id="walkInCustName" placeholder="Ex: Cliente Balcão / João" required>
+        </div>
+        <div class="field">
+          <label for="walkInGuests">Número de Pessoas</label>
+          <input type="number" id="walkInGuests" value="2" min="1" max="20" required>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="button ghost" id="btnCancelWalkIn">Cancelar</button>
+          <button type="submit" class="button primary" id="btnConfirmWalkIn">Ocupar Mesa Agora ✓</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/recepcao.js"></script>
+</body>
+</html>
+

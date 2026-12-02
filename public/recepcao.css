@@ -1,0 +1,346 @@
+/* ==========================================================================
+   ESTILOS DO PAINEL DA RECEPÇÃO / HOSTESS (ETAPA 2)
+   ========================================================================== */
+
+.reception-dashboard {
+  background: #f1f5f9;
+  color: #0f172a;
+  min-height: 100vh;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.rec-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #ffffff;
+  padding: 0.85rem 1.5rem;
+  border-bottom: 1px solid #e2e8f0;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+}
+
+.rec-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+}
+
+.rec-topbar-left h1 {
+  font-size: 1.25rem;
+  margin: 0;
+  color: #0f172a;
+}
+
+.rec-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.rec-legend {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #475569;
+  background: #f8fafc;
+  padding: 0.35rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+}
+
+.l-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.l-item .dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.dot.green { background: #16a34a; }
+.dot.blue { background: #0284c7; }
+.dot.red { background: #dc2626; }
+.dot.orange { background: #f59e0b; }
+
+.rec-main {
+  flex: 1;
+  padding: 1.25rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+/* Alertas Operacionais */
+.alerts-container {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.alert-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.alert-banner.alert-bill {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+
+.alert-banner.alert-grouping {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+}
+
+/* Layout Grid */
+.rec-grid {
+  display: grid;
+  grid-template-columns: 1fr 380px;
+  gap: 1.25rem;
+  flex: 1;
+}
+
+@media (max-width: 950px) {
+  .rec-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.rec-map-panel, .rec-reservations-panel {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.03);
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1rem;
+}
+
+.panel-header h2, .panel-header h3 {
+  margin: 0;
+  font-size: 1.15rem;
+  color: #0f172a;
+}
+
+.rec-map-canvas-container {
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+  overflow: auto;
+  padding: 1rem;
+  margin-bottom: 1rem;
+}
+
+.rec-map-canvas {
+  position: relative;
+  width: 100%;
+  min-width: 600px;
+  height: 440px;
+  background: #ffffff;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+}
+
+/* Mesas do Painel da Recepção */
+.rec-table-btn {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 62px;
+  min-height: 62px;
+  padding: 6px;
+  border-radius: 10px;
+  background: #ffffff;
+  border-width: 3px;
+  border-style: solid;
+  cursor: pointer;
+  box-shadow: 0 2px 5px rgba(0,0,0,0.06);
+  transition: all 0.15s;
+}
+
+.rec-table-btn.status-green {
+  border-color: #16a34a;
+  color: #166534;
+}
+.rec-table-btn.status-blue {
+  border-color: #0284c7;
+  color: #075985;
+  background: #f0f9ff;
+}
+.rec-table-btn.status-red {
+  border-color: #dc2626;
+  color: #991b1b;
+  background: #fef2f2;
+}
+.rec-table-btn.status-orange {
+  border-color: #f59e0b;
+  color: #b45309;
+  background: #fffbeb;
+  animation: pulse-orange 1.5s infinite;
+}
+
+@keyframes pulse-orange {
+  0% { transform: translate(-50%, -50%) scale(1); }
+  50% { transform: translate(-50%, -50%) scale(1.05); }
+  100% { transform: translate(-50%, -50%) scale(1); }
+}
+
+.rec-table-btn.is-active {
+  outline: 3px solid #6366f1;
+  outline-offset: 3px;
+}
+
+.rec-table-btn .tbl-code {
+  font-weight: 800;
+  font-size: 0.9rem;
+}
+
+.rec-table-btn .tbl-info {
+  font-size: 0.72rem;
+  color: #64748b;
+}
+
+/* Detalhes da Mesa Selecionada */
+.rec-selected-table-card {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 1rem 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.sel-table-header h3 {
+  margin: 0 0 0.2rem;
+  font-size: 1.15rem;
+}
+
+.sel-table-header p {
+  margin: 0;
+  font-size: 0.85rem;
+  color: #64748b;
+}
+
+.table-status-pill {
+  padding: 3px 10px;
+  border-radius: 12px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.table-status-pill.status-green { background: #dcfce7; color: #166534; }
+.table-status-pill.status-blue { background: #e0f2fe; color: #0369a1; }
+.table-status-pill.status-red { background: #fee2e2; color: #991b1b; }
+.table-status-pill.status-orange { background: #fef3c7; color: #92400e; }
+
+/* Lista de Reservas do Dia */
+.rec-reservations-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-height: calc(100vh - 220px);
+  overflow-y: auto;
+}
+
+.res-item-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 0.85rem 1rem;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.9rem;
+  transition: all 0.15s;
+}
+
+.res-item-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.03);
+}
+
+.res-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.res-guest-name {
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.res-item-meta {
+  color: #64748b;
+  font-size: 0.82rem;
+}
+
+.res-item-grouping {
+  background: #eff6ff;
+  border-left: 3px solid #0284c7;
+  padding: 0.35rem 0.6rem;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  color: #1e40af;
+  font-weight: 600;
+}
+
+/* Modais */
+.rec-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  z-index: 1000;
+}
+
+.rec-modal-dialog {
+  background: #ffffff;
+  border-radius: 14px;
+  padding: 1.5rem;
+  max-width: 440px;
+  width: 100%;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.15);
+}
+
+.rec-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.5rem;
+}
+
+.rec-modal-head h3 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+

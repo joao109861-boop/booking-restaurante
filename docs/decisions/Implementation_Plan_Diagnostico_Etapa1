@@ -1,0 +1,153 @@
+# Booking Restaurantes — Diagnóstico, Especificação e Relatório de Execução da Etapa 1
+
+> [!NOTE]
+> **Status da Etapa 1: Concluída e Operacional.**
+> Este documento consolida o diagnóstico inicial, as decisões arquiteturais tomadas e o estado atual de todas as entregas funcionais, banco de dados, APIs e interfaces web responsivas implementadas no projeto.
+
+---
+
+## 1. Documentos e Referências Técnicas Utilizadas
+
+Pasta oficial do projeto: `D:\ANTIGRAVITY-PROJETOS\Restaurante`.
+
+| Documento / Artefato | Situação | Utilização no Projeto |
+|---|---|---|
+| `Plano de Implementação.docx` | ✅ Lido e aplicado | Definição da arquitetura multi-tenant, princípios de negócio e visão dos módulos. |
+| `Planilha_Banco_de_Dados_Tecnico.xlsx` | ✅ 16 abas lidas e modeladas | Dicionário de dados, normalização em snake_case, chaves compostas e regras de validação. |
+| `Planilha_Cadastro_Restaurante.xlsx` | ✅ 9 abas lidas e modeladas | Regras de validação em pt-BR, formato E.164 (+595), categorias e limites de capacidade. |
+| `catalogo_pizzas_completo.csv` | ✅ 120 itens integrados | 56 sabores de pizzas, 14 tamanhos, 8 formatos, 16 tipos/espessuras de massa e 25 bordas/recheios. |
+| `booking_restaurantes_ingredientes_base_inicial_BRL.csv` | ✅ 205 ingredientes integrados | Catálogo de insumos com especificações, preços de referência em BRL e unidades de consumo. |
+| `Referencias Visuais/brand-board.png` | ✅ Identidade visual aplicada | Cores (#0F2A26, #E67E22, #F7F3E9, #2F2E2E), tipografia (Montserrat + Inter) e componentes pílula. |
+| `Referencias Visuais` (plantas e ícones) | ✅ SVGs integrados | Renderização de mesas redondas, quadradas, altas e padrão (2, 4 e 6 assentos). |
+
+---
+
+## 2. Arquitetura do Sistema e Decisões de Engenharia
+
+- **Runtime & Servidor:** Node.js v25 nativo (`node:http`, `node:fs`, `node:crypto`) sem dependência de frameworks externos pesados, garantindo máxima performance e carregamento instantâneo.
+- **Banco de Dados:** SQLite nativo com integridade referencial ativa (`PRAGMA foreign_keys = ON;`), chaves primárias UUID e suporte a transações ACID (`booking-restaurantes.sqlite` / `database.sqlite`).
+- **Front-end:** HTML5 semântico, CSS3 com variáveis customizadas (Design Tokens) e Vanilla JavaScript modular (ES Modules), com zero etapa de build ou transpilação.
+- **Mapas e Geolocalização:** Leaflet.js integrado localmente para marcação do alfinete do restaurante e exibição do mapa de localização.
+- **Segurança e Isolamento Multi-tenant:** Todas as tabelas dependentes possuem chave estrangeira composta vinculada ao `restaurant_id`, assegurando isolamento estrito entre restaurantes no próprio banco.
+
+---
+
+## 3. Modelo de Dados Implementado (Tabelas e Relacionamentos)
+
+```mermaid
+erDiagram
+  restaurants ||--o{ restaurant_cuisines : tem
+  cuisines ||--o{ restaurant_cuisines : classifica
+  restaurants ||--o{ restaurant_hours : funciona
+  restaurants ||--o{ dining_areas : possui
+  dining_areas ||--o{ restaurant_tables : agrupa
+  table_types ||--o{ restaurant_tables : tipifica
+  restaurants ||--o{ product_categories : possui
+  product_categories ||--o{ products : agrupa
+  products ||--o{ product_images : ilustra
+  restaurants ||--o{ ingredients : possui
+  ingredient_categories ||--o{ ingredient_catalog : classifica
+  products ||--o{ recipe_items : compoe
+  ingredients ||--o{ recipe_items : usado_em
+  restaurants ||--o{ restaurant_media : divulga
+```
+
+### Principais Entidades e Campos:
+1. **`restaurants`**: `id` (UUID PK), `slug` (UQ), `name`, `legal_name`, `phone`, `social_url`, `address`, `city`, `neighborhood`, `lat`, `lng`, `price_range` (1-4), `status` (draft/published/paused), `timezone` ('America/Asuncion'), `currency_code` ('PYG').
+2. **`cuisines` & `restaurant_cuisines`**: 13 especialidades oficiais cadastradas globalmente com associação N:N por restaurante.
+3. **`restaurant_hours`**: horários por dia da semana (1-7), com suporte a turnos, fechamento integral e campo `notes`.
+4. **`dining_areas`**: áreas internas, externas ou terraço com ativação de climatização/aquecimento da área.
+5. **`restaurant_tables`**: mesas vinculadas à área e ao restaurante com coordenadas visuais (`layout_x`, `layout_y`), tipo de mesa (`table_type_id`), capacidade mínima/máxima e atributos **individuais e independentes** de `climate_controlled` e `heated`.
+6. **`table_types`**: catálogo de geometrias de mesas (Redonda / Quadrada, Alta / Standard, 2, 4 e 6 assentos) com identificadores para ícones SVG vetoriais.
+7. **`product_categories` & `products`**: categorias e pratos do cardápio com preço em PYG, status de disponibilidade e `sales_count` para ranqueamento de popularidade.
+8. **`product_images` & `restaurant_media`**: fotos e vídeos com suporte a moderação e upload direto em disco.
+9. **`ingredients` & `recipe_items`**: fichas técnicas completas com estimativa de custo de produção (CMV) com base nos insumos comprados.
+10. **`ingredient_catalog`**: 205 ingredientes de referência catalogados com preços em BRL e fatores de conversão de consumo.
+11. **`pizza_catalog_entries`**: catálogo estruturado contendo massas, formatos, tamanhos, bordas e recheios.
+
+---
+
+## 4. Telas e Interfaces Concluídas
+
+### 4.1 Painel Administrativo do Restaurante (`index.html` / `app.js`)
+- **Cadastro Completo:** Identificação, especialidades, contato (+595), localização manual e mapa com **marcador interativo (alfinete)** arrastável.
+- **Horários:** Grade de funcionamento semanal com turnos múltiplos e opção "fechado o dia todo".
+- **Editor Visual do Salão e Mesas:**
+  - Canvas interativo onde mesas são posicionadas visualmente por coordenadas `layout_x` e `layout_y`.
+  - Configuração individual de climatização e aquecimento por mesa (sem sobrescrever outras mesas).
+  - Remoção intuitiva de mesa tocando/clicando no botão `-` no mapa ou na lista, com persistência automática em segundo plano sem perda de rolagem da tela.
+- **Cardápio e Ficha Técnica:** Adição de pratos com fotos, ingredientes vinculados e cálculo automático de custo.
+- **Salvamento com Rascunho:** Exibição controlada de mensagens de confirmação sem recarregar desnecessariamente o topo da página.
+
+### 4.2 Portal de Descoberta e Busca (`principal.html` / `principal.js`)
+- **Filtro Avançado com Busca no Cardápio:**
+  - Campo de busca livre que pesquisa restaurantes pelo nome e pratos pelo cardápio.
+  - Filtros dinâmicos por Cidade, Bairro e Chips de Especialidades.
+- **Layout Adaptativo (Desktop & Mobile):**
+  - **Desktop:** Layout de 2 colunas com lista de restaurantes à esquerda e painel lateral com pratos encontrados ranqueados por `sales_count` (`🔥 Mais pedido`).
+  - **Mobile:** Bottom Sheet deslizante para navegação e visualização de pratos encontrados.
+- **Card do Restaurante:**
+  - Imagem de capa, nome, bairro e badge de deslocamento em minutos (`X Min de você`).
+  - Alinhamento horizontal elegante entre as tags de especialidades (`.card-tags`) e o botão compacto de ação (`Ver detalhes`).
+  - Barra de navegação inferior estilo aplicativo (Buscar, Reservas, Pedidos, Mapa).
+
+### 4.3 Página de Detalhes Públicos (`detalhe.html` / `detalhe.js`)
+- **Galeria Multimídia:** Carrossel/grade de fotos e vídeos com modal ampliado.
+- **Status em Tempo Real:** Indicador dinâmico de `Aberto agora` ou `Fechado agora` baseado no fuso horário do restaurante.
+- **Deslocamento e Rotas:** Botão modal **"Abrir com"** com redirecionamento direto para Uber, Bolt, MUV, Google Maps e Waze.
+- **Planta Interativa do Salão:** Visualização de mesas com ícones SVG fiéis (redondas, quadradas, altas), status simulado (Livre, Ocupada, Reservada) e tag de **previsão de liberação** (ex.: `25 min`) fixada nas mesas ocupadas.
+- **Personalizador Inteligente de Pizza (Substituição da seção redundante):**
+  - Eliminação completa da listagem redundante de 40 blocos antigos de opções.
+  - Banner no topo do cardápio: *"🍕 Monte sua Pizza Personalizada"* e botão *"Personalizar"* em cada pizza.
+  - **Fluxo em 5 Etapas no Modal / Bottom Sheet:**
+    1. **Tamanho:** Escolha da quantidade de fatias e limite de sabores permitidos.
+    2. **Sabores:** Seleção proporcional (1/1, 1/2, 1/3 ou 1/4) entre 56 sabores de pizzas salgadas, doces e com sorvete, com busca rápida.
+    3. **Formato e Massa:** Separação clara de Formato (redonda, calzone, etc.), Estilo da massa (Tradicional, Napolitana, etc.), Espessura (Fina, Média, Grossa) e Composição.
+    4. **Borda e Recheios:** Lógica condicional (1º escolhe o tipo da borda -> se com recheio, escolhe recheio Salgado ou Doce com seus respectivos sabores e valores adicionais).
+    5. **Resumo e Preço Final:** Cálculo do valor total em PYG em tempo real, botão de copiar resumo para WhatsApp e confirmação com gancho para o futuro Dashboard de Check-in.
+
+---
+
+## 5. Matriz de Inconsistências Iniciais vs. Soluções Implementadas
+
+| ID | Ponto Inicial | Solução Implementada |
+|---|---|---|
+| **D01** | Divergência de cor grafite | Padronizado no token oficial `--graphite: #2F2E2E`. |
+| **D05** | Coluna "Observações" de horários ausente no schema | Adicionada como coluna `notes` em `restaurant_hours`. |
+| **D07** | Formatação de telefone | Aceita com espaços (+595 981 000000) e grava normalizado. |
+| **L01** | Tipo de chave primária em aberto | Implementado UUID v4 nativo em todas as entidades. |
+| **L04** | Coordenadas parciais | Validação exige latitude e longitude preenchidas juntas. |
+| **L08** | API de mapas e geolocalização | Integrado Leaflet local com alfinete arrastável e modal de apps externos. |
+| **L14** | Formato de mesa e coordenadas | Integrado com coordenadas relativas e catálogo de ícones SVG `table_types`. |
+| **BUG-01** | Conflito de climatização/aquecimento nas mesas | Separado em colunas exclusivas por mesa em `restaurant_tables`, corrigindo a persistência. |
+| **OPT-01** | Redundância de opções de pizza no cardápio | Eliminada a listagem repetitiva; criado o personalizador inteligente em 5 etapas no modal. |
+
+---
+
+## 6. Qualidade, Testes e Conformidade
+
+A suíte de testes automatizados (`node --test Restaurante/test/schema.test.js`) conta com **8 testes unitários e de integração com 100% de aprovação**:
+1. Verificação das 13 tabelas essenciais no SQLite.
+2. Integridade das 16 categorias e 205 opções de ingredientes em BRL.
+3. Regra de cálculo de CMV proporcional ao conteúdo comprado.
+4. Persistência e exclusão em cascata de restaurante e mesas.
+5. Independência e isolamento dos atributos de climatização e aquecimento de mesas.
+6. Consulta pública de salão retornando coordenadas de layout e ícone de mesa.
+7. Suporte a ranking por `sales_count` e busca pelo cardápio.
+8. Integridade do catálogo completo de pizzas (Tamanho, Formato, Massa, Bordas e Recheios).
+
+---
+
+## 7. Status do Projeto e Próximos Passos (Transição para a Etapa 2)
+
+```
+[Etapa 1: Núcleo de Cadastro, Descoberta e Personalização]  ==> CONCLUÍDA (100%)
+[Etapa 2: Tempo Real, Reservas e Dashboard de Check-in]     ==> PRÓXIMA FASE
+[Etapa 3: KDS Cozinha, Garçom e Área do Cliente]            ==> PLANEJADA
+[Etapa 4: Análise, CMV em Larga Escala e Inteligência]      ==> PLANEJADA
+```
+
+### Itens Prontos para a Etapa 2:
+- **Dashboard de Check-in do Cliente:** Permitir salvar a montagem da pizza personalizada para compras futuras e repetição de pedidos com 1 clique.
+- **Motor de Reservas:** Ativação da tela de reservas com bloqueio de mesa por data e horário no salão.
+- **Pedidos Online com Coleta:** Conexão do fluxo de personalização de pizzas com a geração de comandas para a cozinha.

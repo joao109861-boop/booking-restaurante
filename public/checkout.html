@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Checkout & Pagamento da Mesa — Booking Restaurantes</title>
+  <meta name="description" content="Fechamento de comanda, divisão de conta entre pagantes e seleção de formas de pagamento.">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/checkout.css">
+</head>
+<body class="checkout-app">
+  <header class="checkout-header">
+    <div class="checkout-header-left">
+      <a id="btnBackOrigin" href="/mesa.html" class="button ghost small">← Voltar</a>
+      <div>
+        <h1 id="checkoutTitle">Checkout & Pagamento</h1>
+        <p id="checkoutTableSubtitle" class="checkout-sub">Carregando comanda da mesa...</p>
+      </div>
+    </div>
+    <div class="checkout-header-right">
+      <div id="checkoutStatusBadge" class="checkout-badge">Aguardando Pagamento</div>
+    </div>
+  </header>
+
+  <main class="checkout-container">
+    <div id="notice" role="status" aria-live="polite"></div>
+
+    <!-- TELA 1: FLUXO DE PAGAMENTO -->
+    <div id="checkoutMainFlow" class="checkout-flow-grid">
+      <!-- Coluna Esquerda: Resumo da Comanda e Itens Consumidos -->
+      <section class="checkout-card comanda-summary-card">
+        <div class="card-head">
+          <h3>🍽️ Itens da Comanda</h3>
+          <span id="itemsCountBadge" class="pill-badge">0 itens</span>
+        </div>
+
+        <div id="comandaItemsList" class="comanda-items-list">
+          <p class="empty-state">Carregando itens consumidos...</p>
+        </div>
+
+        <div class="comanda-total-box">
+          <div class="total-row">
+            <span>Total da Conta:</span>
+            <strong id="comandaTotalAmount">₲ 0</strong>
+          </div>
+          <div class="paid-row">
+            <span>Total Pago:</span>
+            <span id="comandaTotalPaid" class="amount-paid">₲ 0</span>
+          </div>
+          <div class="remaining-row">
+            <span>Saldo Restante:</span>
+            <strong id="comandaRemainingAmount" class="amount-remaining">₲ 0</strong>
+          </div>
+        </div>
+      </section>
+
+      <!-- Coluna Direita: Divisão e Processamento dos Pagamentos -->
+      <section class="checkout-card payment-process-card">
+        <!-- 1. Configuração de Divisão -->
+        <div class="division-config-section">
+          <div class="card-head">
+            <h3>👥 Divisão da Conta</h3>
+          </div>
+
+          <div class="split-type-toggle">
+            <button type="button" class="split-btn active" id="btnSplitEqual" data-split="equal">
+              ⚖️ Divisão Igualitária
+            </button>
+            <button type="button" class="split-btn" id="btnSplitCustom" data-split="custom">
+              ✏️ Valores Distintos
+            </button>
+          </div>
+
+          <div class="payers-counter-box">
+            <label class="counter-label" for="payersCountDisplay">Quantos pagantes irão dividir a conta?</label>
+            <div class="counter-controls">
+              <button type="button" class="counter-btn" id="btnDecrementPayer" aria-label="Diminuir pagantes">−</button>
+              <div class="counter-value" id="payersCountDisplay">1</div>
+              <button type="button" class="counter-btn" id="btnIncrementPayer" aria-label="Aumentar pagantes">+</button>
+            </div>
+            <p id="splitSummaryText" class="split-summary-text">Pagamento integral por 1 pessoa.</p>
+          </div>
+        </div>
+
+        <!-- 2. Pagante Ativo na Ordem de Pagamento -->
+        <div class="active-payer-section" id="activePayerSection">
+          <div class="payer-header-badge">
+            <span class="pulse-indicator"></span>
+            <h4 id="activePayerTitle">Pagante 1 de 1</h4>
+          </div>
+
+          <!-- Valor do Pagante -->
+          <div class="payer-amount-box">
+            <label id="payerAmountLabel" for="inputPayerAmount">Valor a pagar por este pagante:</label>
+            <div class="amount-input-wrapper">
+              <span class="currency-prefix" id="currencyPrefix">₲</span>
+              <input type="number" id="inputPayerAmount" min="1" step="1" class="payer-amount-input">
+            </div>
+            <div id="btnPayRemainingBox" hidden>
+              <button type="button" class="button secondary small full-width pay-remaining-btn" id="btnPayRemaining">
+                ⚡ Pagar Restante (<span id="payRemainingVal">₲ 0</span>)
+              </button>
+            </div>
+          </div>
+
+          <!-- Seleção da Forma de Pagamento -->
+          <div class="payment-methods-box">
+            <label>Selecione a forma de pagamento:</label>
+            <div class="payment-methods-grid">
+              <button type="button" class="method-card active" data-method="credit_card">
+                <span class="method-icon">💳</span>
+                <span class="method-name">Cartão de Crédito</span>
+              </button>
+              <button type="button" class="method-card" data-method="debit_card">
+                <span class="method-icon">💳</span>
+                <span class="method-name">Cartão de Débito</span>
+              </button>
+              <button type="button" class="method-card" data-method="cash">
+                <span class="method-icon">💵</span>
+                <span class="method-name">Dinheiro (Efectivo)</span>
+              </button>
+              <button type="button" class="method-card" data-method="pix_qr">
+                <span class="method-icon">📱</span>
+                <span class="method-name">PIX / QR Pago</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Botão para confirmar este pagante -->
+          <button type="button" class="button primary large full-width confirm-payer-btn" id="btnConfirmCurrentPayer">
+            ✓ Confirmar Pagamento do Pagante 1
+          </button>
+        </div>
+
+        <!-- 3. Histórico dos Pagamentos Concluídos -->
+        <div class="completed-payments-box" id="completedPaymentsBox" hidden>
+          <h4>Pagamentos Efetuados nesta Mesa</h4>
+          <div id="completedPaymentsList" class="completed-payments-list"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- TELA 2: SUCESSO & LIBERAÇÃO DA MESA (QUANDO O SALDO ZERA) -->
+    <div id="checkoutSuccessScreen" class="checkout-success-card" hidden>
+      <div class="success-icon-animated">🎉</div>
+      <h2>Conta 100% Paga e Quitada!</h2>
+      <p class="success-subtitle">O pagamento foi processado com sucesso. A mesa foi liberada no sistema para novos atendimentos.</p>
+
+      <div class="success-receipt-box" id="successReceiptBox">
+        <!-- Resumo preenchido dinamicamente -->
+      </div>
+
+      <div class="success-actions">
+        <button type="button" class="button primary large" id="btnFinishCheckout">
+          Concluir e Liberar Tablet
+        </button>
+        <p class="redirect-countdown">Redirecionando em <span id="countdownTimer">5</span> segundos...</p>
+      </div>
+    </div>
+  </main>
+
+  <script src="/checkout.js" type="module"></script>
+</body>
+</html>

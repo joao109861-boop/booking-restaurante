@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Restaurant Pulse — Dashboard Operacional</title>
+  <meta name="description" content="Dashboard operacional de movimento, ocupação, disponibilidade e popularidade gastronômica em tempo real.">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/pulse-operacao.css">
+</head>
+<body class="pulse-op-body">
+  <header class="pulse-topbar">
+    <div class="pulse-topbar-left">
+      <a class="brand" href="/principal.html">
+        <span class="brand-mark">⌖</span>
+        <span>Booking <small>PULSE OPERAÇÃO</small></span>
+      </a>
+      <div class="rest-selector-box">
+        <label for="restaurantSelect" class="visually-hidden">Selecionar restaurante</label>
+        <select id="restaurantSelect"></select>
+      </div>
+    </div>
+    <div class="pulse-topbar-right">
+      <a href="/recepcao.html" class="button ghost small" target="_blank">Recepção / Salão ↗</a>
+      <a href="/kds.html" class="button ghost small" target="_blank">Cozinha KDS ↗</a>
+      <a href="/index.html" class="button ghost small" target="_blank">Painel Admin ↗</a>
+    </div>
+  </header>
+
+  <main class="pulse-main">
+    <div id="notice" role="status" aria-live="polite"></div>
+
+    <!-- Header Operacional -->
+    <section class="pulse-hero">
+      <div class="pulse-hero-info">
+        <p class="eyebrow">INTELLIGENCE DASHBOARD</p>
+        <h1 id="restNameHeading">Carregando indicadores...</h1>
+        <p class="pulse-subtitle" id="restSubtitle">Visão integrada de ocupação física (IOD), disponibilidade e popularidade digital (IPR).</p>
+      </div>
+
+      <div class="pulse-hero-controls">
+        <div class="period-pills" role="group" aria-label="Período de consulta">
+          <button type="button" class="period-btn active" data-period="today">Hoje</button>
+          <button type="button" class="period-btn" data-period="week">Esta Semana</button>
+          <button type="button" class="period-btn" data-period="month">Este Mês</button>
+        </div>
+        <div class="pulse-live-pill" id="livePill">
+          <span class="pulse-live-dot"></span>
+          <span id="liveText">Ao vivo</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Grade de KPIs Operacionais -->
+    <section class="kpi-grid">
+      <article class="kpi-card" id="kpiIodAtualCard">
+        <div class="kpi-head">
+          <span class="kpi-label">IOD Atual (Momento)</span>
+          <span class="kpi-badge" id="kpiIodAtualBadge">...</span>
+        </div>
+        <div class="kpi-val-row">
+          <span class="kpi-value" id="kpiIodAtualVal">0%</span>
+          <span class="kpi-sub" id="kpiIodAtualSub">0 de 0 mesas ocupadas</span>
+        </div>
+        <div class="kpi-progress-track">
+          <div class="kpi-progress-bar" id="kpiIodAtualBar" style="width: 0%"></div>
+        </div>
+      </article>
+
+      <article class="kpi-card" id="kpiIodProjetadoCard">
+        <div class="kpi-head">
+          <span class="kpi-label">IOD Projetado (Pico)</span>
+          <span class="kpi-badge secondary" id="kpiIodProjetadoBadge">...</span>
+        </div>
+        <div class="kpi-val-row">
+          <span class="kpi-value" id="kpiIodProjetadoVal">0%</span>
+          <span class="kpi-sub" id="kpiIodProjetadoSub">Mesas comprometidas</span>
+        </div>
+        <div class="kpi-progress-track">
+          <div class="kpi-progress-bar" id="kpiIodProjetadoBar" style="width: 0%"></div>
+        </div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Disponibilidade</span>
+          <span class="kpi-tag" id="kpiMesasLivresTag">Mesas Livres</span>
+        </div>
+        <div class="kpi-val-row">
+          <span class="kpi-value green" id="kpiMesasLivresVal">0</span>
+          <span class="kpi-sub" id="kpiMesasLivresSub">Mesas prontas para reserva</span>
+        </div>
+        <p class="kpi-hint" id="kpiScarcityMessage">Calculando escassez...</p>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Engajamento Digital</span>
+          <span class="kpi-tag purple" id="kpiIprBadge">IPR</span>
+        </div>
+        <div class="kpi-val-row">
+          <span class="kpi-value purple" id="kpiIprScoreVal">0/100</span>
+          <span class="kpi-sub">Índice de Popularidade (IPR)</span>
+        </div>
+        <p class="kpi-hint">Baseado em buscas, views e conversão</p>
+      </article>
+    </section>
+
+    <!-- Métricas Secundárias -->
+    <section class="kpi-secondary-row">
+      <div class="sec-stat">
+        <span class="sec-label">Tempo Médio de Permanência</span>
+        <strong id="statDuration">85 min</strong>
+        <small>Base de reservas e pedidos</small>
+      </div>
+      <div class="sec-stat">
+        <span class="sec-label">Tempo de Preparação/Limpeza</span>
+        <strong id="statBuffer">15 min</strong>
+        <small>Intervalo de segurança entre mesas</small>
+      </div>
+      <div class="sec-stat">
+        <span class="sec-label">Taxa de No-Show</span>
+        <strong id="statNoShow">0%</strong>
+        <small>Reservas não comparecidas</small>
+      </div>
+      <div class="sec-stat">
+        <span class="sec-label">Precisão da Projeção</span>
+        <strong id="statAccuracy" class="green">92%</strong>
+        <small>Ocupação prevista vs. realizada</small>
+      </div>
+    </section>
+
+    <!-- Seção de Curva Horária e Picos -->
+    <div class="pulse-charts-grid">
+      <section class="chart-panel">
+        <div class="chart-panel-head">
+          <div>
+            <h2>Curva de Ocupação Horária (IOD)</h2>
+            <p class="help">Taxa de ocupação estimada ao longo do dia para dimensionamento de equipe e salão.</p>
+          </div>
+          <div class="chart-legend">
+            <span><span class="leg-color predicted"></span> Projeção</span>
+            <span><span class="leg-color actual"></span> Ocupação Real</span>
+          </div>
+        </div>
+        <div class="chart-container" id="hourlyChartContainer">
+          <!-- Barras geradas dinamicamente via JS -->
+        </div>
+      </section>
+
+      <aside class="recommendations-panel">
+        <div class="rec-panel-head">
+          <h2>Horários de Maior Movimento</h2>
+          <p class="help">Picos identificados pelo algoritmo:</p>
+        </div>
+        <div class="peak-list" id="peakList">
+          <!-- Picos gerados via JS -->
+        </div>
+
+        <div class="operational-notice-box">
+          <h4>💡 Recomendações do Pulse</h4>
+          <p id="pulseTipText">A ocupação atinge alta demanda no horário do jantar. Mantenha os tempos de liberação de mesa rigorosamente monitorados no painel da recepção.</p>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Painel de Configurações Operacionais por Estabelecimento -->
+    <section class="settings-panel">
+      <div class="settings-head">
+        <div>
+          <h2>Configuração dos Limites Operacionais do IOD</h2>
+          <p class="help">Personalize as faixas de ocupação, tolerâncias e tempos de preparação específicos deste restaurante.</p>
+        </div>
+        <button type="button" id="btnSaveSettings" class="button secondary">Salvar Configurações</button>
+      </div>
+
+      <form id="pulseSettingsForm" class="settings-form">
+        <div class="field-group">
+          <label for="threshTranquilo">Limite Máximo - Tranquilo (Verde) %
+            <input type="number" id="threshTranquilo" min="5" max="40" step="1" required>
+          </label>
+          <small class="field-hint">Padrão: 25% (Ocupação leve no salão)</small>
+        </div>
+
+        <div class="field-group">
+          <label for="threshModerado">Limite Máximo - Moderado (Amarelo) %
+            <input type="number" id="threshModerado" min="20" max="65" step="1" required>
+          </label>
+          <small class="field-hint">Padrão: 50% (Movimento moderado regular)</small>
+        </div>
+
+        <div class="field-group">
+          <label for="threshIntenso">Limite Máximo - Intenso (Vermelho) %
+            <input type="number" id="threshIntenso" min="50" max="95" step="1" required>
+          </label>
+          <small class="field-hint">Padrão: 80% (Acima disso, classifica como Alta Demanda / Roxo)</small>
+        </div>
+
+        <div class="field-group">
+          <label for="cleaningBuffer">Buffer de Limpeza e Preparação (Minutos)
+            <input type="number" id="cleaningBuffer" min="5" max="60" step="5" required>
+          </label>
+          <small class="field-hint">Tempo bloqueado entre uma reserva e outra</small>
+        </div>
+
+        <div class="field-group">
+          <label for="defaultDuration">Duração Padrão da Visita (Minutos)
+            <input type="number" id="defaultDuration" min="45" max="240" step="15" required>
+          </label>
+          <small class="field-hint">Permanência estimada do cliente na mesa</small>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <script src="/pulse-operacao.js" type="module"></script>
+</body>
+</html>
+

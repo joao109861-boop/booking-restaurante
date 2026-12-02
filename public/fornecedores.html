@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Booking Restaurantes — Cadeia de Fornecimento & Logística</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/fornecedores.css">
+</head>
+<body class="partners-page">
+  <header class="topbar">
+    <div class="topbar-left">
+      <a class="brand" href="/index.html">
+        <span class="brand-mark">⌖</span>
+        <span>Booking <small>SUPPLY CHAIN</small></span>
+      </a>
+    </div>
+    <div class="topbar-nav">
+      <a href="/index.html" class="button ghost small">← Painel do Restaurante</a>
+      <a href="/mesa.html" class="button ghost small">Salão & Mesas</a>
+      <a href="/reserva.html" class="button ghost small">Reservas</a>
+      <button type="button" class="button small" id="openNewPartnerBtn">+ Novo Parceiro</button>
+      <button type="button" class="button small secondary" id="openNewProductBtn">+ Cadastrar Insumo</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="notice" role="status" aria-live="polite"></div>
+
+    <section class="hero partners-hero">
+      <div class="hero-content">
+        <p class="eyebrow">CADEIA VERTICALIZADA • UPSTREAM B2B & LOGÍSTICA</p>
+        <h1>Gestão de Fornecedores, Compras e Logística</h1>
+        <p>Orquestre fornecedores especialistas e distribuidores, calcule a <strong>Cesta Ótima com frete</strong>, antecipe compras por reservas e controle o preço médio ponderado.</p>
+      </div>
+      <div class="hero-actions">
+        <label class="restaurant-select-label">
+          <span>Restaurante Selecionado:</span>
+          <select id="restaurantSelect"></select>
+        </label>
+      </div>
+    </section>
+
+    <!-- Navigation Tabs for Modules -->
+    <nav class="module-tabs" role="tablist">
+      <button type="button" class="mod-tab active" data-tab="tab-partners" role="tab" aria-selected="true">
+        <span class="tab-icon">👥</span> Parceiros & Fornecedores
+      </button>
+      <button type="button" class="mod-tab" data-tab="tab-catalog" role="tab" aria-selected="false">
+        <span class="tab-icon">📦</span> Catálogo de Insumos B2B
+      </button>
+      <button type="button" class="mod-tab" data-tab="tab-optimizer" role="tab" aria-selected="false">
+        <span class="tab-icon">⚡</span> Cesta Ótima & Frete
+      </button>
+      <button type="button" class="mod-tab" data-tab="tab-orders" role="tab" aria-selected="false">
+        <span class="tab-icon">📋</span> Pedidos Preditivos & WhatsApp
+      </button>
+      <button type="button" class="mod-tab" data-tab="tab-metrics" role="tab" aria-selected="false">
+        <span class="tab-icon">📊</span> Preço Médio & Sazonalidade
+      </button>
+    </nav>
+
+    <!-- TAB 1: PARCEIROS (Fornecedores, Entregadores, Motoristas) -->
+    <section id="tab-partners" class="tab-content active" role="tabpanel">
+      <!-- Stat Cards -->
+      <section class="stats-row" aria-label="Resumo de parceiros">
+        <div class="stat-card" data-filter="all">
+          <span class="stat-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          </span>
+          <div class="stat-info">
+            <strong class="stat-number" id="statTotal">0</strong>
+            <span class="stat-label">Total de Parceiros</span>
+          </div>
+        </div>
+        <div class="stat-card" data-filter="supplier">
+          <span class="stat-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7.5 4.27 9 5.15M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>
+          </span>
+          <div class="stat-info">
+            <strong class="stat-number" id="statSuppliers">0</strong>
+            <span class="stat-label">Fornecedores de Insumos</span>
+          </div>
+        </div>
+        <div class="stat-card" data-filter="delivery">
+          <span class="stat-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.5" cy="17.5" r="3.5"/><circle cx="18.5" cy="17.5" r="3.5"/><path d="M15 6h-3l-3 7h7.5l-1.5-7Z"/><path d="M12 17.5V13M9 13h9.5"/><path d="m19 9-2-3h3"/></svg>
+          </span>
+          <div class="stat-info">
+            <strong class="stat-number" id="statDeliveries">0</strong>
+            <span class="stat-label">Entregadores (Delivery)</span>
+          </div>
+        </div>
+        <div class="stat-card" data-filter="driver">
+          <span class="stat-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.5 2.8C2 10.9 2 11.2 2 11.5V16c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/><path d="M5 17H2"/></svg>
+          </span>
+          <div class="stat-info">
+            <strong class="stat-number" id="statDrivers">0</strong>
+            <span class="stat-label">Motoristas & Valet</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Controls & Filters -->
+      <section class="controls-card">
+        <div class="filter-tabs" id="typeFilterTabs">
+          <button type="button" class="tab-btn active" data-type="all">Todos (<span id="countAll">0</span>)</button>
+          <button type="button" class="tab-btn" data-type="supplier">Fornecedores (<span id="countSuppliers">0</span>)</button>
+          <button type="button" class="tab-btn" data-type="delivery">Entregadores (<span id="countDeliveries">0</span>)</button>
+          <button type="button" class="tab-btn" data-type="driver">Motoristas & Valet (<span id="countDrivers">0</span>)</button>
+        </div>
+        <div class="search-and-status">
+          <div class="search-box">
+            <input type="search" id="partnerSearch" placeholder="Buscar por fornecedor, documento, cidade, insumo ou frete...">
+          </div>
+          <select id="statusFilter" class="status-select">
+            <option value="all">Status: Todos</option>
+            <option value="active" selected>Apenas Ativos</option>
+            <option value="inactive">Apenas Inativos</option>
+          </select>
+        </div>
+      </section>
+
+      <!-- Partners Grid -->
+      <section class="partners-grid-section">
+        <div id="partnersGrid" class="partners-grid" aria-live="polite"></div>
+      </section>
+    </section>
+
+    <!-- TAB 2: CATÁLOGO DE INSUMOS DOS FORNECEDORES -->
+    <section id="tab-catalog" class="tab-content" role="tabpanel" hidden>
+      <div class="tab-header-row">
+        <div>
+          <h2>Tabela de Preços e Insumos por Fornecedor</h2>
+          <p class="section-desc">Mapeamento de insumos oferecidos por produtores e distribuidores. Permite identificar especialistas de 1 item e fornecedores gerais.</p>
+        </div>
+        <div class="tab-header-actions">
+          <select id="catalogSupplierFilter" class="filter-select">
+            <option value="">Todos os Fornecedores</option>
+          </select>
+          <input type="search" id="catalogSearch" placeholder="Filtrar insumo..." class="table-search">
+        </div>
+      </div>
+      <div class="table-responsive">
+        <table class="data-table" id="catalogTable">
+          <thead>
+            <tr>
+              <th>Insumo / Marca</th>
+              <th>Fornecedor</th>
+              <th>Unidade</th>
+              <th>Preço Unitário</th>
+              <th>Qtd. Mínima</th>
+              <th>Custo de Frete</th>
+              <th>Prazo</th>
+              <th>Ações</th>
+            </tr>
+          </thead>
+          <tbody id="catalogTableBody">
+            <!-- Dynamically injected -->
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 3: OTIMIZADOR DE CESTA ÓTIMA COM FRETE -->
+    <section id="tab-optimizer" class="tab-content" role="tabpanel" hidden>
+      <div class="optimizer-intro-card">
+        <div class="opt-badge">ALGORITMO DE MENOR CUSTO TOTAL</div>
+        <h2>Otimizador de Cesta Ótima de Compra</h2>
+        <p>Comprar cada item no fornecedor mais barato pode encarecer o pedido final devido à soma de múltiplos fretes. Este algoritmo testa todas as combinações (fornecedores especialistas vs. distribuidores consolidados) e entrega a <strong>divisão que minimiza a soma de Itens + Frete</strong>.</p>
+      </div>
+
+      <div class="optimizer-layout">
+        <!-- Input Basket -->
+        <div class="card opt-input-card">
+          <div class="card-head">
+            <h3>1. Itens Necessários para Cotação</h3>
+            <button type="button" class="button small ghost" id="addBasketItemBtn" style="display:inline-flex;align-items:center;gap:5px;">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+              Adicionar Item
+            </button>
+          </div>
+          <div id="basketItemsList" class="basket-items-list">
+            <!-- Dynamic rows -->
+          </div>
+          <button type="button" class="btn-add-basket-dashed" id="addBasketItemDashedBtn">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            Adicionar Novo Campo de Insumo
+          </button>
+          <div class="opt-actions">
+            <button type="button" class="button primary large" id="runOptimizerBtn">
+              ⚡ Calcular Menor Preço Total (Cesta Ótima)
+            </button>
+          </div>
+        </div>
+
+        <!-- Optimizer Output Plan -->
+        <div class="card opt-result-card" id="optResultCard">
+          <div class="card-head">
+            <h3>2. Resultado da Otimização</h3>
+            <span class="badge" id="optSavingsBadge">Pronto para cotar</span>
+          </div>
+          <div id="optResultContent">
+            <p class="placeholder-text">Selecione os insumos ao lado e clique em calcular para visualizar a combinação ótima recomendada.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: PEDIDOS PREDITIVOS & WHATSAPP -->
+    <section id="tab-orders" class="tab-content" role="tabpanel" hidden>
+      <!-- Predictive Suggestion Banner -->
+      <div class="predictive-card" id="predictiveCard">
+        <div class="pred-icon">🔮</div>
+        <div class="pred-info">
+          <div class="pred-tag">PLANEJAMENTO PREDITIVO (CLOSED-LOOP)</div>
+          <h3 id="predTitle">Previsão de Consumo Baseada em Reservas</h3>
+          <p id="predDesc">Calculando necessidade de matéria-prima cruzando reservas da semana e fichas técnicas...</p>
+        </div>
+        <div class="pred-actions">
+          <button type="button" class="button small secondary" id="applyPredictionBtn">Importar para Cesta Ótima</button>
+        </div>
+      </div>
+
+      <div class="tab-header-row">
+        <div>
+          <h2>Ordens de Compra & Notificações Mobile</h2>
+          <p class="section-desc">Acompanhe as ordens geradas, envie pedidos formatados em 1-clique via WhatsApp e realize a conferência cega no recebimento.</p>
+        </div>
+      </div>
+
+      <div class="orders-grid" id="ordersGrid">
+        <!-- Dynamically injected -->
+      </div>
+    </section>
+
+    <!-- TAB 5: MÉTRICAS & PREÇO MÉDIO PONDERADO -->
+    <section id="tab-metrics" class="tab-content" role="tabpanel" hidden>
+      <div class="metrics-summary-cards">
+        <div class="metric-card">
+          <span class="metric-label">Total de Ordens Faturadas</span>
+          <strong class="metric-val" id="metricTotalOrders">0</strong>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">Gasto Total com Insumos</span>
+          <strong class="metric-val" id="metricTotalSpend">0 PYG</strong>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">Gasto Total com Frete</span>
+          <strong class="metric-val" id="metricTotalFreight">0 PYG</strong>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">Impacto Médio do Frete</span>
+          <strong class="metric-val" id="metricFreightRatio">0%</strong>
+        </div>
+      </div>
+
+      <div class="tab-header-row">
+        <div>
+          <h2>Preço Médio Ponderado e Monitor de Sazonalidade</h2>
+          <p class="section-desc">Fórmula: <code>∑(Preço × Quantidade) ÷ ∑Quantidade</code>. O sistema sinaliza automaticamente quando o último preço praticado apresentar pico (&gt;15%) sobre a média histórica.</p>
+        </div>
+      </div>
+
+      <div class="table-responsive">
+        <table class="data-table" id="metricsTable">
+          <thead>
+            <tr>
+              <th>Insumo</th>
+              <th>Unidade</th>
+              <th>Qtd. Total</th>
+              <th>Gasto Total</th>
+              <th>Preço Médio Ponderado</th>
+              <th>Menor Preço</th>
+              <th>Maior Preço</th>
+              <th>Último Preço</th>
+              <th>Sazonalidade / Alerta</th>
+            </tr>
+          </thead>
+          <tbody id="metricsTableBody">
+            <!-- Dynamically injected -->
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL: CADASTRAR / EDITAR PARCEIRO -->
+  <div id="partnerModal" class="partner-modal" hidden role="dialog" aria-modal="true" aria-labelledby="partnerModalTitle">
+    <div class="partner-dialog">
+      <div class="partner-dialog-head">
+        <div>
+          <h3 id="partnerModalTitle">Cadastrar Novo Parceiro</h3>
+          <p class="help">Preencha os dados cadastrais, operacionais e de frete do parceiro.</p>
+        </div>
+        <button type="button" class="modal-close-btn" id="closePartnerModal" aria-label="Fechar">×</button>
+      </div>
+
+      <form id="partnerForm" class="partner-form">
+        <input type="hidden" name="id" id="partnerId">
+
+        <div class="form-row">
+          <label>
+            Tipo de Parceiro*
+            <select name="partner_type" id="partnerTypeSelect" required>
+              <option value="supplier">Fornecedor de Insumos / Alimentos</option>
+              <option value="delivery">Entregador (Delivery / Motoboy)</option>
+              <option value="driver">Motorista Executivo / Valet Parking</option>
+            </select>
+          </label>
+          <label>
+            Status
+            <select name="status" id="partnerStatusSelect">
+              <option value="active">Ativo</option>
+              <option value="inactive">Inativo</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label class="wide">
+            Nome Completo / Razão Social*
+            <input name="name" id="partnerNameInput" required placeholder="Ex.: Distribuidora Laticínios del Sol S.A.">
+          </label>
+        </div>
+
+        <div class="form-row two">
+          <label>
+            Nome Fantasia / Apelido
+            <input name="trade_name" placeholder="Ex.: Laticínios del Sol">
+          </label>
+          <label>
+            Documento (CPF / CNPJ / RUC / Cédula)
+            <input name="document_id" placeholder="Ex.: 80045612-3">
+          </label>
+        </div>
+
+        <div class="form-row two">
+          <label>
+            Telefone / WhatsApp*
+            <input name="phone" required placeholder="+595 981 123456 (Usado para disparo de pedidos)">
+          </label>
+          <label>
+            E-mail
+            <input name="email" type="email" placeholder="vendas@empresa.com">
+          </label>
+        </div>
+
+        <div class="form-row two">
+          <label>
+            Endereço
+            <input name="address" placeholder="Rua, número e complemento">
+          </label>
+          <label>
+            Cidade / Bairro
+            <input name="city" placeholder="Ex.: Assunção - Bairro Recoleta">
+          </label>
+        </div>
+
+        <!-- Campos Logísticos / Veículo (para entregadores e motoristas) -->
+        <fieldset class="form-fieldset" id="vehicleFieldset">
+          <legend>Dados do Veículo e Logística (Entregadores e Motoristas)</legend>
+          <div class="form-row two">
+            <label>
+              Tipo de Veículo / Modelo
+              <input name="vehicle_type" placeholder="Ex.: Moto Honda CG 160 ou Sedan Corolla">
+            </label>
+            <label>
+              Placa do Veículo
+              <input name="vehicle_plate" placeholder="Ex.: PY-MOT-402 ou ABC-990">
+            </label>
+          </div>
+        </fieldset>
+
+        <!-- Campos de Fornecimento & Frete (para fornecedores) -->
+        <fieldset class="form-fieldset" id="supplierFieldset">
+          <legend>Condições de Fornecimento & Frete Obrigatório</legend>
+          <label class="wide">
+            Categorias / Insumos Principais
+            <input name="categories_text" placeholder="Ex.: Queijos, Muçarela, Frios, Cogumelos, Carnes">
+          </label>
+          <div class="form-row three">
+            <label>
+              Custo de Frete (PYG)*
+              <input type="number" step="1000" name="freight_cost" id="partnerFreightInput" value="0" placeholder="Ex.: 25000">
+            </label>
+            <label>
+              Pedido Mínimo (PYG)
+              <input type="number" step="1000" name="min_order_value" value="0" placeholder="Ex.: 150000">
+            </label>
+            <label>
+              Frete Grátis Acima de (PYG)
+              <input type="number" step="1000" name="free_shipping_min" placeholder="Ex.: 400000">
+            </label>
+          </div>
+          <div class="form-row two">
+            <label>
+              Prazo de Entrega (Lead Time em dias)
+              <input type="number" name="lead_time_days" value="1" min="0" max="30">
+            </label>
+            <label>
+              Dias de Entrega da Semana
+              <input name="delivery_days" value="[1,2,3,4,5,6]" placeholder="Ex.: [1,2,3,4,5,6]">
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="form-row">
+          <label class="wide">
+            Observações Comerciais / Faturamento
+            <textarea name="notes" rows="2" placeholder="Ex.: Entregas matinais às terças e sextas. Faturado 15 dias no boleto."></textarea>
+          </label>
+        </div>
+
+        <div class="partner-form-actions">
+          <button type="button" class="button ghost" id="cancelPartnerBtn">Cancelar</button>
+          <button type="submit" class="button" id="savePartnerBtn">Salvar Parceiro</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: CADASTRAR / EDITAR INSUMO NO CATÁLOGO DO FORNECEDOR -->
+  <div id="productModal" class="partner-modal" hidden role="dialog" aria-modal="true" aria-labelledby="productModalTitle">
+    <div class="partner-dialog">
+      <div class="partner-dialog-head">
+        <div>
+          <h3 id="productModalTitle">Cadastrar Insumo no Catálogo</h3>
+          <p class="help">Vincule o insumo a um fornecedor para entrar na cotação de menor preço.</p>
+        </div>
+        <button type="button" class="modal-close-btn" id="closeProductModal" aria-label="Fechar">×</button>
+      </div>
+
+      <form id="productForm" class="partner-form">
+        <input type="hidden" name="id" id="productId">
+
+        <div class="form-row">
+          <label class="wide">
+            Fornecedor*
+            <select name="partner_id" id="prodPartnerSelect" required></select>
+          </label>
+        </div>
+
+        <div class="form-row two">
+          <label>
+            Nome do Insumo*
+            <input name="name" id="prodNameInput" required placeholder="Ex.: Queijo Muçarela Peça">
+          </label>
+          <label>
+            Marca / Origem
+            <input name="brand" placeholder="Ex.: Lactolanda ou Orgânico da Serra">
+          </label>
+        </div>
+
+        <div class="form-row three">
+          <label>
+            Unidade de Medida*
+            <select name="unit" id="prodUnitSelect" required>
+              <option value="kg">kg (Quilograma)</option>
+              <option value="g">g (Grama)</option>
+              <option value="l">l (Litro)</option>
+              <option value="un">un (Unidade)</option>
+              <option value="dz">dz (Dúzia)</option>
+              <option value="cx">cx (Caixa)</option>
+              <option value="pct">pct (Pacote)</option>
+            </select>
+          </label>
+          <label>
+            Preço Unitário (PYG)*
+            <input type="number" step="500" name="price" id="prodPriceInput" required placeholder="Ex.: 38000">
+          </label>
+          <label>
+            Qtd. Mínima
+            <input type="number" step="0.5" name="min_quantity" value="1" min="0.1">
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label class="wide">
+            Observações / Especificação Técnica
+            <input name="notes" placeholder="Ex.: Peça resfriada a vácuo de aprox. 4kg">
+          </label>
+        </div>
+
+        <div class="partner-form-actions">
+          <button type="button" class="button ghost" id="cancelProductBtn">Cancelar</button>
+          <button type="submit" class="button" id="saveProductBtn">Salvar Insumo</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: CONFERÊNCIA DE RECEBIMENTO (RECEBIMENTO CEGO) -->
+  <div id="checkOrderModal" class="partner-modal" hidden role="dialog" aria-modal="true" aria-labelledby="checkOrderTitle">
+    <div class="partner-dialog">
+      <div class="partner-dialog-head">
+        <div>
+          <h3 id="checkOrderTitle">Conferência de Entrega & Recebimento</h3>
+          <p class="help">Digite as quantidades reais entregues pelo fornecedor e registre divergências.</p>
+        </div>
+        <button type="button" class="modal-close-btn" id="closeCheckOrderModal" aria-label="Fechar">×</button>
+      </div>
+
+      <form id="checkOrderForm" class="partner-form">
+        <input type="hidden" id="checkOrderId">
+        <div id="checkOrderItemsList" class="check-items-list"></div>
+
+        <div class="form-row" style="margin-top:16px;">
+          <label class="wide">
+            Observações de Divergência / Estado dos Produtos
+            <textarea id="checkOrderDivergence" rows="2" placeholder="Ex.: Veio 1kg a menos de muçarela na pesagem real. Bacon conforme nota."></textarea>
+          </label>
+        </div>
+
+        <div class="partner-form-actions">
+          <button type="button" class="button ghost" id="cancelCheckBtn">Cancelar</button>
+          <button type="submit" class="button success" id="confirmCheckBtn">Concluir Conferência</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/fornecedores.js" type="module"></script>
+</body>
+</html>

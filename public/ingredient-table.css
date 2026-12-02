@@ -1,0 +1,12 @@
+@media (max-width:800px) {
+  .ingredient-table-head,
+  .ingredient-table-row {
+    grid-template-columns:minmax(0,2.05fr) minmax(38px,.58fr) minmax(64px,.9fr) minmax(40px,.58fr) 22px;
+    gap:4px;
+    padding:7px 0;
+  }
+  .ingredient-table-head { display:grid; font-size:9px; line-height:1.1; }
+  .ingredient-table-row input,
+  .ingredient-table-row select { min-width:0; font-size:11px; padding:4px 1px; }
+  .ingredient-table-row .remove-ingredient { position:static; width:22px; height:22px; font-size:16px; }
+}

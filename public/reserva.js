@@ -1,0 +1,892 @@
+// ==========================================================================
+// RESERVA DE MESA — CLIENT FLOW (ETAPA 2)
+// ==========================================================================
+
+const $ = id => document.getElementById(id);
+
+const urlParams = new URLSearchParams(location.search);
+const preselectedTableIds = urlParams.get('tables')?.split(',').filter(Boolean) || (urlParams.get('table_id') ? [urlParams.get('table_id')] : []);
+const preAdults = parseInt(urlParams.get('adults') || '0', 10);
+const preDate = urlParams.get('date');
+const preTime = urlParams.get('time');
+const preDuration = parseInt(urlParams.get('duration_min') || urlParams.get('duration') || '90', 10);
+
+const state = {
+  slug: urlParams.get('slug') || 'casa-assuncao',
+  step: 1,
+  restaurant: null,
+  date: preDate || new Date().toISOString().split('T')[0],
+  time: preTime || '20:00',
+  durationMin: preDuration > 0 ? preDuration : 90,
+  adults: preAdults > 0 ? preAdults : 2,
+  children: 0,
+  babies: 0,
+  maxCapacity: preAdults > 0 ? preAdults : 2,
+  tables: [],
+  selectedTables: [], // Array de mesas selecionadas (permite selecionar múltiplas mesas)
+  specialResources: [],
+  selectedResources: {}, // { resource_id: quantity }
+  groupingRequested: false,
+  groupingTarget: '',
+  specialNotes: '',
+  menuProducts: [],
+  cartDishes: [], // [{ product, quantity, notes }]
+  customer: {
+    name: '',
+    phone: '',
+    email: ''
+  },
+  confirmedReservation: null,
+  primaryTableToken: null
+};
+
+function formatCurrency(amount, currency = 'PYG') {
+  return `${Math.round(amount || 0).toLocaleString('pt-BR')} ${currency}`;
+}
+
+function notice(msg, isError = true) {
+  const n = $('notice');
+  if (!n) return;
+  n.innerHTML = msg ? `<div class="notice ${isError ? 'error' : 'success'}">${msg}</div>` : '';
+}
+
+// Inicialização dos Contadores de Convidados
+function initGuestCounters() {
+  document.querySelectorAll('.btn-counter').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.dataset.target;
+      const delta = parseInt(btn.dataset.delta, 10);
+      const input = $(targetId);
+      if (!input) return;
+      let val = parseInt(input.value || '0', 10) + delta;
+      const min = parseInt(input.min || '0', 10);
+      const max = parseInt(input.max || '30', 10);
+      if (val < min) val = min;
+      if (val > max) val = max;
+      input.value = val;
+
+      // Sincroniza estado
+      if (targetId === 'adultsCount') state.adults = val;
+      if (targetId === 'childrenCount') state.children = val;
+      if (targetId === 'babiesCount') state.babies = val;
+
+      const totalExpected = state.adults + state.children + state.babies;
+      if (targetId !== 'maxCapacityCount') {
+        state.maxCapacity = Math.max(state.maxCapacity, totalExpected);
+        if ($('maxCapacityCount')) $('maxCapacityCount').value = state.maxCapacity;
+      } else {
+        state.maxCapacity = Math.max(val, totalExpected);
+        input.value = state.maxCapacity;
+      }
+
+      updateStep1Summary();
+    });
+  });
+
+  if ($('adultsCount')) $('adultsCount').value = state.adults;
+  if ($('maxCapacityCount')) $('maxCapacityCount').value = state.maxCapacity;
+
+  const todayIso = new Date().toISOString().split('T')[0];
+  if ($('resDate')) {
+    $('resDate').value = state.date;
+    $('resDate').min = todayIso;
+    $('resDate').addEventListener('change', e => { state.date = e.target.value; });
+  }
+  if ($('resTime')) {
+    $('resTime').value = state.time;
+    $('resTime').addEventListener('change', e => { state.time = e.target.value; });
+  }
+  if ($('resDuration')) {
+    $('resDuration').value = state.durationMin;
+    $('resDuration').addEventListener('change', e => { state.durationMin = parseInt(e.target.value, 10); });
+  }
+
+  updateStep1Summary();
+}
+
+function updateStep1Summary() {
+  const total = state.adults + state.children + state.babies;
+  const guestSummary = $('summaryGuestCount');
+  if (guestSummary) {
+    guestSummary.textContent = `${total} ${total === 1 ? 'pessoa' : 'pessoas'} (${state.adults} adultos${state.children ? ', ' + state.children + ' crianças' : ''}${state.babies ? ', ' + state.babies + ' bebês' : ''})`;
+  }
+  const maxCap = $('summaryMaxCapacity');
+  if (maxCap) {
+    maxCap.textContent = state.maxCapacity;
+  }
+}
+
+// Navegação entre Passos (1 a 6)
+function setStep(newStep) {
+  state.step = newStep;
+  document.querySelectorAll('.res-step').forEach(btn => {
+    const s = parseInt(btn.dataset.step, 10);
+    btn.classList.toggle('active', s === newStep);
+    btn.classList.toggle('completed', s < newStep);
+  });
+
+  document.querySelectorAll('.res-step-pane').forEach((pane, idx) => {
+    pane.classList.toggle('active', idx + 1 === newStep);
+  });
+
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  if (newStep === 2) renderStep2Layout();
+  if (newStep === 3) renderSpecialResources();
+  if (newStep === 4) renderDishesCatalog();
+  if (newStep === 5) renderStep5Summary();
+}
+
+// Ícone SVG Geométrico das Mesas por Tipo
+function tableTypeIcon(key) {
+  const k = key || 'round-4';
+  const square = k.startsWith('square');
+  const count = Number(k.match(/-(\d)$/)?.[1] || 4);
+  const seats = {
+    2: [[27, 3], [27, 51]],
+    4: [[27, 3], [51, 27], [27, 51], [3, 27]],
+    6: [[27, 2], [47, 14], [47, 41], [27, 53], [7, 41], [7, 14]]
+  }[count] || [[27, 3], [51, 27], [27, 51], [3, 27]];
+  const surface = square
+    ? '<rect x="17" y="17" width="30" height="30" rx="3" fill="#ffffff" stroke="currentColor" stroke-width="3"/>'
+    : '<circle cx="32" cy="32" r="17" fill="#ffffff" stroke="currentColor" stroke-width="3"/>';
+  const chairs = seats.map(([x, y]) => `<rect x="${x}" y="${y}" width="10" height="10" rx="2" fill="currentColor"/>`).join('');
+  const high = k.includes('-high-') ? '<path d="M22 32h20M32 15v34" stroke="currentColor" stroke-width="2" stroke-dasharray="3 3"/>' : '';
+  return `<svg viewBox="0 0 64 64" aria-hidden="true">${surface}${chairs}${high}</svg>`;
+}
+
+// Alocação Automática e Disponibilidade de Mesas
+async function ensureTableAssigned() {
+  try {
+    const url = `/api/public/restaurants/${encodeURIComponent(state.slug)}/reservation-availability?date=${state.date}&time=${state.time}&adults=${state.adults}&children=${state.children}&babies=${state.babies}&duration_min=${state.durationMin}`;
+    const res = await fetch(url);
+    const data = await res.json();
+    if (!res.ok) return;
+
+    state.tables = data.tables || [];
+
+    // 1. Se vieram mesas pré-selecionadas na URL (ex: vindas do layout de detalhe.html)
+    if (preselectedTableIds.length > 0 && state.selectedTables.length === 0) {
+      state.selectedTables = state.tables.filter(t => preselectedTableIds.includes(t.id) && t.status_color === 'green');
+    }
+
+    // 2. Se nenhuma mesa estiver selecionada, seleciona a melhor mesa livre por padrão
+    if (state.selectedTables.length === 0 && state.tables.length > 0) {
+      const totalGuests = state.adults + state.children + state.babies;
+      const available = state.tables.filter(t => t.status_color === 'green');
+      const sorted = [...available].sort((a, b) => (a.capacity_max || 4) - (b.capacity_max || 4));
+      const bestFit = sorted.find(t => (t.capacity_max || 4) >= totalGuests) || sorted[sorted.length - 1] || state.tables[0];
+      if (bestFit && bestFit.status_color === 'green') {
+        state.selectedTables = [bestFit];
+      }
+    }
+  } catch (err) {
+    console.warn('Erro ao verificar disponibilidade de mesas:', err);
+  }
+}
+
+// Passo 2: Renderização Oficial das Áreas e Layout do Restaurante
+function renderStep2Layout() {
+  const container = $('step2AreasAndLayout');
+  if (!container) return;
+  container.innerHTML = '';
+
+  const data = state.restaurant;
+  if (!data) return;
+
+  const tables = data.tables || [];
+  const kinds = { indoor: 'Ambiente interno', outdoor: 'Ambiente externo', terrace: 'Terraço' };
+
+  // 1. Bloco de Áreas
+  if (data.areas?.length) {
+    const list = document.createElement('div');
+    list.className = 'area-list';
+    for (const area of data.areas) {
+      const item = document.createElement('div');
+      item.className = 'area-item';
+      const info = document.createElement('div');
+      const extras = [kinds[area.kind] || area.kind, area.climate_controlled ? 'Climatizado' : '', area.heated ? 'Aquecido' : ''].filter(Boolean).join(' · ');
+      info.innerHTML = `<strong>${area.name}</strong><br><small style="color:#64748b;">${extras}</small>`;
+      const seatsSpan = document.createElement('span');
+      seatsSpan.textContent = `${area.table_count || 0} mesa(s) · ${area.seats || 0} lugares`;
+      item.append(info, seatsSpan);
+      list.append(item);
+    }
+    container.append(list);
+  }
+
+  // 2. Tipos de Mesas
+  if (data.table_types?.length) {
+    const types = document.createElement('div');
+    types.className = 'option-values';
+    types.style.cssText = 'margin-top: 12px; margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 6px;';
+    for (const type of data.table_types) {
+      const span = document.createElement('span');
+      span.className = 'pill';
+      span.style.cssText = 'background: #f8fafc; border: 1px solid #cbd5e1; padding: 4px 10px; border-radius: 12px; font-weight: 600; font-size: 0.85rem;';
+      span.textContent = `${type.name} × ${type.count}`;
+      types.append(span);
+    }
+    container.append(types);
+  }
+
+  // 3. Layout com Zoom e Mesas Interativas Oficiais
+  if (data.layout_image_url) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'layout-viewport-wrapper';
+
+    const toolbar = document.createElement('div');
+    toolbar.className = 'layout-zoom-toolbar';
+    const zoomOut = document.createElement('button');
+    zoomOut.type = 'button';
+    zoomOut.className = 'zoom-btn';
+    zoomOut.textContent = '−';
+    zoomOut.title = 'Diminuir zoom';
+
+    const zoomLevel = document.createElement('span');
+    zoomLevel.className = 'zoom-level';
+    zoomLevel.textContent = '100%';
+
+    const zoomIn = document.createElement('button');
+    zoomIn.type = 'button';
+    zoomIn.className = 'zoom-btn';
+    zoomIn.textContent = '+';
+    zoomIn.title = 'Aumentar zoom';
+
+    const zoomReset = document.createElement('button');
+    zoomReset.type = 'button';
+    zoomReset.className = 'zoom-btn';
+    zoomReset.textContent = '↺';
+    zoomReset.title = 'Redefinir visualização';
+
+    toolbar.append(zoomOut, zoomLevel, zoomIn, zoomReset);
+    wrapper.append(toolbar);
+
+    const scrollPane = document.createElement('div');
+    scrollPane.className = 'layout-scroll-pane';
+    const canvas = document.createElement('div');
+    canvas.className = 'detail-layout-canvas';
+    let currentZoom = 100;
+
+    function applyZoom(newZoom) {
+      currentZoom = Math.min(250, Math.max(100, newZoom));
+      zoomLevel.textContent = `${currentZoom}%`;
+      canvas.style.width = currentZoom === 100 ? '100%' : `${currentZoom}%`;
+    }
+
+    zoomIn.addEventListener('click', (e) => { e.stopPropagation(); applyZoom(currentZoom + 25); });
+    zoomOut.addEventListener('click', (e) => { e.stopPropagation(); applyZoom(currentZoom - 25); });
+    zoomReset.addEventListener('click', (e) => {
+      e.stopPropagation();
+      applyZoom(100);
+      scrollPane.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
+    });
+
+    const img = document.createElement('img');
+    img.src = data.layout_image_url;
+    img.alt = 'Planta do salão';
+    img.loading = 'lazy';
+    canvas.append(img);
+
+    // Mapeia disponibilidade das mesas
+    const availabilityMap = new Map();
+    (state.tables || []).forEach(t => {
+      availabilityMap.set(t.id, t.status_color || (t.available ? 'green' : 'red'));
+    });
+
+    for (let i = 0; i < tables.length; i++) {
+      const table = tables[i];
+      if (table.layout_x == null || table.layout_y == null) continue;
+
+      const statusColor = availabilityMap.get(table.id) || (table.current_status === 'available' ? 'green' : (table.current_status === 'reserved' ? 'blue' : 'red'));
+      let statusClass = 'status-available';
+      let statusLabel = 'Disponível';
+      if (statusColor === 'blue') {
+        statusClass = 'status-reserved';
+        statusLabel = 'Reservada';
+      } else if (statusColor === 'red') {
+        statusClass = 'status-occupied';
+        statusLabel = 'Ocupada';
+      }
+
+      const marker = document.createElement('button');
+      marker.type = 'button';
+      marker.className = `detail-table-marker ${statusClass}`;
+      marker.style.left = `${Number(table.layout_x)}%`;
+      marker.style.top = `${Number(table.layout_y)}%`;
+      marker.title = `${table.table_code || 'Mesa'} — ${statusLabel} · Capacidade: ${table.capacity_max || 4} lug. (Toque para selecionar)`;
+      marker.setAttribute('aria-label', `${table.table_code || 'Mesa'} - ${statusLabel}`);
+      marker.innerHTML = tableTypeIcon(table.icon_key);
+      marker.setAttribute('data-table-id', table.id);
+
+      if (state.selectedTables.some(t => t.id === table.id)) {
+        marker.classList.add('is-selected', 'is-multi-selected');
+        const badge = document.createElement('span');
+        badge.className = 'table-select-badge';
+        badge.textContent = `${state.selectedTables.findIndex(t => t.id === table.id) + 1}`;
+        marker.append(badge);
+      }
+
+      marker.addEventListener('click', (e) => {
+        e.stopPropagation();
+
+        if (statusColor === 'red' || statusColor === 'blue') {
+          notice(`A mesa ${table.table_code || ''} está ${statusLabel.toLowerCase()} para o horário selecionado. Toque em uma mesa verde (disponível).`);
+          return;
+        }
+
+        const idx = state.selectedTables.findIndex(t => t.id === table.id);
+        if (idx >= 0) {
+          state.selectedTables.splice(idx, 1);
+          marker.classList.remove('is-selected', 'is-multi-selected');
+          marker.querySelector('.table-select-badge')?.remove();
+        } else {
+          state.selectedTables.push(table);
+          marker.classList.add('is-selected', 'is-multi-selected');
+          const badge = document.createElement('span');
+          badge.className = 'table-select-badge';
+          badge.textContent = `${state.selectedTables.length}`;
+          marker.append(badge);
+        }
+
+        // Atualiza numeração dos badges
+        state.selectedTables.forEach((t, j) => {
+          const btn = canvas.querySelector(`[data-table-id="${t.id}"]`);
+          const b = btn?.querySelector('.table-select-badge');
+          if (b) b.textContent = `${j + 1}`;
+        });
+
+        updateSelectedTablesDetailsUI();
+      });
+
+      canvas.append(marker);
+    }
+
+    scrollPane.append(canvas);
+    wrapper.append(scrollPane);
+    container.append(wrapper);
+  }
+
+  updateSelectedTablesDetailsUI();
+}
+
+function updateSelectedTablesDetailsUI() {
+  const details = $('selectedTableDetails');
+  const warning = $('mapSelectionWarning');
+  if (!details || !warning) return;
+
+  if (!state.selectedTables.length) {
+    details.hidden = true;
+    warning.hidden = false;
+    return;
+  }
+
+  details.hidden = false;
+  warning.hidden = true;
+
+  const totalCap = state.selectedTables.reduce((acc, t) => acc + (t.capacity_max || 4), 0);
+  const totalMin = state.selectedTables.reduce((acc, t) => acc + (t.capacity_min || 1), 0);
+  const codes = state.selectedTables.map(t => t.table_code || 'Mesa').join(' + ');
+  const areas = [...new Set(state.selectedTables.map(t => t.area_name || 'Salão'))].join(', ');
+
+  const badge = $('selTableBadge');
+  if (badge) badge.textContent = state.selectedTables.length === 1 ? 'Mesa Selecionada' : `${state.selectedTables.length} Mesas Selecionadas (Juntas)`;
+
+  if ($('selTableCode')) $('selTableCode').textContent = codes;
+  if ($('selTableArea')) $('selTableArea').textContent = `Capacidade combinada: ${totalMin} a ${totalCap} lugares · ${areas}`;
+
+  const tags = $('selTableTags');
+  if (tags) {
+    tags.innerHTML = '';
+    if (state.selectedTables.some(t => t.climate_controlled)) tags.innerHTML += '<span class="pill">Climatizado</span> ';
+    if (state.selectedTables.some(t => t.heated)) tags.innerHTML += '<span class="pill">Aquecido</span> ';
+    if (state.selectedTables.length > 1) {
+      tags.innerHTML += '<span class="pill" style="background:#eff6ff; color:#1d4ed8; border-color:#93c5fd;">Agrupamento Solicitado</span> ';
+      state.groupingRequested = true;
+      state.groupingTarget = `Agrupar mesas ${state.selectedTables.map(t => t.table_code).join(' e ')} para as ${state.time}`;
+    }
+  }
+
+  const btn3 = $('btnGoToStep3');
+  if (btn3) btn3.textContent = `Avançar com ${state.selectedTables.length === 1 ? 'esta Mesa' : state.selectedTables.length + ' Mesas'} →`;
+}
+
+// Passo 3: Recursos Especiais com Estoque Garantido
+function renderSpecialResources() {
+  const container = $('specialResourcesList');
+  container.innerHTML = '';
+
+  const resources = state.restaurant?.special_resources || [
+    { id: 'res-baby', resource_key: 'high_chair', name: 'Cadeira para Bebê (Cadeirão)', total_quantity: 4 },
+    { id: 'res-stroller', resource_key: 'stroller_space', name: 'Espaço para Carrinho de Bebê', total_quantity: 6 },
+    { id: 'res-wheelchair', resource_key: 'wheelchair_access', name: 'Acesso para Cadeira de Rodas / Acessibilidade', total_quantity: 8 }
+  ];
+
+  resources.forEach(r => {
+    const card = document.createElement('div');
+    card.className = 'resource-card';
+    const currentQty = state.selectedResources[r.id] || 0;
+
+    card.innerHTML = `
+      <div class="resource-card-info">
+        <span class="resource-name">${r.name}</span>
+        <span class="resource-stock">${r.total_quantity} disponíveis no restaurante</span>
+      </div>
+      <div class="counter-ctrls">
+        <button type="button" class="btn-counter res-ctrl" data-id="${r.id}" data-delta="-1">-</button>
+        <span id="qty-${r.id}" style="font-weight: 700; min-width: 20px; text-align: center;">${currentQty}</span>
+        <button type="button" class="btn-counter res-ctrl" data-id="${r.id}" data-delta="1">+</button>
+      </div>
+    `;
+
+    container.appendChild(card);
+  });
+
+  container.querySelectorAll('.res-ctrl').forEach(b => {
+    b.addEventListener('click', () => {
+      const id = b.dataset.id;
+      const delta = parseInt(b.dataset.delta, 10);
+      const resObj = resources.find(x => x.id === id);
+      let curr = state.selectedResources[id] || 0;
+      curr += delta;
+      if (curr < 0) curr = 0;
+      if (resObj && curr > resObj.total_quantity) curr = resObj.total_quantity;
+      state.selectedResources[id] = curr;
+      const span = document.getElementById(`qty-${id}`);
+      if (span) span.textContent = curr;
+    });
+  });
+
+  // Agrupamento
+  $('chkGrouping').checked = state.groupingRequested;
+  $('groupingFields').hidden = !state.groupingRequested;
+  $('chkGrouping').onchange = e => {
+    state.groupingRequested = e.target.checked;
+    $('groupingFields').hidden = !state.groupingRequested;
+    if (state.groupingRequested && !$('groupingTargetCode').value && state.selectedTable) {
+      $('groupingTargetCode').value = `Para a mesa ${state.selectedTable.table_code}, agendar com agrupamento para as ${state.time}`;
+    }
+  };
+  $('groupingTargetCode').value = state.groupingTarget;
+  $('groupingTargetCode').oninput = e => { state.groupingTarget = e.target.value; };
+  $('specialNotes').value = state.specialNotes;
+  $('specialNotes').oninput = e => { state.specialNotes = e.target.value; };
+}
+
+// Passo 4: Pratos Antecipados & Sinal
+function renderDishesCatalog() {
+  const dishesList = $('dishesList');
+  dishesList.innerHTML = '';
+
+  const menu = state.restaurant?.menu || [];
+  let allProducts = [];
+  menu.forEach(cat => {
+    (cat.products || []).forEach(p => {
+      allProducts.push({ ...p, category_name: cat.name });
+    });
+  });
+
+  if (!allProducts.length) {
+    dishesList.innerHTML = '<div style="padding: 1rem; color: #64748b;">Nenhum prato disponível no cardápio online.</div>';
+    return;
+  }
+
+  allProducts.forEach(prod => {
+    const card = document.createElement('div');
+    card.className = 'dish-card';
+    card.innerHTML = `
+      <div class="dish-info">
+        <h4>${prod.name}</h4>
+        <div class="dish-meta">
+          <span class="dish-price">${formatCurrency(prod.price, state.restaurant?.currency_code)}</span>
+          <span>⏱ ~25 min preparo</span>
+        </div>
+      </div>
+      <button type="button" class="button secondary small btn-add-dish" data-id="${prod.id}">+ Adicionar</button>
+    `;
+
+    card.querySelector('.btn-add-dish').addEventListener('click', () => {
+      addDishToCart(prod);
+    });
+
+    dishesList.appendChild(card);
+  });
+
+  updateCartView();
+}
+
+function addDishToCart(prod) {
+  const existing = state.cartDishes.find(item => item.product.id === prod.id);
+  if (existing) {
+    existing.quantity += 1;
+  } else {
+    state.cartDishes.push({ product: prod, quantity: 1, notes: '' });
+  }
+  updateCartView();
+}
+
+function updateCartView() {
+  const container = $('cartItems');
+  const totalsBox = $('cartTotalsBox');
+  container.innerHTML = '';
+
+  if (!state.cartDishes.length) {
+    container.innerHTML = '<div class="empty-cart-msg">Nenhum prato antecipado ainda. Você também pode pedir na mesa pelo Tablet ou com o Garçom.</div>';
+    totalsBox.hidden = true;
+    return;
+  }
+
+  totalsBox.hidden = false;
+  let subtotal = 0;
+
+  state.cartDishes.forEach((item, index) => {
+    const itemTotal = item.product.price * item.quantity;
+    subtotal += itemTotal;
+
+    const row = document.createElement('div');
+    row.className = 'cart-item-row';
+    row.innerHTML = `
+      <div>
+        <div class="cart-item-name">${item.quantity}x ${item.product.name}</div>
+        <small style="color: #64748b;">${formatCurrency(itemTotal, state.restaurant?.currency_code)}</small>
+      </div>
+      <button type="button" class="btn-remove-dish" title="Remover item" data-index="${index}">×</button>
+    `;
+
+    row.querySelector('.btn-remove-dish').addEventListener('click', () => {
+      state.cartDishes.splice(index, 1);
+      updateCartView();
+    });
+
+    container.appendChild(row);
+  });
+
+  const deposit = Math.round(subtotal * 0.30); // 30% sinal acordado
+  $('cartSubtotal').textContent = formatCurrency(subtotal, state.restaurant?.currency_code);
+  $('cartDeposit').textContent = formatCurrency(deposit, state.restaurant?.currency_code);
+}
+
+// Passo 5: Resumo e Confirmação
+function renderStep5Summary() {
+  $('sumRestName').textContent = state.restaurant?.name || 'Restaurante';
+  $('sumDateTime').textContent = `${state.date} às ${state.time} (${state.durationMin} min)`;
+  $('sumTable').textContent = state.selectedTables.length
+    ? state.selectedTables.map(t => `${t.table_code} (${t.area_name || 'Salão'} · até ${t.capacity_max || 4} lug.)`).join(', ')
+    : 'Mesa garantida';
+  $('sumGuests').textContent = `${state.adults} Adultos, ${state.children} Crianças, ${state.babies} Bebês (Máx. esperado: ${state.maxCapacity})`;
+
+  const specials = [];
+  const resources = state.restaurant?.special_resources || [];
+  for (const [rid, qty] of Object.entries(state.selectedResources)) {
+    if (qty > 0) {
+      const resObj = resources.find(r => r.id === rid);
+      specials.push(`${qty}x ${resObj ? resObj.name : 'Recurso'}`);
+    }
+  }
+  if (state.groupingRequested) {
+    specials.push(`Agrupamento: "${state.groupingTarget || 'Solicitado'}"`);
+  }
+  $('sumSpecials').textContent = specials.length ? specials.join(' · ') : 'Nenhum pedido especial';
+
+  if (state.cartDishes.length) {
+    const dishCount = state.cartDishes.reduce((a, b) => a + b.quantity, 0);
+    const subtotal = state.cartDishes.reduce((a, b) => a + (b.product.price * b.quantity), 0);
+    const deposit = Math.round(subtotal * 0.30);
+    $('sumDishes').textContent = `${dishCount} itens (${formatCurrency(subtotal, state.restaurant?.currency_code)})`;
+    $('sumDepositRow').hidden = false;
+    $('sumDeposit').textContent = `${formatCurrency(deposit, state.restaurant?.currency_code)} (Sinal para preparo)`;
+  } else {
+    $('sumDishes').textContent = 'Nenhum prato antecipado (pedir na mesa)';
+    $('sumDepositRow').hidden = true;
+  }
+}
+
+// Execução da Confirmação da Reserva
+async function submitReservation() {
+  notice('');
+  const custName = $('custName').value.trim();
+  const custPhone = $('custPhone').value.trim();
+  const custEmail = $('custEmail').value.trim();
+
+  if (!custName) { notice('Por favor, informe seu nome completo.'); return; }
+  if (!custPhone) { notice('Por favor, informe seu telefone de contato.'); return; }
+
+  if (!state.selectedTables.length) {
+    await ensureTableAssigned();
+  }
+
+  const resourcesPayload = [];
+  for (const [resource_id, quantity] of Object.entries(state.selectedResources)) {
+    if (quantity > 0) resourcesPayload.push({ resource_id, quantity });
+  }
+
+  const advanceDishesPayload = state.cartDishes.map(item => ({
+    product_id: item.product.id,
+    quantity: item.quantity,
+    unit_price: item.product.price,
+    notes: item.notes || '',
+    options_summary: ''
+  }));
+
+  const subtotal = state.cartDishes.reduce((a, b) => a + (b.product.price * b.quantity), 0);
+  const depositAmount = Math.round(subtotal * 0.30);
+
+  const payload = {
+    customer_name: custName,
+    customer_phone: custPhone,
+    customer_email: custEmail,
+    adults_count: state.adults,
+    children_count: state.children,
+    babies_count: state.babies,
+    capacity_max_expected: state.maxCapacity,
+    reservation_date: state.date,
+    reservation_time: state.time,
+    expected_duration_min: state.durationMin,
+    table_ids: state.selectedTables.map(t => t.id),
+    grouping_requested: state.groupingRequested,
+    grouping_target_table_code: state.groupingTarget,
+    special_notes: state.specialNotes,
+    resources: resourcesPayload,
+    advance_dishes: advanceDishesPayload,
+    deposit_amount: depositAmount
+  };
+
+  try {
+    $('btnConfirmReservation').disabled = true;
+    $('btnConfirmReservation').textContent = 'Confirmando reserva...';
+
+    const res = await fetch(`/api/public/restaurants/${encodeURIComponent(state.slug)}/reservations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Não foi possível confirmar a reserva.');
+
+    state.confirmedReservation = data.reservation;
+    const assigned = (data.tables && data.tables[0]) || state.selectedTables[0] || { table_code: 'Mesa Confirmada', area_name: 'Salão' };
+    state.primaryTableToken = assigned?.qr_code_token || 'mesa-01-token';
+
+    setupStep6Success(data.reservation, assigned);
+    setStep(6);
+  } catch (err) {
+    notice(err.message);
+  } finally {
+    $('btnConfirmReservation').disabled = false;
+    $('btnConfirmReservation').textContent = 'Confirmar Reserva Imediatamente ✓';
+  }
+}
+
+// Configura o Passo 6: "Estou a caminho" e QR Code de Check-in
+function setupStep6Success(reservation, table) {
+  $('resConfirmedId').textContent = reservation.id.slice(0, 8).toUpperCase();
+  $('resConfirmedTable').textContent = `${table.table_code} (${table.area_name || 'Salão'})`;
+  $('resConfirmedTime').textContent = `${reservation.reservation_date} às ${reservation.reservation_time} · ${reservation.adults_count} Adultos`;
+
+  // QR Code para check-in imediato na mesa
+  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(location.origin + '/mesa.html?token=' + state.primaryTableToken)}`;
+  $('qrPlaceholder').src = qrUrl;
+
+  // Link para Tablet
+  $('btnOpenTableTablet').href = `/mesa.html?token=${encodeURIComponent(state.primaryTableToken)}`;
+
+  // Botão "Estou a caminho"
+  const btnOnTheWay = $('btnOnTheWay');
+  btnOnTheWay.onclick = async () => {
+    try {
+      btnOnTheWay.disabled = true;
+      btnOnTheWay.textContent = 'Enviando aviso de deslocamento...';
+      const r = await fetch(`/api/public/reservations/${reservation.id}/on-the-way`, { method: 'POST' });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'Erro ao notificar.');
+
+      $('onTheWayStatus').innerHTML = '<span class="status-indicator-dot active"></span> <span>A caminho! A cozinha já iniciou o preparo dos seus pratos.</span>';
+      btnOnTheWay.className = 'button secondary';
+      btnOnTheWay.textContent = '✓ Previsão Confirmada (A Cozinha Foi Avisada)';
+      btnOnTheWay.disabled = true;
+    } catch (e) {
+      notice(e.message);
+      btnOnTheWay.disabled = false;
+      btnOnTheWay.textContent = '🚗 Estou a caminho! Iniciar preparo';
+    }
+  };
+
+  // Carregar mesas livres para possível troca
+  loadFreeTablesForSwitch();
+
+  // Check-in Simulado
+  $('btnSimulateCheckIn').onclick = async () => {
+    try {
+      const r = await fetch(`/api/public/tables/${state.primaryTableToken}/check-in`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reservation_id: reservation.id })
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'Erro no check-in.');
+
+      const fb = $('checkInFeedback');
+      fb.hidden = false;
+      fb.innerHTML = `✓ <strong>Check-in Realizado!</strong> Você está acomodado(a) na mesa ${table.table_code}. O cardápio digital do tablet está desbloqueado para pedidos.`;
+    } catch (e) {
+      notice(e.message);
+    }
+  };
+}
+
+// Carregar mesas livres para o select de troca
+async function loadFreeTablesForSwitch() {
+  const sel = $('selFreeTableSwitch');
+  sel.innerHTML = '<option value="">Selecione uma mesa verde livre...</option>';
+  try {
+    const res = await fetch(`/api/public/tables/${state.primaryTableToken}/status`);
+    const data = await res.json();
+    if (!res.ok) return;
+
+    const freeTables = data.free_tables_for_switch || [];
+    if (!freeTables.length) {
+      sel.innerHTML = '<option value="">Nenhuma outra mesa livre no momento</option>';
+      return;
+    }
+
+    freeTables.forEach(t => {
+      const opt = document.createElement('option');
+      opt.value = t.id;
+      opt.textContent = `${t.table_code} (${t.area_name}) — Até ${t.capacity_max} lugares`;
+      sel.appendChild(opt);
+    });
+
+    $('btnExecuteSwitch').onclick = async () => {
+      const targetId = sel.value;
+      if (!targetId) { notice('Selecione uma mesa para realizar a troca.'); return; }
+      try {
+        const swRes = await fetch(`/api/public/tables/${state.primaryTableToken}/switch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target_table_id: targetId })
+        });
+        const swData = await swRes.json();
+        if (!swRes.ok) throw new Error(swData.error || 'Não foi possível trocar de mesa.');
+
+        state.primaryTableToken = swData.new_qr_code_token;
+        $('resConfirmedTable').textContent = swData.new_table_code;
+        $('checkInFeedback').hidden = false;
+        $('checkInFeedback').textContent = swData.message;
+        notice('');
+        loadFreeTablesForSwitch();
+      } catch (err) {
+        notice(err.message);
+      }
+    };
+  } catch (e) {
+    console.warn('Erro ao carregar mesas livres:', e);
+  }
+}
+
+// Inicialização Geral da Página
+async function init() {
+  initGuestCounters();
+
+  // Navegação dos botões de avançar/voltar (fluxo em 6 passos)
+  $('btnGoToStep2').onclick = async () => {
+    notice('');
+    if ($('resDate')) state.date = $('resDate').value;
+    if ($('resTime')) state.time = $('resTime').value;
+    if ($('resDuration')) state.durationMin = parseInt($('resDuration').value, 10);
+    try {
+      await ensureTableAssigned();
+    } catch (e) {
+      console.warn('Erro ao alocar mesa:', e);
+    }
+    setStep(2);
+  };
+  $('btnBackToStep1').onclick = () => setStep(1);
+
+  $('btnGoToStep3').onclick = () => {
+    if (!state.selectedTables.length) {
+      notice('Por favor, selecione ao menos uma mesa no layout para prosseguir.');
+      return;
+    }
+    notice('');
+    setStep(3);
+  };
+  $('btnBackToStep2').onclick = () => setStep(2);
+
+  $('btnGoToStep4').onclick = () => {
+    state.specialNotes = $('specialNotes').value.trim();
+    if ($('chkGrouping').checked) {
+      state.groupingRequested = true;
+      state.groupingTarget = $('groupingTargetCode').value.trim() || 'Agrupamento de mesas solicitado';
+    } else {
+      state.groupingRequested = false;
+      state.groupingTarget = '';
+    }
+    setStep(4);
+  };
+  $('btnBackToStep3').onclick = () => setStep(3);
+
+  $('btnGoToStep5').onclick = () => setStep(5);
+  $('btnBackToStep4').onclick = () => setStep(4);
+  $('btnConfirmReservation').onclick = submitReservation;
+
+  document.querySelectorAll('.res-step').forEach(btn => {
+    btn.onclick = async () => {
+      const target = parseInt(btn.dataset.step, 10);
+      if (target <= state.step || state.confirmedReservation) {
+        setStep(target);
+      } else if (target === 2 && state.step === 1) {
+        if ($('resDate')) state.date = $('resDate').value;
+        if ($('resTime')) state.time = $('resTime').value;
+        if ($('resDuration')) state.durationMin = parseInt($('resDuration').value, 10);
+        try { await ensureTableAssigned(); } catch (_) {}
+        setStep(2);
+      }
+    };
+  });
+
+  // Carrega dados gerais do restaurante
+  try {
+    const res = await fetch(`/api/public/restaurants/${encodeURIComponent(state.slug)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao carregar restaurante.');
+
+    state.restaurant = data;
+    if (preselectedTableIds.length > 0 && data.tables) {
+      state.selectedTables = data.tables.filter(t => preselectedTableIds.includes(t.id));
+    }
+    $('restaurantName').textContent = data.name;
+    $('restaurantAddress').textContent = `${data.address || 'Endereço'}, ${data.neighborhood || ''} — ${data.city || 'Assunção'}`;
+    $('btnBackToDetail').href = `/detalhe.html?slug=${encodeURIComponent(state.slug)}`;
+
+    // Comodidades com ícones
+    if (data.amenities && data.amenities.length) {
+      renderAmenitiesBadges(data.amenities);
+    }
+  } catch (err) {
+    notice(err.message);
+  }
+}
+
+function renderAmenitiesBadges(amenities) {
+  const container = $('restaurantAmenities');
+  container.innerHTML = '';
+
+  const icons = {
+    kids_area: `<svg viewBox="0 0 24 24" class="amenity-svg" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="7" r="4"/><path d="M6 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><circle cx="17" cy="11" r="2"/></svg>`,
+    pet_friendly: `<svg viewBox="0 0 24 24" class="amenity-svg" fill="currentColor"><path d="M12 13c-2 0-3.5 1.5-3.5 3.5 0 1.3.8 2.4 1.9 2.8.5.2 1 .2 1.6.2.5 0 1.1 0 1.6-.2 1.1-.4 1.9-1.5 1.9-2.8 0-2-1.5-3.5-3.5-3.5zm-5-2a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm10 0a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM4.5 14a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6zm15 0a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6z"/></svg>`,
+    valet_parking: `<svg viewBox="0 0 24 24" class="amenity-svg" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="9" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="15" r="1"/></svg>`,
+    parking_lot: `<svg viewBox="0 0 24 24" class="amenity-svg" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 16V8h4a3 3 0 0 1 0 6H9"/></svg>`
+  };
+
+  amenities.forEach(a => {
+    const b = document.createElement('div');
+    b.className = 'res-amenity-badge';
+    b.title = a.description || a.name;
+    b.innerHTML = `${icons[a.amenity_key] || ''} <span>${a.name}</span>`;
+    container.appendChild(b);
+  });
+}
+
+init();
+

@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reserva de Mesa — Booking Restaurantes</title>
+  <meta name="description" content="Planejamento completo da visita: mesa no mapa, pratos antecipados, recursos especiais e check-in.">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/principal.css">
+  <link rel="stylesheet" href="/detalhe.css">
+  <link rel="stylesheet" href="/reserva.css">
+</head>
+<body class="discover reservation-page">
+  <header class="topbar">
+    <a class="brand" href="/principal.html">
+      <span class="brand-mark">⌖</span>
+      <span>Booking <small>RESTAURANTES</small></span>
+    </a>
+    <div class="topbar-actions">
+      <a id="btnBackToDetail" class="button ghost" href="/principal.html">← Voltar ao Restaurante</a>
+      <a class="button secondary small" href="/recepcao.html" target="_blank" title="Acessar painel da equipe">Painel Recepção ↗</a>
+    </div>
+  </header>
+
+  <main class="reservation-main">
+    <div id="notice" role="status" aria-live="polite"></div>
+
+    <!-- Cabeçalho do Restaurante e Comodidades -->
+    <header class="res-restaurant-header" id="resHeader">
+      <div class="res-restaurant-title-box">
+        <h1 id="restaurantName">Carregando restaurante...</h1>
+        <p id="restaurantAddress" class="res-address">...</p>
+      </div>
+      <!-- Comodidades Oficiais com Ícones -->
+      <div class="res-amenities-badges" id="restaurantAmenities">
+        <div class="res-amenity-badge" title="Espaço com brinquedos e monitores infantis">
+          <svg viewBox="0 0 24 24" class="amenity-svg" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M6 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><circle cx="17" cy="11" r="2"/></svg>
+          <span>Área Kids</span>
+        </div>
+        <div class="res-amenity-badge" title="Ambiente pet friendly acolhedor">
+          <svg viewBox="0 0 24 24" class="amenity-svg" fill="currentColor" aria-hidden="true"><path d="M12 13c-2 0-3.5 1.5-3.5 3.5 0 1.3.8 2.4 1.9 2.8.5.2 1 .2 1.6.2.5 0 1.1 0 1.6-.2 1.1-.4 1.9-1.5 1.9-2.8 0-2-1.5-3.5-3.5-3.5zm-5-2a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm10 0a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM4.5 14a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6zm15 0a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6z"/></svg>
+          <span>Área Pets</span>
+        </div>
+        <div class="res-amenity-badge" title="Serviço de manobrista oficial na recepção">
+          <svg viewBox="0 0 24 24" class="amenity-svg" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="9" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="15" r="1"/></svg>
+          <span>Valet</span>
+        </div>
+        <div class="res-amenity-badge" title="Estacionamento privativo e monitorado no local">
+          <svg viewBox="0 0 24 24" class="amenity-svg" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 16V8h4a3 3 0 0 1 0 6H9"/></svg>
+          <span>Estacionamento</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Indicador de Passos -->
+    <nav class="reservation-stepper" aria-label="Etapas da Reserva">
+      <button type="button" class="res-step active" data-step="1">
+        <span class="num">1</span>
+        <span class="label">Pessoas & Horário</span>
+      </button>
+      <button type="button" class="res-step" data-step="2">
+        <span class="num">2</span>
+        <span class="label">Escolher Mesa</span>
+      </button>
+      <button type="button" class="res-step" data-step="3">
+        <span class="num">3</span>
+        <span class="label">Pedidos Especiais</span>
+      </button>
+      <button type="button" class="res-step" data-step="4">
+        <span class="num">4</span>
+        <span class="label">Antecipar Pratos</span>
+      </button>
+      <button type="button" class="res-step" data-step="5">
+        <span class="num">5</span>
+        <span class="label">Confirmar</span>
+      </button>
+      <button type="button" class="res-step" data-step="6">
+        <span class="num">6</span>
+        <span class="label">A Caminho & Check-in</span>
+      </button>
+    </nav>
+
+    <!-- Conteúdo dos Passos -->
+    <div class="reservation-content-card">
+
+      <!-- PASSO 1: Data, Horário e Pessoas -->
+      <section id="step1" class="res-step-pane active">
+        <h2>1. Escolha a data, horário e estimativa de pessoas</h2>
+        <p class="res-instruction">Informe quem estará presente para recomendarmos a mesa ideal com segurança e conforto.</p>
+
+        <form id="step1Form" class="res-form-grid" onsubmit="event.preventDefault();">
+          <div class="field">
+            <label for="resDate">Data da Visita *</label>
+            <input type="date" id="resDate" required>
+          </div>
+          <div class="field">
+            <label for="resTime">Horário Previsto *</label>
+            <input type="time" id="resTime" value="20:00" required>
+          </div>
+          <div class="field">
+            <label for="resDuration">Permanência Prevista</label>
+            <select id="resDuration">
+              <option value="60">1h (60 min) — Refeição rápida</option>
+              <option value="90" selected>1h30 (90 min) — Recomendado</option>
+              <option value="120">2h (120 min) — Confraternização</option>
+              <option value="180">3h (180 min) — Evento / Comemoração</option>
+            </select>
+          </div>
+
+          <div class="res-guest-counters">
+            <div class="guest-counter">
+              <span class="guest-type">Adultos</span>
+              <div class="counter-ctrls">
+                <button type="button" class="btn-counter" data-delta="-1" data-target="adultsCount">-</button>
+                <input type="number" id="adultsCount" value="2" min="1" max="20" readonly>
+                <button type="button" class="btn-counter" data-delta="1" data-target="adultsCount">+</button>
+              </div>
+            </div>
+            <div class="guest-counter">
+              <span class="guest-type">Crianças (2-12)</span>
+              <div class="counter-ctrls">
+                <button type="button" class="btn-counter" data-delta="-1" data-target="childrenCount">-</button>
+                <input type="number" id="childrenCount" value="0" min="0" max="10" readonly>
+                <button type="button" class="btn-counter" data-delta="1" data-target="childrenCount">+</button>
+              </div>
+            </div>
+            <div class="guest-counter">
+              <span class="guest-type">Bebês (0-2)</span>
+              <div class="counter-ctrls">
+                <button type="button" class="btn-counter" data-delta="-1" data-target="babiesCount">-</button>
+                <input type="number" id="babiesCount" value="0" min="0" max="6" readonly>
+                <button type="button" class="btn-counter" data-delta="1" data-target="babiesCount">+</button>
+              </div>
+            </div>
+            <div class="guest-counter highlight">
+              <span class="guest-type">Capacidade Máxima Prevista</span>
+              <div class="counter-ctrls">
+                <button type="button" class="btn-counter" data-delta="-1" data-target="maxCapacityCount">-</button>
+                <input type="number" id="maxCapacityCount" value="2" min="1" max="30" readonly>
+                <button type="button" class="btn-counter" data-delta="1" data-target="maxCapacityCount">+</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="res-summary-hint">
+            <strong>Estimativa Total:</strong> <span id="summaryGuestCount">2 pessoas</span>. Escolha sua mesa ideal no layout oficial do restaurante (até <span id="summaryMaxCapacity">2</span> lugares).
+          </div>
+
+          <div class="res-actions-bar">
+            <span></span>
+            <button type="button" class="button primary" id="btnGoToStep2">Avançar para Escolher Mesa →</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- PASSO 2: Escolher Mesa (Áreas e Layout do Restaurante) -->
+      <section id="step2" class="res-step-pane">
+        <div class="res-pane-header">
+          <div>
+            <h2>2. Escolha sua mesa no layout do restaurante</h2>
+            <p class="res-instruction">Toque em uma mesa disponível (contorno verde) no layout para selecioná-la:</p>
+          </div>
+          <div class="res-legend">
+            <span class="legend-item"><span class="legend-dot green"></span> Livre (Disponível)</span>
+            <span class="legend-item"><span class="legend-dot blue"></span> Reservada</span>
+            <span class="legend-item"><span class="legend-dot red"></span> Ocupada</span>
+          </div>
+        </div>
+
+        <!-- Painel idêntico a Áreas e Mesas do Cadastro -->
+        <div id="step2AreasAndLayout" style="margin-top: 1rem;">
+          <!-- Carregado dinamicamente com Áreas, Tipos de Mesas e Layout com Zoom -->
+        </div>
+
+        <div class="selected-table-details" id="selectedTableDetails" hidden style="margin-top: 1.25rem;">
+          <div class="table-info-card">
+            <div class="info-badge" id="selTableBadge">Mesa Selecionada</div>
+            <h3 id="selTableCode">Mesa 01</h3>
+            <p id="selTableArea">Área Interna · Capacidade: 4 lugares</p>
+            <div class="table-tags" id="selTableTags"></div>
+          </div>
+          <button type="button" class="button primary" id="btnGoToStep3">Avançar com a(s) Mesa(s) Selecionada(s) →</button>
+        </div>
+
+        <div class="res-actions-bar" style="margin-top: 1rem;">
+          <button type="button" class="button ghost" id="btnBackToStep1">← Voltar a Pessoas & Horário</button>
+          <span id="mapSelectionWarning" class="warning-text">Selecione uma mesa disponível no layout para prosseguir.</span>
+        </div>
+      </section>
+
+      <!-- PASSO 3: Pedidos Especiais & Agrupamento -->
+      <section id="step3" class="res-step-pane">
+        <h2>3. Pedidos Especiais e Solicitação de Agrupamento</h2>
+        <p class="res-instruction">Garanta recursos adicionais com disponibilidade confirmada e solicite configurações personalizadas.</p>
+
+        <div class="res-special-box">
+          <h3>Recursos Especiais com Estoque Garantido</h3>
+          <div class="resources-grid" id="specialResourcesList">
+            <!-- Recursos carregados da API -->
+          </div>
+        </div>
+
+        <div class="res-grouping-box">
+          <div class="grouping-header">
+            <div>
+              <h3>Agrupamento de Mesas</h3>
+              <p class="help">Precisa juntar mesas para uma turma maior ou ocasião especial?</p>
+            </div>
+            <label class="switch-label">
+              <input type="checkbox" id="chkGrouping">
+              <span class="switch-custom"></span>
+              Solicitar agrupamento
+            </label>
+          </div>
+
+          <div id="groupingFields" class="grouping-details" hidden>
+            <div class="field">
+              <label for="groupingTargetCode">Observação para Agrupamento de Mesas</label>
+              <input type="text" id="groupingTargetCode" placeholder="Ex: Juntar mesas para grupo de 10 pessoas...">
+              <small class="help">Nossa equipe organizará a junção física das mesas antes do seu horário de chegada.</small>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="specialNotes">Outras Observações ou Preferências</label>
+          <textarea id="specialNotes" rows="3" placeholder="Ex: Aniversário de casamento, preferência por mesa perto da janela ou longe da caixa de som..."></textarea>
+        </div>
+
+        <div class="res-actions-bar">
+          <button type="button" class="button ghost" id="btnBackToStep2">← Voltar a Escolher Mesa</button>
+          <button type="button" class="button primary" id="btnGoToStep4">Avançar para Antecipação de Pratos →</button>
+        </div>
+      </section>
+
+      <!-- PASSO 4: Antecipação de Pratos & Sinal -->
+      <section id="step4" class="res-step-pane">
+        <div class="res-pane-header">
+          <div>
+            <h2>4. Antecipar Pratos da Visita (Opcional)</h2>
+            <p class="res-instruction">Escolha seus pratos favoritos com antecedência. Ao tocar em "Estou a caminho", a cozinha iniciará o preparo para você não esperar!</p>
+          </div>
+          <div class="deposit-policy-badge">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <div>
+              <strong>Garantia & Sinal:</strong>
+              <small>Pedidos antecipados exigem sinal garantido para proteção da cozinha contra no-show.</small>
+            </div>
+          </div>
+        </div>
+
+        <div class="dishes-selection-grid">
+          <div class="dishes-catalog-col">
+            <h3>Cardápio do Restaurante</h3>
+            <div class="dishes-list" id="dishesList">
+              <!-- Itens do cardápio com botão de adicionar -->
+            </div>
+          </div>
+
+          <div class="dishes-cart-col">
+            <h3>Seu Pedido Antecipado</h3>
+            <div class="cart-items" id="cartItems">
+              <div class="empty-cart-msg">Nenhum prato antecipado ainda. Você também pode pedir na mesa pelo Tablet ou com o Garçom.</div>
+            </div>
+
+            <div class="cart-totals-box" id="cartTotalsBox" hidden>
+              <div class="totals-row">
+                <span>Subtotal dos Pratos:</span>
+                <strong id="cartSubtotal">0 PYG</strong>
+              </div>
+              <div class="totals-row highlight">
+                <span>Sinal de Confirmação (30%):</span>
+                <strong id="cartDeposit">0 PYG</strong>
+              </div>
+              <p class="deposit-note">O valor do sinal será abatido da sua conta final no momento do check-out.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="res-actions-bar">
+          <button type="button" class="button ghost" id="btnBackToStep3">← Voltar a Pedidos Especiais</button>
+          <button type="button" class="button primary" id="btnGoToStep5">Revisar e Confirmar Reserva →</button>
+        </div>
+      </section>
+
+      <!-- PASSO 5: Confirmação e Dados do Cliente -->
+      <section id="step5" class="res-step-pane">
+        <h2>5. Confirme seus Dados e Finalize a Reserva</h2>
+        <p class="res-instruction">Sua reserva será confirmada imediatamente.</p>
+
+        <div class="confirm-grid">
+          <div class="customer-data-col">
+            <h3>Dados do Titular</h3>
+            <div class="field">
+              <label for="custName">Nome Completo *</label>
+              <input type="text" id="custName" placeholder="Ex: Roberto Silva" required>
+            </div>
+            <div class="field">
+              <label for="custPhone">Telefone / WhatsApp *</label>
+              <input type="tel" id="custPhone" placeholder="Ex: +595 981 123456" required>
+            </div>
+            <div class="field">
+              <label for="custEmail">E-mail para Confirmação</label>
+              <input type="email" id="custEmail" placeholder="Ex: roberto@email.com">
+            </div>
+          </div>
+
+          <div class="res-summary-card">
+            <h3>Resumo da Visita</h3>
+            <ul class="summary-list">
+              <li><strong>Restaurante:</strong> <span id="sumRestName">-</span></li>
+              <li><strong>Data e Horário:</strong> <span id="sumDateTime">-</span></li>
+              <li><strong>Mesa Reservada:</strong> <span id="sumTable">-</span></li>
+              <li><strong>Pessoas:</strong> <span id="sumGuests">-</span></li>
+              <li><strong>Pedidos Especiais:</strong> <span id="sumSpecials">Nenhum</span></li>
+              <li><strong>Pratos Antecipados:</strong> <span id="sumDishes">Nenhum</span></li>
+              <li id="sumDepositRow" hidden><strong>Sinal de Reserva:</strong> <span id="sumDeposit">0 PYG (Pago/Garantido)</span></li>
+            </ul>
+
+            <button type="button" class="button primary large full-width" id="btnConfirmReservation">
+              Confirmar Reserva Imediatamente ✓
+            </button>
+          </div>
+        </div>
+
+        <div class="res-actions-bar">
+          <button type="button" class="button ghost" id="btnBackToStep4">← Voltar aos Pratos</button>
+          <span></span>
+        </div>
+      </section>
+
+      <!-- PASSO 6: Reserva Confirmada, "Estou a caminho" e Check-in -->
+      <section id="step6" class="res-step-pane">
+        <div class="success-banner">
+          <div class="success-icon">✓</div>
+          <div>
+            <h2>Reserva Confirmada com Sucesso!</h2>
+            <p>Seu planejamento foi enviado para o restaurante. Veja o resumo e os controles da sua visita abaixo:</p>
+          </div>
+        </div>
+
+        <div class="visit-hub-grid">
+          <!-- Cartão da Visita com Botão "Estou a Caminho" -->
+          <div class="visit-status-card">
+            <div class="visit-code-badge">Código da Reserva: <strong id="resConfirmedId">-</strong></div>
+            <h3 id="resConfirmedTable">Mesa 01</h3>
+            <p id="resConfirmedTime">Hoje às 20:00 · 2 Adultos</p>
+
+            <div class="on-the-way-box" id="onTheWayBox">
+              <div class="on-the-way-status" id="onTheWayStatus">
+                <span class="status-indicator-dot waiting"></span>
+                <span id="onTheWayLabel">Aguardando seu deslocamento</span>
+              </div>
+              <p class="on-the-way-help">
+                Toque no botão abaixo quando estiver saindo. A cozinha será avisada para iniciar o preparo dos seus pratos e sua mesa estará pronta!
+              </p>
+              <button type="button" class="button primary large pulse-btn" id="btnOnTheWay">
+                🚗 Estou a caminho! Iniciar preparo
+              </button>
+            </div>
+
+            <!-- Autoatendimento e Troca de Mesa Livre -->
+            <div class="table-switch-box" id="tableSwitchBox">
+              <h4>Trocar de Mesa Livre</h4>
+              <p class="help">Caso queira trocar para outra mesa disponível no salão (apenas mesas verdes):</p>
+              <div class="switch-controls">
+                <select id="selFreeTableSwitch">
+                  <option value="">Carregando mesas livres...</option>
+                </select>
+                <button type="button" class="button secondary" id="btnExecuteSwitch">Trocar Mesa</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- QR Code de Check-in na Mesa -->
+          <div class="checkin-qr-card">
+            <h3>Check-in pelo QR Code da Mesa</h3>
+            <p class="help">Ao chegar ao restaurante, escaneie o QR Code fixado na sua mesa ou toque para simular a chegada:</p>
+            <div class="qr-canvas-box" id="qrCanvasBox">
+              <img id="qrPlaceholder" src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=check-in" alt="QR Code da Mesa">
+            </div>
+            <button type="button" class="button primary" id="btnSimulateCheckIn">
+              Fazer Check-in Agora na Mesa
+            </button>
+            <div id="checkInFeedback" class="checkin-feedback" hidden></div>
+          </div>
+        </div>
+
+        <div class="res-actions-bar">
+          <a href="/mesa.html" target="_blank" class="button secondary" id="btnOpenTableTablet">
+            Abrir Aplicativo do Tablet da Mesa ↗
+          </a>
+          <a href="/principal.html" class="button ghost">Voltar à Página Principal</a>
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <script src="/reserva.js"></script>
+</body>
+</html>
+

@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KDS — Kitchen Display System Profissional (Cozinha & Passe)</title>
+  <meta name="description" content="Sistema de Produção para Cozinha, Bar, Expedição (Passe) e Atendimento do Booking Restaurantes.">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/kds.css">
+</head>
+<body class="kds-app">
+  <header class="kds-header">
+    <div class="kds-header-left">
+      <span class="kds-badge" id="kdsBadgeMode">KDS COZINHA</span>
+      <select id="selKdsRestaurant" class="kds-select" title="Selecione o Restaurante">
+        <option value="">Carregando restaurantes...</option>
+      </select>
+      <select id="selKdsStation" class="kds-select" title="Selecione a Estação de Produção">
+        <option value="expo">Expedição / Passe (Expo Geral)</option>
+        <option value="grill">Grelha / Parrilla</option>
+        <option value="hot_kitchen">Cozinha Quente</option>
+        <option value="fryer">Fritura</option>
+        <option value="cold_kitchen">Cozinha Fria / Saladas</option>
+        <option value="pizza">Forno / Pizzaria</option>
+        <option value="bar">Bar & Bebidas</option>
+        <option value="desserts">Sobremesas</option>
+      </select>
+    </div>
+
+    <div class="kds-header-center">
+      <div class="kds-view-toggles">
+        <button type="button" id="btnViewBoard" class="kds-toggle-btn active" title="Visão de Comandas">📋 Comandas</button>
+        <button type="button" id="btnViewAllDay" class="kds-toggle-btn" title="Produção Agrupada (Toast All-Day View)">⏱ All-Day (<span id="allDayCount">0</span>)</button>
+        <button type="button" id="btnViewHistory" class="kds-toggle-btn" title="Histórico e Recuperação de Comandas">📜 Histórico / Recall</button>
+      </div>
+    </div>
+
+    <div class="kds-header-right">
+      <button type="button" id="btnToggleSound" class="button ghost small" style="color:#94a3b8; border-color:#334155;" title="Alternar Alertas Sonoros">🔔 Som: ON</button>
+      <span id="kdsClock" class="kds-clock">--:--:--</span>
+      <a href="/garcom.html" target="_blank" class="button ghost small" id="lnkGarcom" style="color:#94a3b8; border-color:#334155; text-decoration:none;">Garçom ↗</a>
+      <a href="/recepcao.html" target="_blank" class="button ghost small" id="lnkRecepcao" style="color:#94a3b8; border-color:#334155; text-decoration:none;">Painel Recepção ↗</a>
+    </div>
+  </header>
+
+  <!-- Barra de Filtros e Status -->
+  <nav class="kds-filter-bar">
+    <div class="kds-filters-left">
+      <label class="kds-filter-label">Etapa:
+        <select id="selFilterCourse" class="kds-filter-select">
+          <option value="all">Todas as Etapas</option>
+          <option value="appetizer">Entradas</option>
+          <option value="main">Pratos Principais</option>
+          <option value="dessert">Sobremesas</option>
+          <option value="beverage">Bebidas / Bar</option>
+        </select>
+      </label>
+      <label class="kds-filter-label">Urgência:
+        <select id="selFilterSla" class="kds-filter-select">
+          <option value="all">Todas as Comandas</option>
+          <option value="critical">Atrasadas (SLA Crítico) 🔴</option>
+          <option value="warning">Atenção (SLA > 70%) 🟡</option>
+          <option value="held">Aguardando Liberação (Hold) ⏸</option>
+        </select>
+      </label>
+      <div id="kdsStationSummary" class="kds-station-summary"></div>
+    </div>
+    <div class="kds-filters-right">
+      <span id="kdsSyncStatus" class="kds-sync-pill">🟢 Sincronizado</span>
+      <button type="button" id="btnRefresh" class="kds-refresh-btn" title="Atualizar agora">↻</button>
+    </div>
+  </nav>
+
+  <main class="kds-main">
+    <div id="notice" role="status" aria-live="polite"></div>
+
+    <!-- Visão Principal: Grade de Comandas Ativas -->
+    <div id="viewBoardContainer" class="kds-board-view">
+      <div id="kdsTicketsGrid" class="kds-tickets-grid">
+        <div style="padding:2rem; color:#64748b; font-style:italic; text-align:center; grid-column: 1 / -1;">
+          Carregando comandas da estação...
+        </div>
+      </div>
+    </div>
+
+    <!-- Gaveta / Modal: Produção Agrupada (Toast All-Day View) -->
+    <div id="modalAllDay" class="kds-modal" style="display:none;">
+      <div class="kds-modal-backdrop" id="backdropAllDay"></div>
+      <div class="kds-modal-content">
+        <div class="kds-modal-header">
+          <h2>⏱ Produção Agrupada (All-Day Totals)</h2>
+          <button type="button" class="kds-modal-close" id="btnCloseAllDay">✕</button>
+        </div>
+        <p style="color:#94a3b8; font-size:0.9rem; margin-top:0;">
+          Consolidação de todos os itens e modificações pendentes no momento. Evita cálculos mentais na chapa/fogão.
+        </p>
+        <div id="allDayItemsList" class="kds-allday-list"></div>
+      </div>
+    </div>
+
+    <!-- Gaveta / Modal: Histórico & Recall -->
+    <div id="modalHistory" class="kds-modal" style="display:none;">
+      <div class="kds-modal-backdrop" id="backdropHistory"></div>
+      <div class="kds-modal-content">
+        <div class="kds-modal-header">
+          <h2>📜 Histórico de Pedidos & Desfazer (Recall)</h2>
+          <button type="button" class="kds-modal-close" id="btnCloseHistory">✕</button>
+        </div>
+        <p style="color:#94a3b8; font-size:0.9rem; margin-top:0;">
+          Recupere comandas concluídas acidentalmente ou consulte pratos já servidos.
+        </p>
+        <div id="historyOrdersList" class="kds-history-list"></div>
+      </div>
+    </div>
+
+    <!-- Modal de Exceção: Retrabalho e Cancelamento -->
+    <div id="modalException" class="kds-modal" style="display:none;">
+      <div class="kds-modal-backdrop" id="backdropException"></div>
+      <div class="kds-modal-content" style="max-width:480px;">
+        <div class="kds-modal-header">
+          <h2 id="exceptionModalTitle">⚠️ Tratar Ocorrência de Item</h2>
+          <button type="button" class="kds-modal-close" id="btnCloseException">✕</button>
+        </div>
+        <div id="exceptionModalBody">
+          <p id="exceptionItemDesc" style="font-weight:700; color:#f8fafc; margin-bottom:1rem;"></p>
+          <div style="margin-bottom:1rem;">
+            <label style="display:block; font-size:0.85rem; color:#94a3b8; margin-bottom:4px;">Motivo da Ocorrência:</label>
+            <select id="selExceptionReason" class="kds-select" style="width:100%;">
+              <option value="Ponto da carne incorreto">Ponto da carne incorreto</option>
+              <option value="Item queimado / passado do tempo">Item queimado / passado do tempo</option>
+              <option value="Modificação / alergia não atendida">Modificação / alergia não atendida</option>
+              <option value="Temperatura inadequada (frio)">Temperatura inadequada (frio)</option>
+              <option value="Desistência do cliente">Desistência do cliente</option>
+              <option value="Item digitado errado pelo garçom">Item digitado errado pelo garçom</option>
+              <option value="Outro motivo operacional">Outro motivo operacional</option>
+            </select>
+          </div>
+          <div style="margin-bottom:1.25rem;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#f1f5f9; font-size:0.9rem;">
+              <input type="checkbox" id="chkWasteOccurred" checked style="width:18px; height:18px;">
+              Houve perda física de insumo (lançar para auditoria da cozinha)
+            </label>
+            <small style="display:block; color:#64748b; margin-top:4px;">Nota: Retrabalhos NÃO geram cobrança adicional na comanda do cliente.</small>
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:8px;">
+            <button type="button" id="btnConfirmException" class="button primary small" style="background:#ef4444; border-color:#dc2626;">Confirmar Ocorrência</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script src="/kds.js"></script>
+</body>
+</html>
+
