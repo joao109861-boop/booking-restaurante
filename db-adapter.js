@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createClient } from '@libsql/client/web';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const txStorage = new AsyncLocalStorage();
@@ -53,11 +54,10 @@ function rowToObject(columns, row) {
 }
 
 export async function createDatabase() {
-  const tursoUrl = process.env.TURSO_DATABASE_URL;
-  const tursoToken = process.env.TURSO_AUTH_TOKEN;
+  const tursoUrl = (process.env.TURSO_DATABASE_URL || '').trim();
+  const tursoToken = (process.env.TURSO_AUTH_TOKEN || '').trim() || undefined;
 
   if (tursoUrl) {
-    const { createClient } = await import('@libsql/client');
     const client = createClient({
       url: tursoUrl,
       authToken: tursoToken
@@ -145,7 +145,8 @@ export async function createDatabase() {
   }
 
   // Fallback local: node:sqlite (DatabaseSync)
-  const { DatabaseSync } = await import('node:sqlite');
+  const sqliteModule = 'node:' + 'sqlite';
+  const { DatabaseSync } = await import(sqliteModule);
   mkdirSync(join(root, 'data'), { recursive: true });
   const localDb = new DatabaseSync(join(root, 'data', 'booking-restaurantes.sqlite'));
   let inLocalTx = false;

@@ -1171,6 +1171,11 @@ async function dispatchKdsTasksForOrder(orderId) {
 export async function handleRequest(req, res) { try {
   await ensureReady();
   const u=new URL(req.url,'http://localhost');
+  if (u.pathname==='/api/health' && req.method==='GET') {
+    const cuisinesCount = (await db.prepare('SELECT COUNT(*) AS c FROM cuisines').get())?.c || 0;
+    const restaurantsCount = (await db.prepare('SELECT COUNT(*) AS c FROM restaurants').get())?.c || 0;
+    return json(res, 200, { ok: true, isTurso: Boolean(db.isTurso), cuisinesCount, restaurantsCount });
+  }
   if (u.pathname==='/api/public/pizza-catalog' && req.method==='GET') return json(res,200,pizzaConfiguratorCatalog);
   if (u.pathname==='/api/cuisines' && req.method==='GET') return json(res,200,await db.prepare('SELECT * FROM cuisines ORDER BY name').all());
   if (u.pathname==='/api/table-types' && req.method==='GET') return json(res,200,await db.prepare('SELECT * FROM table_types WHERE active=1 ORDER BY name COLLATE NOCASE').all());
