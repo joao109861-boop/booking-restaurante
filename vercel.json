@@ -1,6 +1,17 @@
 {
+  "version": 2,
   "outputDirectory": "public",
+  "functions": {
+    "api/index.js": {
+      "maxDuration": 30,
+      "includeFiles": "{server.js,db-adapter.js,ingredient-catalog-seed.js,drinks-catalog-seed.js,pizza-catalog.csv,catalogo_pizzas_completo.csv}"
+    }
+  },
   "routes": [
+    {
+      "src": "^/api/(.*)$",
+      "dest": "/api/index.js"
+    },
     {
       "src": "^/$",
       "dest": "/home.html"

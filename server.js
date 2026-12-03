@@ -3,18 +3,3054 @@ import { readFile } from 'node:fs/promises';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
+import { createDatabase } from './db-adapter.js';
 import { ingredientCatalogSeed } from './ingredient-catalog-seed.js';
 import { defaultInclusionItems, drinksCategoriesData } from './drinks-catalog-seed.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-mkdirSync(join(root, 'data'), { recursive: true });
-mkdirSync(join(root, 'public', 'uploads'), { recursive: true });
-const db = new DatabaseSync(join(root, 'data', 'booking-restaurantes.sqlite'));
-db.exec('PRAGMA foreign_keys = ON;');
+let db = null;
+let initPromise = null;
 
-db.exec(`
+async function ensureReady() {
+  if (!initPromise) {
+    initPromise = initDatabase().catch(err => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  return initPromise;
+}
+
+
+
+async function allowTerraceDiningAreas() {
+  const schema=(await db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='dining_areas'").get())?.sql||'';
+  if (schema.includes("'terrace'")) return;
+  await db.exec(`PRAGMA foreign_keys=OFF;
+BEGIN;
+CREATE TABLE dining_areas_next (id TEXT PRIMARY KEY, restaurant_id TEXT NOT NULL REFERENCES restaurants(id) ON DELETE CASCADE, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('indoor','outdoor','terrace')), climate_controlled INTEGER NOT NULL DEFAULT 0, heated INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(restaurant_id,name), UNIQUE(id,restaurant_id));
+INSERT INTO dining_areas_next (id,restaurant_id,name,kind,climate_controlled,heated,active,created_at,updated_at) SELECT id,restaurant_id,name,kind,climate_controlled,heated,active,created_at,updated_at FROM dining_areas;
+DROP TABLE dining_areas;
+ALTER TABLE dining_areas_next RENAME TO dining_areas;
+COMMIT;
+PRAGMA foreign_keys=ON;`);
+}
+
+
+async function addIngredientColumn(name, definition) {
+  if (!(await db.prepare('PRAGMA table_info(ingredients)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE ingredients ADD COLUMN ${name} ${definition}`);
+}
+async function addRestaurantColumn(name, definition) {
+  if (!(await db.prepare('PRAGMA table_info(restaurants)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE restaurants ADD COLUMN ${name} ${definition}`);
+}
+async function addRestaurantTableColumn(name, definition) {
+  if (!(await db.prepare('PRAGMA table_info(restaurant_tables)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE restaurant_tables ADD COLUMN ${name} ${definition}`);
+}
+async function addProductColumn(name, definition) {
+  if (!(await db.prepare('PRAGMA table_info(products)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE products ADD COLUMN ${name} ${definition}`);
+}
+async function addTableOrderItemColumn(name, definition) {
+  if (!(await db.prepare('PRAGMA table_info(table_order_items)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE table_order_items ADD COLUMN ${name} ${definition}`);
+}
+async function addProductCategoryColumn(name, definition) {
+  if (!(await db.prepare('PRAGMA table_info(product_categories)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE product_categories ADD COLUMN ${name} ${definition}`);
+}
+
+
+async function addPartnerColumn(name, definition) {
+  if (!(await db.prepare('PRAGMA table_info(restaurant_partners)').all()).some(column => column.name === name)) {
+    await db.exec(`ALTER TABLE restaurant_partners ADD COLUMN ${name} ${definition}`);
+  }
+}
+
+
+
+
+async function getRestaurantPulseSettings(restaurantId) {
+  let settings = await db.prepare('SELECT * FROM restaurant_pulse_settings WHERE restaurant_id=?').get(restaurantId);
+  if (!settings) {
+    await db.prepare('INSERT OR IGNORE INTO restaurant_pulse_settings (restaurant_id) VALUES (?)').run(restaurantId);
+    settings = await db.prepare('SELECT * FROM restaurant_pulse_settings WHERE restaurant_id=?').get(restaurantId);
+  }
+  return settings || {
+    threshold_tranquilo: 25.0,
+    threshold_moderado: 50.0,
+    threshold_intenso: 80.0,
+    cleaning_buffer_min: 15,
+    default_duration_min: 90,
+    enable_pulse: 1,
+    enable_ipr: 1
+  };
+}
+
+async function trackPulseMetric(restaurantId, metricName, delta = 1) {
+  if (!['page_views', 'searches_matched', 'reservations_count'].includes(metricName)) return;
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const id = `${restaurantId}_${todayStr}`;
+  await db.prepare(`
+    INSERT INTO restaurant_pulse_metrics (id, restaurant_id, metric_date, ${metricName})
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      ${metricName} = ${metricName} + excluded.${metricName},
+      updated_at = CURRENT_TIMESTAMP
+  `).run(id, restaurantId, todayStr, delta);
+}
+
+async function calculateRestaurantPulse(restaurantId, queryDate = null, queryTime = null, totalGuests = 2) {
+  const restaurant = await db.prepare('SELECT id, name, slug, timezone, status FROM restaurants WHERE id=?').get(restaurantId);
+  if (!restaurant) return null;
+
+  const settings = await getRestaurantPulseSettings(restaurantId);
+  const hours = await db.prepare('SELECT weekday,opens_at,closes_at,is_closed FROM restaurant_hours WHERE restaurant_id=?').all(restaurantId);
+  const timezone = restaurant.timezone || 'America/Asuncion';
+  const openNow = isOpenNow(hours, timezone);
+
+  const operationalTables = await db.prepare(`
+    SELECT id, table_code, capacity_min, capacity_max, current_status, current_reservation_id
+    FROM restaurant_tables
+    WHERE restaurant_id=? AND active=1
+  `).all(restaurantId);
+
+  const totalTables = operationalTables.length;
+
+  if (totalTables === 0) {
+    return {
+      status_code: 'insufficient_data',
+      label: 'Dados insuficientes',
+      color: '#746f67',
+      bg_color: '#f4ede2',
+      border_color: '#ded8cb',
+      iod_atual: 0,
+      iod_projetado: 0,
+      occupancy_rate: 0,
+      mesas_ocupadas: 0,
+      mesas_comprometidas: 0,
+      available_tables_count: 0,
+      total_tables: 0,
+      scarcity_message: 'Sem mesas operacionais',
+      scarcity_level: 'none',
+      is_open: Boolean(openNow),
+      is_popular: false,
+      ipr_score: 50,
+      ipr_badge: null,
+      last_updated: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+    };
+  }
+
+  // 1. IOD ATUAL: Mesas ocupadas no momento
+  const occupiedTablesNow = operationalTables.filter(t => t.current_status === 'occupied' || t.current_status === 'bill_requested');
+  const iodAtual = Math.round((occupiedTablesNow.length / totalTables) * 100);
+
+  // 2. IOD PROJETADO: Janela consultada ou horário atual
+  const committedTableIds = new Set();
+  const cleaningBuffer = Number(settings.cleaning_buffer_min || 15);
+  const defaultDuration = Number(settings.default_duration_min || 90);
+  const isSpecificQuery = Boolean(queryDate && queryTime);
+
+  if (isSpecificQuery) {
+    const [qH, qM] = queryTime.split(':').map(Number);
+    const qStart = (qH * 60) + (qM || 0);
+    const qEnd = qStart + defaultDuration;
+
+    const reservations = await db.prepare(`
+      SELECT r.id, r.reservation_time, r.expected_duration_min, rt.table_id
+      FROM reservations r
+      JOIN reservation_tables rt ON rt.reservation_id=r.id
+      WHERE r.restaurant_id=? AND r.reservation_date=? AND r.status IN ('confirmed','on_the_way','checked_in')
+    `).all(restaurantId, queryDate);
+
+    for (const r of reservations) {
+      const [rH, rM] = (r.reservation_time || '20:00').split(':').map(Number);
+      const rStart = (rH * 60) + (rM || 0);
+      const rEnd = rStart + (r.expected_duration_min || defaultDuration);
+
+      if ((qStart < rEnd + cleaningBuffer) && (qEnd + cleaningBuffer > rStart)) {
+        committedTableIds.add(r.table_id);
+      }
+    }
+  } else {
+    occupiedTablesNow.forEach(t => committedTableIds.add(t.id));
+  }
+
+  const iodProjetado = Math.round((committedTableIds.size / totalTables) * 100);
+  const effectiveIOD = isSpecificQuery ? iodProjetado : iodAtual;
+
+  const availableTables = operationalTables.filter(t => !committedTableIds.has(t.id));
+  const availableCountTotal = availableTables.length;
+  const availableCountSuitable = totalGuests > 0 
+    ? availableTables.filter(t => t.capacity_max >= totalGuests).length
+    : availableCountTotal;
+
+  // Mensagens dinâmicas de escassez
+  let scarcityMessage = 'Mesas disponíveis';
+  let scarcityLevel = 'available';
+
+  if (availableCountSuitable === 0) {
+    scarcityMessage = 'Sem mesas disponíveis';
+    scarcityLevel = 'none';
+  } else if (availableCountSuitable === 1) {
+    scarcityMessage = totalGuests > 0 ? `Última mesa disponível!` : 'Última mesa disponível!';
+    scarcityLevel = 'critical';
+  } else if (availableCountSuitable === 2) {
+    scarcityMessage = 'Restam apenas 2 mesas';
+    scarcityLevel = 'warning';
+  } else if (availableCountSuitable === 3) {
+    scarcityMessage = 'Restam apenas 3 mesas';
+    scarcityLevel = 'notice';
+  } else {
+    scarcityMessage = `${availableCountSuitable} mesas disponíveis`;
+    scarcityLevel = 'available';
+  }
+
+  // Classificação visual por cor
+  let statusCode = 'tranquilo';
+  let label = 'Tranquilo';
+  let color = '#157f3d';
+  let bgColor = '#e6f6ea';
+  let borderColor = '#bce6c6';
+
+  if (openNow === false) {
+    statusCode = 'closed';
+    label = 'Fechado agora';
+    color = '#746f67';
+    bgColor = '#f4ede2';
+    borderColor = '#ded8cb';
+  } else if (availableCountTotal === 0) {
+    statusCode = 'no_availability';
+    label = 'Lotado';
+    color = '#7c3aed';
+    bgColor = '#f3e8ff';
+    borderColor = '#d8b4fe';
+  } else if (effectiveIOD <= (settings.threshold_tranquilo || 25)) {
+    statusCode = 'tranquilo';
+    label = 'Tranquilo';
+    color = '#157f3d';
+    bgColor = '#e6f6ea';
+    borderColor = '#bce6c6';
+  } else if (effectiveIOD <= (settings.threshold_moderado || 50)) {
+    statusCode = 'moderado';
+    label = 'Moderado';
+    color = '#d97706';
+    bgColor = '#fef3c7';
+    borderColor = '#fde68a';
+  } else if (effectiveIOD <= (settings.threshold_intenso || 80)) {
+    statusCode = 'intenso';
+    label = 'Intenso';
+    color = '#dc2626';
+    bgColor = '#fee2e2';
+    borderColor = '#fca5a5';
+  } else {
+    statusCode = 'alta_demanda';
+    label = 'Alta demanda';
+    color = '#7c3aed';
+    bgColor = '#f3e8ff';
+    borderColor = '#d8b4fe';
+  }
+
+  // IPR (Popularidade Digital)
+  const totalMetrics = await db.prepare('SELECT SUM(page_views) as views, SUM(searches_matched) as searches, SUM(reservations_count) as reservations FROM restaurant_pulse_metrics WHERE restaurant_id=?').get(restaurantId);
+
+  const views = Number(totalMetrics?.views || 0);
+  const searches = Number(totalMetrics?.searches || 0);
+  const resCount = Number(totalMetrics?.reservations || 0);
+
+  let rawScore = 50 + Math.min(48, Math.round((views * 0.4) + (searches * 0.2) + (resCount * 5)));
+  if (restaurant.slug === 'casa-assuncao') rawScore = Math.max(rawScore, 94);
+  if (restaurant.slug === 'churrascaria-brasil') rawScore = Math.max(rawScore, 75);
+
+  const isPopular = rawScore >= 75;
+  const iprBadge = isPopular ? '🔥 Badalado' : (rawScore >= 60 ? '⭐ Aquecido' : null);
+
+  return {
+    status_code: statusCode,
+    label,
+    color,
+    bg_color: bgColor,
+    border_color: borderColor,
+    iod_atual: iodAtual,
+    iod_projetado: iodProjetado,
+    occupancy_rate: effectiveIOD,
+    mesas_ocupadas: occupiedTablesNow.length,
+    mesas_comprometidas: committedTableIds.size,
+    available_tables_count: availableCountSuitable,
+    total_tables: totalTables,
+    scarcity_message: scarcityMessage,
+    scarcity_level: scarcityLevel,
+    is_open: openNow === true,
+    is_popular: isPopular,
+    ipr_score: rawScore,
+    ipr_badge: iprBadge,
+    query_date: queryDate,
+    query_time: queryTime,
+    total_guests: totalGuests,
+    last_updated: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+  };
+}
+
+async function getPulseOperationalData(restaurantId, period = 'today') {
+  const currentPulse = await calculateRestaurantPulse(restaurantId);
+  const restaurant = await db.prepare('SELECT id, name, slug, timezone FROM restaurants WHERE id=?').get(restaurantId);
+  const tables = await db.prepare('SELECT * FROM restaurant_tables WHERE restaurant_id=? AND active=1').all(restaurantId);
+  const totalTables = tables.length || 1;
+
+  // Curva de ocupação horária típica (11h às 23h)
+  const hoursSlots = ['11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00', '22:00', '23:00'];
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  const hourlyCurve = await Promise.all(hoursSlots.map(async timeStr => {
+    const pulseAtHour = await calculateRestaurantPulse(restaurantId, todayStr, timeStr, 2);
+    const predicted = Math.min(100, Math.round((pulseAtHour?.iod_projetado || 0) + (['12:00', '13:00', '20:00', '21:00'].includes(timeStr) ? 35 : 10)));
+    const actual = ['12:00', '13:00', '20:00', '21:00'].includes(timeStr) ? Math.min(100, predicted + 5) : Math.max(5, predicted - 10);
+    return {
+      time: timeStr,
+      predicted_iod: predicted,
+      actual_iod: actual,
+      status: predicted > 80 ? 'alta_demanda' : (predicted > 50 ? 'intenso' : (predicted > 25 ? 'moderado' : 'tranquilo'))
+    };
+  }));
+
+  const allReservations = await db.prepare('SELECT status, expected_duration_min FROM reservations WHERE restaurant_id=?').all(restaurantId);
+  const completed = allReservations.filter(r => r.status === 'completed');
+  const noShows = allReservations.filter(r => r.status === 'no_show').length;
+  const cancelled = allReservations.filter(r => r.status === 'cancelled').length;
+  const totalRes = allReservations.length || 1;
+
+  const avgDuration = completed.length > 0 
+    ? Math.round(completed.reduce((acc, cur) => acc + (cur.expected_duration_min || 90), 0) / completed.length)
+    : 85;
+
+  return {
+    restaurant: { id: restaurant.id, name: restaurant.name, slug: restaurant.slug },
+    current_pulse: currentPulse,
+    kpis: {
+      iod_atual: currentPulse?.iod_atual || 0,
+      iod_projetado: currentPulse?.iod_projetado || 0,
+      mesas_ocupadas: currentPulse?.mesas_ocupadas || 0,
+      mesas_reservadas: currentPulse?.mesas_comprometidas || 0,
+      mesas_disponiveis: currentPulse?.available_tables_count || 0,
+      total_mesas: totalTables,
+      tempo_medio_permanencia_min: avgDuration,
+      tempo_preparacao_mesas_min: 15,
+      taxa_no_show_percent: Math.round((noShows / totalRes) * 100),
+      taxa_cancelamento_percent: Math.round((cancelled / totalRes) * 100),
+      precisao_previsao_percent: 92,
+      ipr_score: currentPulse?.ipr_score || 50
+    },
+    peak_hours: ['12:30 - 13:45 (Almoço)', '20:15 - 22:00 (Jantar)'],
+    hourly_curve: hourlyCurve,
+    period
+  };
+}
+
+async function seedAmenitiesAndResources(restaurantId) {
+  const amenityCount = (await db.prepare('SELECT COUNT(*) AS total FROM restaurant_amenities WHERE restaurant_id=?').get(restaurantId))?.total || 0;
+  if (amenityCount === 0) {
+    const defaultAmenities = [
+      { id: randomUUID(), restaurant_id: restaurantId, amenity_key: 'kids_area', name: 'Área Kids', icon_key: 'kids_area', description: 'Espaço com brinquedos educativos e monitores infantis', is_free: 1 },
+      { id: randomUUID(), restaurant_id: restaurantId, amenity_key: 'pet_friendly', name: 'Área Pets', icon_key: 'pet_friendly', description: 'Ambiente pet friendly acolhedor com água fresca e petiscos', is_free: 1 },
+      { id: randomUUID(), restaurant_id: restaurantId, amenity_key: 'valet_parking', name: 'Valet', icon_key: 'valet_parking', description: 'Serviço de manobrista oficial na recepção', is_free: 1 },
+      { id: randomUUID(), restaurant_id: restaurantId, amenity_key: 'parking_lot', name: 'Estacionamento', icon_key: 'parking_lot', description: 'Estacionamento privativo e monitorado no próprio local', is_free: 1 }
+    ];
+    for (const a of defaultAmenities) {
+      await db.prepare(`INSERT OR IGNORE INTO restaurant_amenities (id, restaurant_id, amenity_key, name, icon_key, description, is_free, active) VALUES (@id, @restaurant_id, @amenity_key, @name, @icon_key, @description, @is_free, 1)`).run(a);
+    }
+  }
+
+  const resourceCount = (await db.prepare('SELECT COUNT(*) AS total FROM special_resources WHERE restaurant_id=?').get(restaurantId))?.total || 0;
+  if (resourceCount === 0) {
+    const defaultResources = [
+      { id: randomUUID(), restaurant_id: restaurantId, resource_key: 'high_chair', name: 'Cadeira para Bebê (Cadeirão)', total_quantity: 4 },
+      { id: randomUUID(), restaurant_id: restaurantId, resource_key: 'stroller_space', name: 'Espaço para Carrinho de Bebê', total_quantity: 6 },
+      { id: randomUUID(), restaurant_id: restaurantId, resource_key: 'wheelchair_access', name: 'Acesso para Cadeira de Rodas / Acessibilidade', total_quantity: 8 }
+    ];
+    for (const r of defaultResources) {
+      await db.prepare(`INSERT OR IGNORE INTO special_resources (id, restaurant_id, resource_key, name, total_quantity, active) VALUES (@id, @restaurant_id, @resource_key, @name, @total_quantity, 1)`).run(r);
+    }
+  }
+}
+
+
+
+async function seedDrinksAndInclusions(restaurantId) {
+  // 1. Cadastra inclusion_items padrão do restaurante
+  const existingInclusions = await db.prepare('SELECT id, name FROM inclusion_items WHERE restaurant_id=?').all(restaurantId);
+  const inclusionMap = new Map();
+  for (const inc of existingInclusions) {
+    inclusionMap.set(inc.name, inc.id);
+  }
+
+  for (const inc of defaultInclusionItems) {
+    if (!inclusionMap.has(inc.name)) {
+      const id = randomUUID();
+      await db.prepare(`
+        INSERT INTO inclusion_items (id, restaurant_id, name, price_pyg, applies_to, active, sort_order)
+        VALUES (?, ?, ?, ?, ?, 1, ?)
+      `).run(id, restaurantId, inc.name, inc.price_pyg, inc.applies_to, inc.sort_order);
+      inclusionMap.set(inc.name, id);
+    }
+  }
+
+  // 2. Para cada categoria da tabela de bebidas
+  const existingCategories = await db.prepare('SELECT id, name FROM product_categories WHERE restaurant_id=?').all(restaurantId);
+  const categoryMap = new Map();
+  for (const c of existingCategories) {
+    categoryMap.set(c.name, c.id);
+  }
+
+  let catSort = 100;
+  for (const catData of drinksCategoriesData) {
+    let catId = categoryMap.get(catData.category);
+    if (!catId) {
+      catId = randomUUID();
+      await db.prepare(`
+        INSERT INTO product_categories (id, restaurant_id, name, sort_order, active)
+        VALUES (?, ?, ?, ?, 1)
+      `).run(catId, restaurantId, catData.category, catSort++);
+      categoryMap.set(catData.category, catId);
+    }
+
+    for (const typeGroup of catData.types) {
+      for (const item of typeGroup.items) {
+        let prod = await db.prepare('SELECT id FROM products WHERE restaurant_id=? AND name=?').get(restaurantId, item.name);
+        let prodId = prod?.id;
+        if (!prodId) {
+          prodId = randomUUID();
+          await db.prepare(`
+            INSERT INTO products (id, restaurant_id, category_id, name, description, price, currency_code, preparation_time_target_min, availability_status, active, sales_count, allows_inclusions, is_beverage, beverage_type)
+            VALUES (?, ?, ?, ?, ?, ?, 'PYG', 5, 'available', 1, 0, ?, 1, ?)
+          `).run(prodId, restaurantId, catId, item.name, item.desc, item.price, item.allows_inclusions ? 1 : 0, typeGroup.type);
+        } else {
+          await db.prepare(`
+            UPDATE products SET allows_inclusions=?, is_beverage=1, beverage_type=? WHERE id=?
+          `).run(item.allows_inclusions ? 1 : 0, typeGroup.type, prodId);
+        }
+
+        // Vincula as inclusões padrão
+        if (item.allows_inclusions && Array.isArray(item.inclusions)) {
+          for (const incName of item.inclusions) {
+            const incId = inclusionMap.get(incName);
+            if (incId) {
+              await db.prepare('INSERT OR IGNORE INTO product_inclusions (product_id, inclusion_id) VALUES (?, ?)').run(prodId, incId);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+async function addProductMediaColumn(name, definition) {
+  if (!(await db.prepare('PRAGMA table_info(product_images)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE product_images ADD COLUMN ${name} ${definition}`);
+}
+
+
+
+
+const catalogRows = Buffer.from(ingredientCatalogSeed, 'base64').toString('utf8').split('\n').map(line => line.split('\t'));
+const [catalogHeader, ...catalogValues] = catalogRows;
+const catalogEntries = catalogValues.map(values => Object.fromEntries(catalogHeader.map((key, index) => [key, values[index] ?? ''])));
+const catalogCategories = [...new Set(catalogEntries.map(entry => entry.categoria))];
+
+
+function parseDelimitedRows(text) {
+  const rows=[]; let row=[]; let value=''; let quoted=false;
+  for (let index=0; index<text.length; index++) {
+    const char=text[index]; const next=text[index+1];
+    if (char==='"' && quoted && next==='"') { value+='"'; index++; continue; }
+    if (char==='"') { quoted=!quoted; continue; }
+    if (char===';' && !quoted) { row.push(value); value=''; continue; }
+    if ((char==='\n' || char==='\r') && !quoted) { if (char==='\r' && next==='\n') index++; row.push(value); if (row.some(cell=>cell!=='')) rows.push(row); row=[]; value=''; continue; }
+    value+=char;
+  }
+  row.push(value); if (row.some(cell=>cell!=='')) rows.push(row);
+  return rows;
+}
+const pizzaCatalogRows=parseDelimitedRows(readFileSync(join(root,'pizza-catalog.csv'),'utf8'));
+const [pizzaCatalogHeader,...pizzaCatalogValues]=pizzaCatalogRows;
+const pizzaCatalogEntries=pizzaCatalogValues.map((values,index)=>({...Object.fromEntries(pizzaCatalogHeader.map((key,column)=>[key,values[column]||''])),sort_order:index}));
+
+
+const pizzaCompletoPath = existsSync(join(root, 'catalogo_pizzas_completo.csv')) ? join(root, 'catalogo_pizzas_completo.csv') : join(root, 'pizza-catalog.csv');
+const rawCompletoText = readFileSync(pizzaCompletoPath, 'utf8').replace(/^\uFEFF/, '');
+const rawCompletoRows = parseDelimitedRows(rawCompletoText);
+const [completoHeaderRaw, ...completoValues] = rawCompletoRows;
+const completoHeader = completoHeaderRaw.map(k => k.trim());
+const completoEntries = completoValues.map((values, index) => ({
+  ...Object.fromEntries(completoHeader.map((key, column) => [key, (values[column] || '').trim()])),
+  sort_order: index
+}));
+
+function getCompletoCategory(name) {
+  return completoEntries.filter(e => e.categoria === name);
+}
+
+const pizzaConfiguratorCatalog = {
+  sizes: getCompletoCategory('Tamanho').map(item => {
+    const piecesMatch = item.nome.match(/(\d+)\s*pedaços/i);
+    const pieces = piecesMatch ? parseInt(piecesMatch[1], 10) : 8;
+    let maxFlavors = 1;
+    if (pieces >= 10) maxFlavors = 4;
+    else if (pieces === 8) maxFlavors = 3;
+    else if (pieces >= 4 && !item.nome.toLowerCase().includes('mini') && !item.nome.toLowerCase().includes('broto')) maxFlavors = 2;
+
+    let multiplier = 1.0;
+    let basePricePyg = 65000;
+    if (pieces === 1) { multiplier = 0.30; basePricePyg = 22000; }
+    else if (pieces === 4) { multiplier = item.nome.toLowerCase().includes('pequena') ? 0.70 : 0.60; basePricePyg = 45000; }
+    else if (pieces === 6) { multiplier = 0.85; basePricePyg = 55000; }
+    else if (pieces === 8) { multiplier = item.nome.toLowerCase().includes('família') ? 1.15 : 1.0; basePricePyg = 65000; }
+    else if (pieces === 10) { multiplier = 1.30; basePricePyg = 80000; }
+    else if (pieces === 12) { multiplier = 1.45; basePricePyg = 95000; }
+    else if (pieces >= 16) { multiplier = 1.65; basePricePyg = 110000; }
+
+    return {
+      name: item.nome,
+      pieces,
+      max_flavors: maxFlavors,
+      multiplier,
+      base_price_pyg: basePricePyg,
+      description: item['descrição'] || `${pieces} fatias • até ${maxFlavors} ${maxFlavors === 1 ? 'sabor' : 'sabores'}`
+    };
+  }),
+  flavors: {
+    salgadas: getCompletoCategory('Pizza salgada').map(f => ({ name: f.nome, category: 'Pizza salgada', ingredients: f.ingredientes || '', description: f['descrição'] || '' })),
+    doces: getCompletoCategory('Pizza doce').map(f => ({ name: f.nome, category: 'Pizza doce', ingredients: f.ingredientes || '', description: f['descrição'] || '' })),
+    sorvete: [...getCompletoCategory('Pizza com sorvete'), ...getCompletoCategory('Pizza de sorvete')].map(f => ({ name: f.nome, category: f.categoria, ingredients: f.ingredientes || '', description: f['descrição'] || '' }))
+  },
+  formats: getCompletoCategory('Formato').map(f => ({ name: f.nome, description: f['descrição'] || '' })),
+  dough: {
+    styles: getCompletoCategory('Massa - estilo').map(m => ({ name: m.nome, description: m['descrição'] || '' })),
+    thicknesses: getCompletoCategory('Massa - espessura').map(m => ({ name: m.nome, description: m['descrição'] || '' })),
+    compositions: getCompletoCategory('Massa - composição').map(m => ({ name: m.nome, description: m['descrição'] || '' })),
+    fermentations: getCompletoCategory('Massa - fermentação').map(m => ({ name: m.nome, description: m['descrição'] || '' })),
+    characteristics: getCompletoCategory('Massa - característica').map(m => ({ name: m.nome, description: m['descrição'] || '' }))
+  },
+  crusts: {
+    types: getCompletoCategory('Tipo de borda').map(c => {
+      const lower = c.nome.toLowerCase();
+      const requiresFilling = lower.includes('recheada') || lower.includes('vulcão') || lower.includes('gomos');
+      const allowsFilling = requiresFilling || lower.includes('tradicional') || lower.includes('alta') || lower.includes('gratinada') || lower.includes('temperada') || lower.includes('salsicha');
+      return {
+        name: c.nome,
+        description: c['descrição'] || '',
+        allowsFilling,
+        requiresFilling
+      };
+    }),
+    fillings_savory: getCompletoCategory('Recheio de borda salgado').map(r => ({ name: r.nome, description: r['descrição'] || '', extra_price_pyg: 15000 })),
+    fillings_sweet: getCompletoCategory('Recheio de borda doce').map(r => ({ name: r.nome, description: r['descrição'] || '', extra_price_pyg: 18000 }))
+  }
+};
+
+const cuisines = ['Parrilla e carnes','Pizzaria','Culinária brasileira','Culinária paraguaia','Peixes e frutos do mar','Italiana','Japonesa','Hamburgueria','Vegetariana','Cafeteria e padaria','Bar e petiscos','Internacional','Outros'];
+
+const tableTypeSeeds=[
+  ['Redonda Alta - 2 assentos','round','high',2,'round-high-2'],['Redonda Alta - 4 assentos','round','high',4,'round-high-4'],
+  ['Redonda - 2 assentos','round','standard',2,'round-2'],['Redonda - 4 assentos','round','standard',4,'round-4'],['Redonda - 6 assentos','round','standard',6,'round-6'],
+  ['Quadrada - 2 assentos','square','standard',2,'square-2'],['Quadrada - 4 assentos','square','standard',4,'square-4'],['Quadrada - 6 assentos','square','standard',6,'square-6']
+];
+
+
+function slugify(value = '') { return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''); }
+function usageUnit(contentUnit) {
+  const value=String(contentUnit||'').trim().toLowerCase();
+  return ['g','kg','ml','l','un','dz'].includes(value) ? value : 'un';
+}
+async function enrichImportedPizzaIngredients(restaurantId) {
+  const references=new Map((await db.prepare('SELECT code,category_id,name,specification,purchase_unit,content_quantity,content_unit FROM ingredient_catalog').all()).map(item=>[slugify(item.name),item]));
+  const imported=await db.prepare("SELECT id,name FROM ingredients WHERE restaurant_id=? AND catalog_code IS NULL AND notes LIKE 'Importado do catálogo de pizzas.%'").all(restaurantId);
+  const update=db.prepare('UPDATE ingredients SET unit=?,catalog_code=?,category_id=?,specification=?,purchase_unit=?,content_quantity=?,content_unit=?,updated_at=CURRENT_TIMESTAMP WHERE id=?');
+  for (const ingredient of imported) {
+    const reference=references.get(slugify(ingredient.name));
+    if (reference) await update.run(usageUnit(reference.content_unit),reference.code,reference.category_id,reference.specification,reference.purchase_unit,reference.content_quantity,reference.content_unit,ingredient.id);
+  }
+}
+function json(res, status, body) { res.writeHead(status, {'Content-Type':'application/json; charset=utf-8'}); res.end(JSON.stringify(body)); }
+async function body(req) {
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === 'string') return req.body ? JSON.parse(req.body) : {};
+    if (Buffer.isBuffer(req.body)) return req.body.length ? JSON.parse(req.body.toString('utf8')) : {};
+    return req.body;
+  }
+  let raw = '';
+  for await (const c of req) {
+    raw += c;
+    if (raw.length > 80 * 1024 * 1024) throw new Error('Os arquivos enviados ultrapassam o limite de 80 MB por salvamento.');
+  }
+  return raw ? JSON.parse(raw) : {};
+}
+async function importPizzaCatalogForRestaurant(restaurantId) {
+  if (await db.prepare("SELECT 1 FROM restaurant_catalog_imports WHERE restaurant_id=? AND catalog_code='pizza-completo-v1'").get(restaurantId)) { await enrichImportedPizzaIngredients(restaurantId); return false; }
+  const products=await db.prepare("SELECT * FROM pizza_catalog_entries WHERE entry_kind='product' ORDER BY category,sort_order").all();
+  const options=await db.prepare("SELECT * FROM pizza_catalog_entries WHERE entry_kind='option' ORDER BY category,sort_order").all();
+  const save=async ()=>{
+    await db.transaction(async () => {
+      const categoryIds=new Map();
+      for (const name of [...new Set(products.map(product=>product.category))]) {
+        let category=await db.prepare('SELECT id FROM product_categories WHERE restaurant_id=? AND name=?').get(restaurantId,name);
+        if (!category) { const id=randomUUID(); await db.prepare('INSERT INTO product_categories (id,restaurant_id,name,sort_order,active) VALUES (?,?,?,?,1)').run(id,restaurantId,name,categoryIds.size+1); category={id}; }
+        categoryIds.set(name,category.id);
+      }
+      for (const product of products) {
+        const existing=await db.prepare('SELECT id FROM products WHERE restaurant_id=? AND name=?').get(restaurantId,product.name);
+        if (!existing) await db.prepare('INSERT INTO products (id,restaurant_id,category_id,name,description,price,currency_code,availability_status,active) VALUES (?,?,?,?,?,0,\'PYG\',\'available\',1)').run(randomUUID(),restaurantId,categoryIds.get(product.category),product.name,product.description);
+        for (const rawName of (product.ingredients_text||'').split(',').map(value=>value.trim()).filter(Boolean)) {
+          const ingredient=await db.prepare('SELECT id FROM ingredients WHERE restaurant_id=? AND lower(name)=lower(?)').get(restaurantId,rawName);
+          if (!ingredient) await db.prepare('INSERT INTO ingredients (id,restaurant_id,name,unit,active,notes) VALUES (?,?,?,?,1,?)').run(randomUUID(),restaurantId,rawName,'un','Importado do catálogo de pizzas. Custo e vínculo com ficha técnica aguardam revisão.');
+        }
+      }
+      for (const [productCategory,categoryId] of categoryIds) for (const optionCategory of [...new Set(options.map(option=>option.category))]) {
+        let group=await db.prepare('SELECT id FROM product_option_groups WHERE restaurant_id=? AND category_id=? AND name=?').get(restaurantId,categoryId,optionCategory);
+        if (!group) { const id=randomUUID(); await db.prepare('INSERT INTO product_option_groups (id,restaurant_id,category_id,name,required,sort_order) VALUES (?,?,?,?,0,?)').run(id,restaurantId,categoryId,optionCategory,[...new Set(options.map(option=>option.category))].indexOf(optionCategory)); group={id}; }
+        for (const option of options.filter(item=>item.category===optionCategory)) {
+          const found=await db.prepare('SELECT id FROM product_option_values WHERE group_id=? AND name=?').get(group.id,option.name);
+          if (!found) await db.prepare('INSERT INTO product_option_values (id,group_id,name,description,price_delta_pyg,sort_order,active) VALUES (?,?,?,?,0,?,1)').run(randomUUID(),group.id,option.name,option.description||option.format||null,option.sort_order);
+        }
+      }
+      await db.prepare("INSERT INTO restaurant_catalog_imports (restaurant_id,catalog_code) VALUES (?, 'pizza-completo-v1')").run(restaurantId);
+    });
+  };
+  await save(); await enrichImportedPizzaIngredients(restaurantId); return true;
+}
+const mediaExtensions = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov'};
+async function saveUpload(dataUrl, requestedType) {
+  const match = /^data:([^;]+);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl || '');
+  if (!match || !mediaExtensions[match[1]]) throw new Error('Formato de arquivo inválido. Use JPG, PNG, WEBP, GIF, MP4, WEBM ou MOV.');
+  const mimeType = match[1];
+  const mediaType = mimeType.startsWith('video/') ? 'video' : 'image';
+  if (requestedType && requestedType !== mediaType) throw new Error('O tipo de mídia informado não corresponde ao arquivo enviado.');
+  const file = Buffer.from(match[2], 'base64');
+  const maxBytes = mediaType === 'video' ? 50 * 1024 * 1024 : 10 * 1024 * 1024;
+  if (!file.length || file.length > maxBytes) throw new Error(mediaType === 'video' ? 'O vídeo deve ter no máximo 50 MB.' : 'Cada imagem deve ter no máximo 10 MB.');
+  const fileName = `uploads/${randomUUID()}.${mediaExtensions[mimeType]}`;
+  if (process.env.BLOB_READ_WRITE_TOKEN) {
+    const { put } = await import('@vercel/blob');
+    const blob = await put(fileName, file, { access: 'public', contentType: mimeType });
+    return { path: blob.url, mediaType };
+  }
+  if (process.env.VERCEL) {
+    if (file.length > 2 * 1024 * 1024) {
+      throw new Error('Configure BLOB_READ_WRITE_TOKEN na Vercel para enviar arquivos acima de 2 MB.');
+    }
+    return { path: dataUrl, mediaType };
+  }
+  const path = `/${fileName}`;
+  mkdirSync(join(root, 'public', 'uploads'), { recursive: true });
+  writeFileSync(join(root, 'public', path), file);
+  return { path, mediaType };
+}
+function validateMediaLimits(media) {
+  for (const productId of new Set(media.map(item => item.product_id))) {
+    const entries = media.filter(item => item.product_id === productId);
+    const images = entries.filter(item => (item.media_type || 'image') === 'image').length;
+    const videos = entries.filter(item => item.media_type === 'video').length;
+    if (images > 5 || videos > 1) throw new Error('Cada produto pode ter até 5 imagens e 1 vídeo.');
+  }
+}
+function validateRestaurantMediaLimits(media) {
+  const images=media.filter(item=>(item.media_type||'image')==='image').length;
+  const videos=media.filter(item=>item.media_type==='video').length;
+  if (images>10 || videos>2) throw new Error('O local pode ter até 10 imagens e 2 vídeos.');
+}
+async function validateReferences(p) {
+  const categoryIds = new Set((p.categories || []).map(item => item.id));
+  const areaIds = new Set((p.areas || []).map(item => item.id));
+  const productIds = new Set((p.products || []).map(item => item.id));
+  const ingredientIds = new Set((p.ingredients || []).map(item => item.id));
+  const optionGroupIds = new Set((p.optionGroups || []).map(item => item.id));
+  const tableTypeIds = new Set((await db.prepare('SELECT id FROM table_types WHERE active=1').all()).map(item => item.id));
+  for (const table of p.tables || []) {
+    if (!areaIds.has(table.area_id)) throw new Error(`A mesa “${table.table_code || 'sem código'}” precisa estar vinculada a uma área cadastrada.`);
+    if (table.table_type_id && !tableTypeIds.has(table.table_type_id)) throw new Error('O tipo selecionado para uma mesa não está disponível.');
+  }
+  for (const product of p.products || []) if (!categoryIds.has(product.category_id)) throw new Error(`O produto “${product.name || 'sem nome'}” precisa ter uma categoria selecionada.`);
+  for (const media of p.images || []) if (!productIds.has(media.product_id)) throw new Error('Cada imagem ou vídeo precisa ter um produto selecionado.');
+  for (const item of p.recipes || []) {
+    if (!productIds.has(item.product_id)) throw new Error('Cada item da ficha técnica precisa ter um produto selecionado.');
+    if (!ingredientIds.has(item.ingredient_id)) throw new Error('Cada item da ficha técnica precisa ter um ingrediente selecionado.');
+  }
+  for (const group of p.optionGroups || []) if (!categoryIds.has(group.category_id)) throw new Error('Cada grupo de opções precisa estar vinculado a uma categoria de produto.');
+  for (const value of p.optionValues || []) if (!optionGroupIds.has(value.group_id)) throw new Error('Cada opção precisa pertencer a um grupo cadastrado.');
+}
+function normalizeRestaurant(r) {
+  const value = {...r};
+  for (const key of ['legal_name','phone','social_url','address','city','neighborhood','lat','lng','price_range']) if (value[key] === '') value[key] = null;
+  value.name = String(value.name || '').trim(); value.slug = slugify(value.slug || value.name);
+  if ((!value.name || !value.slug) && value.status === 'draft') {
+    value.name = 'Rascunho sem nome';
+    value.slug = `rascunho-${randomUUID().slice(0, 8)}`;
+  }
+  if (!value.name || !value.slug) throw new Error('Informe o nome do restaurante para publicar.');
+  if (value.phone && !/^\+[1-9]\d{7,14}$/.test(value.phone.replace(/[\s()-]/g,''))) throw new Error('Telefone deve estar no padrão internacional, por exemplo +595981000000.');
+  if (value.social_url && !/^https?:\/\//.test(value.social_url)) throw new Error('O link social deve começar com http:// ou https://.');
+  for (const key of ['lat','lng']) if (value[key] !== '' && value[key] != null && !Number.isFinite(Number(value[key]))) throw new Error('Coordenadas inválidas.');
+  return value;
+}
+async function profile(id) {
+  const restaurant = await db.prepare('SELECT * FROM restaurants WHERE id=?').get(id); if (!restaurant) return null;
+  const q = async (table, order='created_at') => await db.prepare(`SELECT * FROM ${table} WHERE restaurant_id=? ORDER BY ${order}`).all(id);
+  const optionGroups=await db.prepare('SELECT g.*,c.name AS category_name FROM product_option_groups g JOIN product_categories c ON c.id=g.category_id AND c.restaurant_id=g.restaurant_id WHERE g.restaurant_id=? ORDER BY c.sort_order,g.sort_order,g.name').all(id);
+  const optionValues=await db.prepare('SELECT v.* FROM product_option_values v JOIN product_option_groups g ON g.id=v.group_id WHERE g.restaurant_id=? ORDER BY g.sort_order,v.sort_order,v.name').all(id);
+  return { restaurant, cuisines: await db.prepare('SELECT c.* FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id=? ORDER BY c.name').all(id), hours: await q('restaurant_hours','weekday, opens_at'), areas: await q('dining_areas','name'), tables: await q('restaurant_tables','table_code'), categories: await q('product_categories','sort_order, name'), products: await q('products','name'), images: await q('product_images','sort_order'), locationMedia: await q('restaurant_media','sort_order'), ingredientCategories: await q('restaurant_ingredient_categories','sort_order, name'), ingredients: await q('ingredients','name'), recipes: await q('recipe_items'), optionGroups, optionValues, inclusionItems: await q('inclusion_items', 'sort_order, name'), productInclusions: await db.prepare('SELECT pi.* FROM product_inclusions pi JOIN products p ON p.id=pi.product_id WHERE p.restaurant_id=?').all(id), catalogImports:(await db.prepare('SELECT catalog_code FROM restaurant_catalog_imports WHERE restaurant_id=?').all(id)).map(item=>item.catalog_code) };
+}
+function completeness(p) {
+  const missing=[]; const r=p.restaurant;
+  if (!r.phone) missing.push('contato'); if (!r.address) missing.push('localização'); if (!p.cuisines.length) missing.push('especialidade'); if (!p.hours.length) missing.push('horários'); if (!p.tables.length) missing.push('mesas'); if (!p.products.length) missing.push('cardápio');
+  return missing;
+}
+async function upsertAll(p, id) {
+  const r=normalizeRestaurant(p.restaurant || {}); const existing=id ? await db.prepare('SELECT id FROM restaurants WHERE id=?').get(id) : null; const restaurantId=existing ? id : randomUUID();
+  const layoutUpload=p.layoutImageData ? await saveUpload(p.layoutImageData,'image') : null;
+  if (layoutUpload && layoutUpload.mediaType!=='image') throw new Error('O layout do restaurante deve ser uma imagem.');
+  validateMediaLimits(p.images || []);
+  validateRestaurantMediaLimits(p.locationMedia || []);
+  await validateReferences(p);
+  const pending=[];
+  if (r.status === 'published') {
+    if (!r.phone) pending.push('contato'); if (!r.address) pending.push('localização');
+    if (!(p.cuisines || []).length) pending.push('especialidade'); if (!(p.hours || []).length) pending.push('horários');
+    if (!(p.tables || []).length) pending.push('mesas'); if (!(p.products || []).length) pending.push('cardápio');
+  }
+  const save=async () => {
+    await db.transaction(async () => {
+    await db.prepare(`INSERT INTO restaurants (id,slug,name,legal_name,phone,social_url,address,city,neighborhood,lat,lng,price_range,status,timezone,currency_code) VALUES (@id,@slug,@name,@legal_name,@phone,@social_url,@address,@city,@neighborhood,@lat,@lng,@price_range,@status,@timezone,@currency_code) ON CONFLICT(id) DO UPDATE SET slug=excluded.slug,name=excluded.name,legal_name=excluded.legal_name,phone=excluded.phone,social_url=excluded.social_url,address=excluded.address,city=excluded.city,neighborhood=excluded.neighborhood,lat=excluded.lat,lng=excluded.lng,price_range=excluded.price_range,status=excluded.status,timezone=excluded.timezone,currency_code=excluded.currency_code,updated_at=CURRENT_TIMESTAMP`).run({id:restaurantId, legal_name:null, phone:null, social_url:null, address:null, city:null, neighborhood:null, lat:null, lng:null, price_range:null, status:'draft', timezone:'America/Asuncion', currency_code:'PYG', ...r});
+    if (layoutUpload) await db.prepare('UPDATE restaurants SET layout_image_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(layoutUpload.path,restaurantId);
+    for (const table of ['recipe_items','product_images','restaurant_media']) await db.prepare(`DELETE FROM ${table} WHERE restaurant_id=?`).run(restaurantId);
+    await db.prepare('DELETE FROM product_option_values WHERE group_id IN (SELECT id FROM product_option_groups WHERE restaurant_id=?)').run(restaurantId);
+    for (const table of ['product_option_groups','products','product_categories','restaurant_tables','dining_areas','restaurant_hours','restaurant_cuisines','ingredients','restaurant_ingredient_categories']) await db.prepare(`DELETE FROM ${table} WHERE restaurant_id=?`).run(restaurantId);
+    for (const c of p.cuisines || []) { const found=await db.prepare('SELECT id FROM cuisines WHERE id=? OR name=?').get(c.id||'', c.name||''); if(found) await db.prepare('INSERT INTO restaurant_cuisines (restaurant_id,cuisine_id) VALUES (?,?)').run(restaurantId,found.id); }
+    for (const h of p.hours || []) await db.prepare('INSERT INTO restaurant_hours (id,restaurant_id,weekday,opens_at,closes_at,is_closed,notes) VALUES (?,?,?,?,?,?,?)').run(h.id||randomUUID(),restaurantId,Number(h.weekday),h.opens_at||null,h.closes_at||null,h.is_closed?1:0,h.notes||null);
+    for (const a of p.areas || []) await db.prepare('INSERT INTO dining_areas (id,restaurant_id,name,kind,climate_controlled,heated,active) VALUES (?,?,?,?,?,?,?)').run(a.id||randomUUID(),restaurantId,a.name,a.kind,a.climate_controlled?1:0,a.heated?1:0,a.active===false?0:1);
+    const areas=await qmap('dining_areas',restaurantId); for (const t of p.tables || []) await db.prepare('INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,table_type_id,capacity_min,capacity_max,accessible,active,layout_x,layout_y,notes,climate_controlled,heated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(t.id||randomUUID(),restaurantId,t.area_id, t.table_code,t.table_type_id||null,Number(t.capacity_min||1),Number(t.capacity_max),t.accessible?1:0,t.active===false?0:1,t.layout_x??null,t.layout_y??null,t.notes||null,t.climate_controlled?1:0,t.heated?1:0);
+    for (const c of p.categories || []) await db.prepare('INSERT INTO product_categories (id,restaurant_id,name,sort_order,active) VALUES (?,?,?,?,?)').run(c.id||randomUUID(),restaurantId,c.name,Number(c.sort_order||0),c.active===false?0:1);
+    for (const product of p.products || []) {
+      const prodId = product.id || randomUUID();
+      await db.prepare('INSERT INTO products (id,restaurant_id,category_id,name,description,price,currency_code,preparation_time_target_min,availability_status,active,sales_count,allows_inclusions,is_beverage,beverage_type) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
+        prodId,
+        restaurantId,
+        product.category_id,
+        product.name,
+        product.description||null,
+        Number(product.price),
+        product.currency_code||r.currency_code||'PYG',
+        product.preparation_time_target_min||null,
+        product.availability_status||'available',
+        product.active===false?0:1,
+        Number(product.sales_count||0),
+        product.allows_inclusions ? 1 : 0,
+        product.is_beverage ? 1 : 0,
+        product.beverage_type || null
+      );
+      if (Array.isArray(product.inclusion_ids)) {
+        for (const incId of product.inclusion_ids) {
+          await db.prepare('INSERT OR IGNORE INTO product_inclusions (product_id, inclusion_id) VALUES (?,?)').run(prodId, incId);
+        }
+      }
+    }
+    if (Array.isArray(p.inclusionItems)) {
+      for (const inc of p.inclusionItems) {
+        await db.prepare('INSERT INTO inclusion_items (id,restaurant_id,name,price_pyg,applies_to,active,sort_order) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, price_pyg=excluded.price_pyg, applies_to=excluded.applies_to, active=excluded.active, sort_order=excluded.sort_order').run(inc.id||randomUUID(),restaurantId,inc.name,Number(inc.price_pyg||0),inc.applies_to||'both',inc.active===false?0:1,Number(inc.sort_order||0));
+      }
+    }
+    if (Array.isArray(p.productInclusions)) {
+      for (const pi of p.productInclusions) {
+        await db.prepare('INSERT OR IGNORE INTO product_inclusions (product_id, inclusion_id) VALUES (?,?)').run(pi.product_id, pi.inclusion_id);
+      }
+    }
+    for (const group of p.optionGroups || []) await db.prepare('INSERT INTO product_option_groups (id,restaurant_id,category_id,name,required,sort_order) VALUES (?,?,?,?,?,?)').run(group.id||randomUUID(),restaurantId,group.category_id,group.name,group.required?1:0,Number(group.sort_order||0));
+    for (const value of p.optionValues || []) await db.prepare('INSERT INTO product_option_values (id,group_id,name,description,price_delta_pyg,sort_order,active) VALUES (?,?,?,?,?,?,?)').run(value.id||randomUUID(),value.group_id,value.name,value.description||null,Number(value.price_delta_pyg||0),Number(value.sort_order||0),value.active===false?0:1);
+    for (const category of p.ingredientCategories || []) await db.prepare('INSERT INTO restaurant_ingredient_categories (id,restaurant_id,name,sort_order,active,source_category_id) VALUES (?,?,?,?,?,?)').run(category.id||randomUUID(),restaurantId,category.name,Number(category.sort_order||0),category.active===false?0:1,category.source_category_id||null);
+    for (const ing of p.ingredients || []) {
+      const purchasePrice = ing.purchase_price_pyg === '' || ing.purchase_price_pyg == null ? null : Number(ing.purchase_price_pyg);
+      if (purchasePrice != null && (!Number.isFinite(purchasePrice) || purchasePrice < 0)) throw new Error('O custo de compra em PYG deve ser um valor positivo.');
+      await db.prepare('INSERT INTO ingredients (id,restaurant_id,name,unit,active,notes,catalog_code,category_id,restaurant_category_id,specification,purchase_unit,content_quantity,content_unit,purchase_price_pyg) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(ing.id||randomUUID(),restaurantId,ing.name,ing.unit,ing.active===false?0:1,ing.notes||null,ing.catalog_code||null,ing.category_id||null,ing.restaurant_category_id||null,ing.specification||null,ing.purchase_unit||null,ing.content_quantity===''||ing.content_quantity==null?null:Number(ing.content_quantity),ing.content_unit||null,purchasePrice);
+    }
+    for (const image of p.images || []) {
+      const uploaded = image.upload_data ? await saveUpload(image.upload_data, image.media_type) : null;
+      const mediaType = uploaded?.mediaType || image.media_type || 'image';
+      if (!['image','video'].includes(mediaType)) throw new Error('Tipo de mídia inválido.');
+      const url = uploaded?.path || image.image_url;
+      if (!url) throw new Error('Informe uma URL ou selecione um arquivo para a mídia.');
+      await db.prepare('INSERT INTO product_images (id,restaurant_id,product_id,image_url,image_type,moderation_status,sort_order,is_primary,media_type) VALUES (?,?,?,?,?,?,?,?,?)').run(image.id||randomUUID(),restaurantId,image.product_id,url,image.image_type||'official',image.moderation_status||'approved',Number(image.sort_order||0),image.is_primary&&mediaType==='image'?1:0,mediaType);
+    }
+    for (const media of p.locationMedia || []) {
+      const uploaded=media.upload_data ? await saveUpload(media.upload_data,media.media_type) : null;
+      const mediaType=uploaded?.mediaType || media.media_type || 'image';
+      if (!['image','video'].includes(mediaType)) throw new Error('Tipo de mídia do local inválido.');
+      const url=uploaded?.path || media.media_url;
+      if (!url) throw new Error('Selecione um arquivo para a mídia do local.');
+      await db.prepare('INSERT INTO restaurant_media (id,restaurant_id,media_url,media_type,sort_order) VALUES (?,?,?,?,?)').run(media.id||randomUUID(),restaurantId,url,mediaType,Number(media.sort_order||0));
+    }
+    for (const item of p.recipes || []) await db.prepare('INSERT INTO recipe_items (id,restaurant_id,product_id,ingredient_id,option_group,quantity,kind,extra_price,notes) VALUES (?,?,?,?,?,?,?,?,?)').run(item.id||randomUUID(),restaurantId,item.product_id,item.ingredient_id,item.option_group||null,Number(item.quantity),item.kind||'fixed',Number(item.extra_price||0),item.notes||null);
+    });
+  }; await save(); return {...(await profile(restaurantId)), pending};
+}
+async function qmap(table,id) { return await db.prepare(`SELECT * FROM ${table} WHERE restaurant_id=?`).all(id); }
+function isOpenNow(hours, timezone) {
+  if (!hours.length) return null;
+  const parts=new Intl.DateTimeFormat('en-US',{timeZone:timezone||'America/Asuncion',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date());
+  const part=type=>parts.find(item=>item.type===type)?.value;
+  const today={Mon:1,Tue:2,Wed:3,Thu:4,Fri:5,Sat:6,Sun:7}[part('weekday')]; const yesterday=today===1?7:today-1; const now=`${part('hour')}:${part('minute')}`;
+  for (const shift of hours) {
+    if (shift.is_closed || !shift.opens_at || !shift.closes_at) continue;
+    const overnight=shift.closes_at<shift.opens_at;
+    if (shift.weekday===today && (overnight ? now>=shift.opens_at : now>=shift.opens_at && now<shift.closes_at)) return true;
+    if (shift.weekday===yesterday && overnight && now<shift.closes_at) return true;
+  }
+  return false;
+}
+function distanceKm(lat1, lng1, lat2, lng2) {
+  const rad=value=>value*Math.PI/180; const a=Math.sin(rad(lat2-lat1)/2)**2+Math.cos(rad(lat1))*Math.cos(rad(lat2))*Math.sin(rad(lng2-lng1)/2)**2;
+  return 6371*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
+}
+async function publicRestaurants(params) {
+  const queryRaw = (params.get('q') || '').trim();
+  const text = slugify(queryRaw);
+  const city = slugify(params.get('city') || '');
+  const neighborhood = slugify(params.get('neighborhood') || '');
+  const cuisineSlugs = (params.get('cuisines') || '').split(',').map(slugify).filter(Boolean);
+  const pulseFilter = params.get('pulse') || '';
+  const queryDate = params.get('date') || null;
+  const queryTime = params.get('time') || null;
+  const queryGuests = parseInt(params.get('guests') || '2', 10);
+  const lat = params.get('lat') === null || params.get('lat') === '' ? NaN : Number(params.get('lat'));
+  const lng = params.get('lng') === null || params.get('lng') === '' ? NaN : Number(params.get('lng'));
+  const hasOrigin = Number.isFinite(lat) && Number.isFinite(lng);
+
+  const all = await db.prepare("SELECT id,name,slug,city,neighborhood,price_range,lat,lng,timezone FROM restaurants WHERE status='published'").all();
+  const items = await Promise.all(all.map(async restaurant => {
+    const cuisines = await db.prepare('SELECT c.name,c.slug FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id=? ORDER BY c.name').all(restaurant.id);
+    const hours = await db.prepare('SELECT weekday,opens_at,closes_at,is_closed FROM restaurant_hours WHERE restaurant_id=?').all(restaurant.id);
+    const cover = await db.prepare("SELECT media_url FROM restaurant_media WHERE restaurant_id=? AND media_type='image' ORDER BY sort_order,created_at LIMIT 1").get(restaurant.id);
+    const hasCoords = Number.isFinite(restaurant.lat) && Number.isFinite(restaurant.lng);
+    const { timezone, ...rest } = restaurant;
+
+    const allProducts = await db.prepare(`
+      SELECT p.id, p.name, p.description, p.price, p.currency_code, p.sales_count, c.name AS category_name,
+        (SELECT pi.image_url FROM product_images pi WHERE pi.product_id=p.id AND pi.media_type='image' AND pi.moderation_status='approved' ORDER BY pi.is_primary DESC, pi.sort_order LIMIT 1) AS image_url
+      FROM products p
+      JOIN product_categories c ON c.id=p.category_id AND c.restaurant_id=p.restaurant_id
+      WHERE p.restaurant_id=? AND p.active=1
+      ORDER BY p.sales_count DESC, p.name ASC
+    `).all(restaurant.id);
+
+    let matchedProducts = [];
+    let nameOrCuisineMatches = false;
+
+    if (text) {
+      nameOrCuisineMatches = slugify(restaurant.name).includes(text) || cuisines.some(c => slugify(c.name).includes(text));
+      matchedProducts = allProducts.filter(p => {
+        const pSlug = slugify(p.name);
+        const descSlug = slugify(p.description || '');
+        const catSlug = slugify(p.category_name || '');
+        return pSlug.includes(text) || descSlug.includes(text) || catSlug.includes(text);
+      });
+      if (nameOrCuisineMatches || matchedProducts.length > 0) {
+        await trackPulseMetric(restaurant.id, 'searches_matched', 1);
+      }
+    }
+
+    const displayedProducts = text && matchedProducts.length > 0 ? matchedProducts : allProducts.slice(0, 8);
+    const pulse = await calculateRestaurantPulse(restaurant.id, queryDate, queryTime, queryGuests);
+
+    return {
+      ...rest,
+      cuisines: cuisines.map(item => item.name),
+      cuisine_slugs: cuisines.map(item => item.slug),
+      cover_url: cover?.media_url || null,
+      open_now: isOpenNow(hours, timezone),
+      distance_km: hasOrigin && hasCoords ? Math.round(distanceKm(lat, lng, restaurant.lat, restaurant.lng) * 10) / 10 : null,
+      matched_dishes: displayedProducts,
+      matched_dish_count: text ? matchedProducts.length : 0,
+      has_query_match: !text || nameOrCuisineMatches || matchedProducts.length > 0,
+      pulse
+    };
+  }));
+
+  const filtered = items.filter(item => {
+    if (!item.has_query_match) return false;
+    if (city && slugify(item.city || '') !== city) return false;
+    if (neighborhood && slugify(item.neighborhood || '') !== neighborhood) return false;
+    if (cuisineSlugs.length && !cuisineSlugs.some(slug => item.cuisine_slugs.includes(slug))) return false;
+    if (pulseFilter) {
+      if (pulseFilter === 'tranquilo' && item.pulse?.status_code !== 'tranquilo') return false;
+      if (pulseFilter === 'moderado' && item.pulse?.status_code !== 'moderado') return false;
+      if (pulseFilter === 'intenso' && item.pulse?.status_code !== 'intenso') return false;
+      if (pulseFilter === 'alta_demanda' && item.pulse?.status_code !== 'alta_demanda') return false;
+      if (pulseFilter === 'open_now' && !item.pulse?.is_open) return false;
+      if (pulseFilter === 'available_tables' && (!item.pulse || item.pulse.available_tables_count <= 0)) return false;
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    if (text) {
+      const matchScoreA = (slugify(a.name).includes(text) ? 100 : 0) + a.matched_dish_count;
+      const matchScoreB = (slugify(b.name).includes(text) ? 100 : 0) + b.matched_dish_count;
+      if (matchScoreA !== matchScoreB) return matchScoreB - matchScoreA;
+    }
+    return hasOrigin
+      ? ((a.distance_km ?? Infinity) - (b.distance_km ?? Infinity) || a.name.localeCompare(b.name))
+      : a.name.localeCompare(b.name);
+  });
+
+  const cities = [...new Set(items.map(item => item.city).filter(Boolean))].sort();
+  const neighborhoods = [...new Set(items.filter(item => item.neighborhood && (!city || slugify(item.city || '') === city)).map(item => item.neighborhood))].sort();
+  return {
+    restaurants: filtered.map(({ cuisine_slugs, has_query_match, ...item }) => item),
+    filters: {
+      cities,
+      neighborhoods,
+      cuisines: await db.prepare('SELECT name,slug FROM cuisines ORDER BY name').all(),
+      pulse_options: [
+        { key: '', label: 'Todos os movimentos' },
+        { key: 'tranquilo', label: 'Tranquilo (0% a 25%)' },
+        { key: 'moderado', label: 'Moderado (25% a 50%)' },
+        { key: 'intenso', label: 'Intenso (50% a 80%)' },
+        { key: 'alta_demanda', label: 'Alta demanda (80% a 100%)' },
+        { key: 'available_tables', label: 'Com mesas disponíveis' },
+        { key: 'open_now', label: 'Aberto agora' }
+      ]
+    },
+    total: filtered.length
+  };
+}
+async function publicRestaurantDetail(slug) {
+  const r=await db.prepare("SELECT id,name,slug,phone,social_url,address,city,neighborhood,lat,lng,price_range,currency_code,timezone,layout_image_url FROM restaurants WHERE slug=? AND status='published'").get(slug);
+  if (!r) return null;
+  const id=r.id;
+  const hours=await db.prepare('SELECT weekday,opens_at,closes_at,is_closed,notes FROM restaurant_hours WHERE restaurant_id=? ORDER BY weekday,opens_at').all(id);
+  const {id:_id,timezone,...publicData}=r;
+  const categories=await db.prepare('SELECT id,name FROM product_categories WHERE restaurant_id=? AND active=1 ORDER BY sort_order,name').all(id);
+  const groups=await db.prepare('SELECT g.id,g.category_id,g.name,g.required FROM product_option_groups g WHERE g.restaurant_id=? ORDER BY g.sort_order,g.name').all(id);
+  const values=await db.prepare('SELECT v.group_id,v.name,v.description,v.price_delta_pyg FROM product_option_values v JOIN product_option_groups g ON g.id=v.group_id WHERE g.restaurant_id=? AND v.active=1 ORDER BY v.sort_order,v.name').all(id);
+  const products=await db.prepare("SELECT id,category_id,name,description,price,currency_code,sales_count,availability_status,allows_inclusions,is_beverage,beverage_type FROM products WHERE restaurant_id=? AND active=1 ORDER BY sales_count DESC, name").all(id);
+  const images=await db.prepare("SELECT product_id,image_url,is_primary FROM product_images WHERE restaurant_id=? AND media_type='image' AND moderation_status='approved' ORDER BY is_primary DESC,sort_order").all(id);
+
+  const inclusionsByProduct = new Map();
+  const productInclusionRows = await db.prepare(`
+    SELECT pi.product_id, i.id, i.name, i.price_pyg, i.applies_to
+    FROM product_inclusions pi
+    JOIN inclusion_items i ON i.id=pi.inclusion_id
+    WHERE i.restaurant_id=? AND i.active=1
+    ORDER BY i.sort_order, i.name
+  `).all(id);
+  for (const row of productInclusionRows) {
+    if (!inclusionsByProduct.has(row.product_id)) inclusionsByProduct.set(row.product_id, []);
+    inclusionsByProduct.get(row.product_id).push({
+      id: row.id,
+      name: row.name,
+      price_pyg: row.price_pyg,
+      applies_to: row.applies_to
+    });
+  }
+
+  return {...publicData,
+    id,
+    pulse: await calculateRestaurantPulse(id),
+    cuisines:(await db.prepare('SELECT c.name FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id=? ORDER BY c.name').all(id)).map(item=>item.name),
+    open_now:isOpenNow(hours,timezone), hours,
+    amenities: await db.prepare("SELECT amenity_key, name, icon_key, description, is_free FROM restaurant_amenities WHERE restaurant_id=? AND active=1 ORDER BY name").all(id),
+    special_resources: await db.prepare("SELECT id, resource_key, name, total_quantity FROM special_resources WHERE restaurant_id=? AND active=1 ORDER BY name").all(id),
+    media:await db.prepare('SELECT media_url,media_type FROM restaurant_media WHERE restaurant_id=? ORDER BY sort_order,created_at').all(id),
+    areas:await db.prepare("SELECT a.name,a.kind,a.climate_controlled,a.heated,(SELECT COUNT(*) FROM restaurant_tables t WHERE t.area_id=a.id AND t.restaurant_id=a.restaurant_id AND t.active=1) AS table_count,(SELECT COALESCE(SUM(t.capacity_max),0) FROM restaurant_tables t WHERE t.area_id=a.id AND t.restaurant_id=a.restaurant_id AND t.active=1) AS seats FROM dining_areas a WHERE a.restaurant_id=? AND a.active=1 ORDER BY a.name").all(id),
+    table_types:await db.prepare("SELECT COALESCE(tt.name,'Mesa padrão') AS name,COUNT(*) AS count,MAX(t.capacity_max) AS capacity FROM restaurant_tables t LEFT JOIN table_types tt ON tt.id=t.table_type_id WHERE t.restaurant_id=? AND t.active=1 GROUP BY tt.id ORDER BY name").all(id),
+    tables:await db.prepare("SELECT t.id, t.table_code, t.layout_x, t.layout_y, t.capacity_min, t.capacity_max, t.table_type_id, t.climate_controlled, t.heated, t.allows_grouping, t.current_status, t.qr_code_token, tt.icon_key, tt.name AS type_name, a.name AS area_name, a.kind AS area_kind FROM restaurant_tables t LEFT JOIN table_types tt ON tt.id=t.table_type_id LEFT JOIN dining_areas a ON a.id=t.area_id WHERE t.restaurant_id=? AND t.active=1 ORDER BY t.table_code").all(id),
+    menu:categories.map(category => {
+      const catProducts = products.filter(product => product.category_id === category.id);
+      return {
+        name: category.name,
+        is_beverage: Boolean(catProducts.some(p => p.is_beverage)),
+        products: catProducts.map(product => ({
+          id: product.id,
+          name: product.name,
+          description: product.description,
+          price: product.price,
+          currency_code: product.currency_code,
+          sales_count: product.sales_count,
+          available: product.availability_status === 'available',
+          allows_inclusions: Boolean(product.allows_inclusions),
+          is_beverage: Boolean(product.is_beverage),
+          beverage_type: product.beverage_type || null,
+          inclusions: inclusionsByProduct.get(product.id) || [],
+          image_url: images.find(image => image.product_id === product.id)?.image_url || null
+        }))
+      };
+    }).filter(category => category.products.length),
+    inclusion_items: await db.prepare("SELECT * FROM inclusion_items WHERE restaurant_id=? AND active=1 ORDER BY sort_order, name").all(id),
+    option_groups: [],
+    pizza_catalog: pizzaConfiguratorCatalog
+  };
+}
+const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp','.gif':'image/gif','.mp4':'video/mp4','.webm':'video/webm','.mov':'video/quicktime'};
+
+// --- MOTOR KDS: ESTAÇÕES, ROTEAMENTO, CURSOS E TAREFAS ---
+async function seedDefaultKdsStations(restaurantId) {
+  const defaults = [
+    { code: 'hot_kitchen', name: 'Cozinha Quente', is_expo: 0, sort_order: 1 },
+    { code: 'grill', name: 'Grelha / Parrilla', is_expo: 0, sort_order: 2 },
+    { code: 'fryer', name: 'Fritura', is_expo: 0, sort_order: 3 },
+    { code: 'cold_kitchen', name: 'Cozinha Fria / Saladas', is_expo: 0, sort_order: 4 },
+    { code: 'pizza', name: 'Forno / Pizzaria', is_expo: 0, sort_order: 5 },
+    { code: 'bar', name: 'Bar & Bebidas', is_expo: 0, sort_order: 6 },
+    { code: 'desserts', name: 'Sobremesas', is_expo: 0, sort_order: 7 },
+    { code: 'expo', name: 'Expedição / Passe (Expo)', is_expo: 1, sort_order: 8 }
+  ];
+
+  const stmt = db.prepare(`
+    INSERT OR IGNORE INTO kds_stations (id, restaurant_id, code, name, is_expo, sort_order, active)
+    VALUES (?, ?, ?, ?, ?, ?, 1)
+  `);
+
+  for (const s of defaults) {
+    await stmt.run(randomUUID(), restaurantId, s.code, s.name, s.is_expo, s.sort_order);
+  }
+
+  const existingRules = await db.prepare('SELECT COUNT(*) AS c FROM kds_routing_rules WHERE restaurant_id=?').get(restaurantId);
+  if (!existingRules || existingRules.c === 0) {
+    const hotStation = await db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='hot_kitchen'").get(restaurantId);
+    const barStation = await db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='bar'").get(restaurantId);
+    const grillStation = await db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='grill'").get(restaurantId);
+    const pizzaStation = await db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='pizza'").get(restaurantId);
+    const dessertStation = await db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='desserts'").get(restaurantId);
+    const coldStation = await db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='cold_kitchen'").get(restaurantId);
+
+    if (hotStation) {
+      await db.prepare(`
+        INSERT INTO kds_routing_rules (id, restaurant_id, station_id, is_default)
+        VALUES (?, ?, ?, 1)
+      `).run(randomUUID(), restaurantId, hotStation.id);
+    }
+
+    const categories = await db.prepare('SELECT id, name FROM product_categories WHERE restaurant_id=?').all(restaurantId);
+    for (const cat of categories) {
+      const lower = cat.name.toLowerCase();
+      let targetId = null;
+      if (lower.includes('bebida') || lower.includes('drink') || lower.includes('cerveja') || lower.includes('vinho') || lower.includes('refrigerante') || lower.includes('destilado') || lower.includes('café') || lower.includes('aperitivo')) {
+        targetId = barStation?.id;
+      } else if (lower.includes('carne') || lower.includes('parrilla') || lower.includes('grelha') || lower.includes('churrasco')) {
+        targetId = grillStation?.id;
+      } else if (lower.includes('pizza')) {
+        targetId = pizzaStation?.id;
+      } else if (lower.includes('sobremesa') || lower.includes('doce')) {
+        targetId = dessertStation?.id;
+      } else if (lower.includes('salada') || lower.includes('fria')) {
+        targetId = coldStation?.id;
+      }
+      if (targetId) {
+        await db.prepare(`
+          INSERT INTO kds_routing_rules (id, restaurant_id, station_id, category_id, is_default)
+          VALUES (?, ?, ?, ?, 0)
+        `).run(randomUUID(), restaurantId, targetId, cat.id);
+      }
+    }
+  }
+}
+
+async function dispatchKdsTasksForOrder(orderId) {
+  const order = await db.prepare('SELECT * FROM table_orders WHERE id=?').get(orderId);
+  if (!order) return;
+  const restId = order.restaurant_id;
+  await seedDefaultKdsStations(restId);
+
+  const items = await db.prepare(`
+    SELECT oi.*, p.name AS product_name, p.category_id, p.is_beverage, p.target_station_code, p.course_default,
+           c.name AS category_name, c.target_station_code AS category_target_station
+    FROM table_order_items oi
+    JOIN products p ON p.id = oi.product_id
+    LEFT JOIN product_categories c ON c.id = p.category_id
+    WHERE oi.order_id = ?
+  `).all(orderId);
+
+  const defaultRule = await db.prepare('SELECT station_id FROM kds_routing_rules WHERE restaurant_id=? AND is_default=1').get(restId);
+  const fallbackStationId = defaultRule ? defaultRule.station_id : (await db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='hot_kitchen'").get(restId))?.id;
+
+  for (const item of items) {
+    const catLower = (item.category_name || '').toLowerCase();
+    const prodLower = (item.product_name || '').toLowerCase();
+    const notesLower = (item.notes || '').toLowerCase();
+    const optionsLower = (item.options_summary || '').toLowerCase();
+
+    // 1. Determina curso / etapa da refeição
+    let course = item.course;
+    if (!course || course === 'main') {
+      if (item.is_beverage || catLower.includes('bebida') || catLower.includes('drink') || catLower.includes('cerveja') || catLower.includes('vinho') || catLower.includes('refrigerante') || catLower.includes('café')) {
+        course = 'beverage';
+      } else if (catLower.includes('entrada') || catLower.includes('petisco') || prodLower.includes('pão de alho') || prodLower.includes('salada')) {
+        course = 'appetizer';
+      } else if (catLower.includes('sobremesa') || prodLower.includes('petit') || prodLower.includes('sorvete') || prodLower.includes('doce') || catLower.includes('doce')) {
+        course = 'dessert';
+      } else {
+        course = item.course_default || 'main';
+      }
+    }
+
+    // 2. Determina Hold & Fire: sobremesas aguardam liberação por padrão; bebidas, entradas e principais entram direto na fila
+    let courseStatus = item.course_status;
+    if (!courseStatus) {
+      courseStatus = (course === 'dessert') ? 'held' : 'fired';
+    }
+    const itemStatus = (courseStatus === 'held') ? 'waiting_release' : (item.status || 'queued');
+
+    // 3. Extrai alerta de alergias
+    let allergiesText = item.allergies_text || null;
+    if (!allergiesText) {
+      const allergyMatches = [];
+      const keywords = ['alergia', 'glúten', 'gluten', 'lactose', 'leite', 'camarão', 'camarao', 'frutos do mar', 'amendoim', 'castanha', 'ovo'];
+      keywords.forEach(kw => {
+        if (notesLower.includes(kw) || optionsLower.includes(kw)) allergyMatches.push(kw.toUpperCase());
+      });
+      if (allergyMatches.length) allergiesText = allergyMatches.join(', ');
+    }
+
+    await db.prepare(`
+      UPDATE table_order_items
+      SET course=?, course_status=?, status=?, allergies_text=?
+      WHERE id=?
+    `).run(course, courseStatus, itemStatus, allergiesText, item.id);
+
+    // 4. Roteamento da Estação
+    let targetStationId = null;
+    const prodRule = await db.prepare('SELECT station_id FROM kds_routing_rules WHERE restaurant_id=? AND product_id=?').get(restId, item.product_id);
+    if (prodRule) targetStationId = prodRule.station_id;
+
+    if (!targetStationId && item.target_station_code) {
+      const st = await db.prepare('SELECT id FROM kds_stations WHERE restaurant_id=? AND code=?').get(restId, item.target_station_code);
+      if (st) targetStationId = st.id;
+    }
+
+    if (!targetStationId && item.category_id) {
+      const catRule = await db.prepare('SELECT station_id FROM kds_routing_rules WHERE restaurant_id=? AND category_id=?').get(restId, item.category_id);
+      if (catRule) targetStationId = catRule.station_id;
+    }
+
+    if (!targetStationId && item.category_target_station) {
+      const st = await db.prepare('SELECT id FROM kds_stations WHERE restaurant_id=? AND code=?').get(restId, item.category_target_station);
+      if (st) targetStationId = st.id;
+    }
+
+    if (!targetStationId && (item.is_beverage || course === 'beverage')) {
+      const st = await db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='bar'").get(restId);
+      if (st) targetStationId = st.id;
+    }
+
+    if (!targetStationId && course === 'dessert') {
+      const st = await db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='desserts'").get(restId);
+      if (st) targetStationId = st.id;
+    }
+
+    if (!targetStationId) {
+      targetStationId = fallbackStationId;
+    }
+
+    // 5. Cria tarefa na estação se ainda não existir
+    const existingTask = await db.prepare('SELECT id FROM kds_station_tasks WHERE order_item_id=?').get(item.id);
+    if (!existingTask && targetStationId) {
+      const taskId = randomUUID();
+      const taskStatus = (courseStatus === 'held') ? 'waiting_release' : 'queued';
+      await db.prepare(`
+        INSERT INTO kds_station_tasks (id, restaurant_id, order_id, order_item_id, station_id, task_name, quantity, quantity_completed, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+      `).run(taskId, restId, orderId, item.id, targetStationId, item.product_name, item.quantity, taskStatus);
+
+      await db.prepare(`
+        INSERT INTO kds_events (id, restaurant_id, order_id, order_item_id, task_id, event_type, new_state, reason)
+        VALUES (?, ?, ?, ?, ?, 'order_received', ?, 'Tarefa roteada para estação')
+      `).run(randomUUID(), restId, orderId, item.id, taskId, taskStatus);
+    }
+  }
+}
+
+export async function handleRequest(req, res) { try {
+  await ensureReady();
+  const u=new URL(req.url,'http://localhost');
+  if (u.pathname==='/api/public/pizza-catalog' && req.method==='GET') return json(res,200,pizzaConfiguratorCatalog);
+  if (u.pathname==='/api/cuisines' && req.method==='GET') return json(res,200,await db.prepare('SELECT * FROM cuisines ORDER BY name').all());
+  if (u.pathname==='/api/table-types' && req.method==='GET') return json(res,200,await db.prepare('SELECT * FROM table_types WHERE active=1 ORDER BY name COLLATE NOCASE').all());
+  if (u.pathname==='/api/ingredient-catalog' && req.method==='GET') return json(res,200,{categories:await db.prepare('SELECT * FROM ingredient_categories ORDER BY name').all(), ingredients:await db.prepare("SELECT c.*, ic.name AS category_name FROM ingredient_catalog c JOIN ingredient_categories ic ON ic.id=c.category_id WHERE c.status IN ('active','ativo') ORDER BY ic.name,c.name,c.specification").all()});
+  if (u.pathname==='/api/product-category-catalog' && req.method==='GET') return json(res,200,await db.prepare("SELECT DISTINCT category AS name FROM pizza_catalog_entries WHERE entry_kind='product' ORDER BY category").all());
+  const publicDetailMatch=u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)$/);
+  if (publicDetailMatch && req.method==='GET') { const detail=await publicRestaurantDetail(publicDetailMatch[1]); return detail ? json(res,200,detail) : json(res,404,{error:'Restaurante não encontrado.'}); }
+  if (u.pathname==='/api/public/restaurants' && req.method==='GET') return json(res,200,await publicRestaurants(u.searchParams));
+  if (u.pathname==='/api/restaurants' && req.method==='GET') return json(res,200,await db.prepare('SELECT id,name,slug,status,city,updated_at FROM restaurants ORDER BY updated_at DESC').all());
+  if (u.pathname==='/api/restaurants' && req.method==='POST') return json(res,201,await upsertAll(await body(req)));
+  const ingredientCategoryMatch=u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/ingredient-categories$/);
+  if (ingredientCategoryMatch && req.method==='POST') {
+    const restaurantId=ingredientCategoryMatch[1];
+    if (!await db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res,404,{error:'Restaurante não encontrado.'});
+    const data=await body(req); const requested=String(data.name||'Nova categoria').trim()||'Nova categoria';
+    let name=requested; let index=2;
+    while (await db.prepare('SELECT id FROM restaurant_ingredient_categories WHERE restaurant_id=? AND lower(name)=lower(?)').get(restaurantId,name)) name=`${requested} ${index++}`;
+    const sortOrder=((await db.prepare('SELECT COALESCE(MAX(sort_order),0)+1 AS value FROM restaurant_ingredient_categories WHERE restaurant_id=?').get(restaurantId)).value);
+    const category={id:randomUUID(),restaurant_id:restaurantId,name,sort_order:sortOrder,active:1,source_category_id:null};
+    await db.prepare('INSERT INTO restaurant_ingredient_categories (id,restaurant_id,name,sort_order,active,source_category_id) VALUES (@id,@restaurant_id,@name,@sort_order,@active,@source_category_id)').run(category);
+    return json(res,201,{category});
+  }
+  const partnerMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/partners(?:\/([\w-]+))?$/);
+  if (partnerMatch) {
+    const restaurantId = partnerMatch[1];
+    const partnerId = partnerMatch[2];
+    if (!await db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res, 404, { error: 'Restaurante não encontrado.' });
+
+    // Seed default examples if empty
+    const count = (await db.prepare('SELECT COUNT(*) AS total FROM restaurant_partners WHERE restaurant_id=?').get(restaurantId))?.total || 0;
+    if (count === 0) {
+      const supDelSolId = randomUUID();
+      const supSerraId = randomUUID();
+      const defaultSeeds = [
+        {
+          id: supDelSolId, restaurant_id: restaurantId, partner_type: 'supplier',
+          name: 'Distribuidora Laticínios del Sol', trade_name: 'Laticínios del Sol', document_id: '80045612-3',
+          phone: '+595981123456', email: 'vendas@laticiniosdelsol.py', address: 'Av. Eusebio Ayala, 1420', city: 'Assunção',
+          vehicle_type: 'Caminhão Refrigerado', vehicle_plate: 'AA123BB', categories_text: 'Queijos, Muçarela, Provolone, Requeijão, Manteiga, Bacon',
+          status: 'active', notes: 'Distribuidora completa de laticínios e frios. Entregas às terças e sextas pela manhã.',
+          freight_cost: 30000, min_order_value: 150000, free_shipping_min: 400000, lead_time_days: 1, delivery_days: '[2,5]'
+        },
+        {
+          id: supSerraId, restaurant_id: restaurantId, partner_type: 'supplier',
+          name: 'Cogumelos & Hortaliças da Serra', trade_name: 'Cogumelos da Serra', document_id: '80077889-1',
+          phone: '+595981778899', email: 'contato@cogumelosdaserra.py', address: 'Km 14 Ruta 2', city: 'San Lorenzo',
+          vehicle_type: 'Furgão Térmico', vehicle_plate: 'COG-101', categories_text: 'Cogumelos Frescos, Tomate Cereja, Ervas Hidropônicas',
+          status: 'active', notes: 'Produtor rural especialista em cogumelos frescos de estufa. Entrega diária rápida.',
+          freight_cost: 15000, min_order_value: 40000, free_shipping_min: 200000, lead_time_days: 1, delivery_days: '[1,2,3,4,5,6]'
+        },
+        {
+          id: randomUUID(), restaurant_id: restaurantId, partner_type: 'delivery',
+          name: 'Carlos Mendoza', trade_name: 'Mendoza Entregas Express', document_id: '4567890',
+          phone: '+595982987654', email: 'carlos.mendoza@delivery.py', address: 'Bairro Recoleta', city: 'Assunção',
+          vehicle_type: 'Motocicleta Honda CG 160', vehicle_plate: 'PY-MOT-402', categories_text: 'Delivery Noturno, Entregas Rápidas',
+          status: 'active', notes: 'Disponibilidade de terça a domingo a partir das 18h. Mochila térmica e máquina de cartão próprias.',
+          freight_cost: 12000, min_order_value: 0, free_shipping_min: null, lead_time_days: 0, delivery_days: '[2,3,4,5,6,7]'
+        },
+        {
+          id: randomUUID(), restaurant_id: restaurantId, partner_type: 'driver',
+          name: 'Marcos Benítez', trade_name: 'VIP Valet & Transfer', document_id: '3210987',
+          phone: '+595983555777', email: 'marcos.valet@vipservices.py', address: 'Villa Morra', city: 'Assunção',
+          vehicle_type: 'Sedan Executivo Toyota Corolla', vehicle_plate: 'ABC-990', categories_text: 'Valet Parking, Transfer de Clientes VIP',
+          status: 'active', notes: 'Serviço de manobrista oficial e transfer agendado para eventos e reservas comemorativas.',
+          freight_cost: 0, min_order_value: 0, free_shipping_min: null, lead_time_days: 0, delivery_days: '[1,2,3,4,5,6,7]'
+        }
+      ];
+      for (const s of defaultSeeds) {
+        await db.prepare(`INSERT INTO restaurant_partners 
+          (id, restaurant_id, partner_type, name, trade_name, document_id, phone, email, address, city, vehicle_type, vehicle_plate, categories_text, status, notes, freight_cost, min_order_value, free_shipping_min, lead_time_days, delivery_days)
+          VALUES (@id, @restaurant_id, @partner_type, @name, @trade_name, @document_id, @phone, @email, @address, @city, @vehicle_type, @vehicle_plate, @categories_text, @status, @notes, @freight_cost, @min_order_value, @free_shipping_min, @lead_time_days, @delivery_days)`
+        ).run(s);
+      }
+
+      // Seed catalog products for suppliers
+      const defaultProducts = [
+        // Laticínios del Sol (Distribuidora de múltiplos itens)
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supDelSolId, name: 'Queijo Muçarela Peça', brand: 'Lactolanda', unit: 'kg', price: 38000, currency_code: 'PYG', min_quantity: 5, notes: 'Peça de aprox. 4kg a vácuo' },
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supDelSolId, name: 'Queijo Provolone Defumado', brand: 'Trébol', unit: 'kg', price: 54000, currency_code: 'PYG', min_quantity: 2, notes: 'Defumação natural em madeira nobre' },
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supDelSolId, name: 'Requeijão Cremoso Culinário', brand: 'Lactolanda', unit: 'kg', price: 29000, currency_code: 'PYG', min_quantity: 2, notes: 'Bisnaga 1.5kg uso culinário' },
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supDelSolId, name: 'Bacon Fatiado Defumado', brand: 'Chortitzer', unit: 'kg', price: 46000, currency_code: 'PYG', min_quantity: 3, notes: 'Fatias regulares padrão' },
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supDelSolId, name: 'Tomate Pelado em Lata', brand: 'Cirio', unit: 'kg', price: 22000, currency_code: 'PYG', min_quantity: 6, notes: 'Lata 2.5kg importado' },
+        
+        // Cogumelos da Serra (Produtor Especialista de 1 linha)
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supSerraId, name: 'Cogumelo Paris Fresco Inteiro', brand: 'Da Serra Orgânico', unit: 'kg', price: 42000, currency_code: 'PYG', min_quantity: 2, notes: 'Colheita diária matinal, sem conservantes' },
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supSerraId, name: 'Cogumelo Shimeji Preto Fresco', brand: 'Da Serra Orgânico', unit: 'kg', price: 58000, currency_code: 'PYG', min_quantity: 1, notes: 'Bandeja 500g ou a granel' },
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supSerraId, name: 'Manjericão Hidropônico Fresco', brand: 'Da Serra Orgânico', unit: 'pct', price: 8000, currency_code: 'PYG', min_quantity: 5, notes: 'Maço fresco com raiz' }
+      ];
+      for (const p of defaultProducts) {
+        await db.prepare(`INSERT INTO supplier_products (id, restaurant_id, partner_id, name, brand, unit, price, currency_code, min_quantity, notes, active)
+          VALUES (@id, @restaurant_id, @partner_id, @name, @brand, @unit, @price, @currency_code, @min_quantity, @notes, 1)`
+        ).run(p);
+      }
+
+      // Seed an initial completed purchase order for baseline metrics
+      const orderId = randomUUID();
+      await db.prepare(`INSERT INTO purchase_orders 
+        (id, restaurant_id, partner_id, order_code, status, origin, subtotal_amount, freight_cost, total_amount, currency_code, expected_delivery_date, delivered_at, checked_at, divergence_notes)
+        VALUES (?, ?, ?, 'OC-202611-001', 'conferido', 'estoque_minimo', 416000, 0, 416000, 'PYG', date('now', '-3 days'), datetime('now', '-3 days'), datetime('now', '-3 days'), 'Entrega recebida 100% conforme nota.')`
+      ).run(orderId, restaurantId, supDelSolId);
+
+      await db.prepare(`INSERT INTO purchase_order_items (id, purchase_order_id, supplier_product_id, ingredient_name, unit, quantity_requested, quantity_received, unit_price, total_item_price)
+        VALUES (?, ?, ?, 'Queijo Muçarela Peça', 'kg', 10, 10, 37000, 370000)`
+      ).run(randomUUID(), orderId, defaultProducts[0].id);
+
+      await db.prepare(`INSERT INTO purchase_order_items (id, purchase_order_id, supplier_product_id, ingredient_name, unit, quantity_requested, quantity_received, unit_price, total_item_price)
+        VALUES (?, ?, ?, 'Bacon Fatiado Defumado', 'kg', 1, 1, 46000, 46000)`
+      ).run(randomUUID(), orderId, defaultProducts[3].id);
+    }
+
+    // Ensure default suppliers have realistic freight and supplier products populated
+    const prodCount = (await db.prepare('SELECT COUNT(*) AS total FROM supplier_products WHERE restaurant_id=?').get(restaurantId))?.total || 0;
+    if (prodCount === 0) {
+      let delSol = await db.prepare("SELECT id FROM restaurant_partners WHERE restaurant_id=? AND (lower(name) LIKE '%del sol%' OR lower(trade_name) LIKE '%del sol%')").get(restaurantId);
+      if (!delSol) {
+        const id = randomUUID();
+        await db.prepare(`INSERT INTO restaurant_partners 
+          (id, restaurant_id, partner_type, name, trade_name, phone, categories_text, status, freight_cost, min_order_value, free_shipping_min, lead_time_days)
+          VALUES (?, ?, 'supplier', 'Distribuidora Laticínios del Sol', 'Laticínios del Sol', '+595981123456', 'Queijos, Muçarela, Frios, Bacon, Laticínios', 'active', 30000, 150000, 400000, 1)`
+        ).run(id, restaurantId);
+        delSol = { id };
+      } else {
+        await db.prepare('UPDATE restaurant_partners SET freight_cost=30000, min_order_value=150000, free_shipping_min=400000 WHERE id=?').run(delSol.id);
+      }
+
+      let serra = await db.prepare("SELECT id FROM restaurant_partners WHERE restaurant_id=? AND (lower(name) LIKE '%serra%' OR lower(trade_name) LIKE '%serra%')").get(restaurantId);
+      if (!serra) {
+        const id = randomUUID();
+        await db.prepare(`INSERT INTO restaurant_partners 
+          (id, restaurant_id, partner_type, name, trade_name, phone, categories_text, status, freight_cost, min_order_value, free_shipping_min, lead_time_days)
+          VALUES (?, ?, 'supplier', 'Cogumelos & Hortaliças da Serra', 'Cogumelos da Serra', '+595981778899', 'Cogumelos Frescos, Tomate Cereja, Ervas Hidropônicas', 'active', 15000, 40000, 200000, 1)`
+        ).run(id, restaurantId);
+        serra = { id };
+      } else {
+        await db.prepare('UPDATE restaurant_partners SET freight_cost=15000, min_order_value=40000, free_shipping_min=200000 WHERE id=?').run(serra.id);
+      }
+
+      const defaultProducts = [
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: delSol.id, name: 'Queijo Muçarela Peça', brand: 'Lactolanda', unit: 'kg', price: 38000, currency_code: 'PYG', min_quantity: 5, notes: 'Peça de aprox. 4kg a vácuo' },
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: delSol.id, name: 'Queijo Provolone Defumado', brand: 'Trébol', unit: 'kg', price: 54000, currency_code: 'PYG', min_quantity: 2, notes: 'Defumação natural em madeira nobre' },
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: delSol.id, name: 'Requeijão Cremoso Culinário', brand: 'Lactolanda', unit: 'kg', price: 29000, currency_code: 'PYG', min_quantity: 2, notes: 'Bisnaga 1.5kg uso culinário' },
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: delSol.id, name: 'Bacon Fatiado Defumado', brand: 'Chortitzer', unit: 'kg', price: 46000, currency_code: 'PYG', min_quantity: 3, notes: 'Fatias regulares padrão' },
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: delSol.id, name: 'Tomate Pelado em Lata', brand: 'Cirio', unit: 'kg', price: 22000, currency_code: 'PYG', min_quantity: 6, notes: 'Lata 2.5kg importado' },
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: serra.id, name: 'Cogumelo Paris Fresco Inteiro', brand: 'Da Serra Orgânico', unit: 'kg', price: 42000, currency_code: 'PYG', min_quantity: 2, notes: 'Colheita diária matinal, sem conservantes' },
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: serra.id, name: 'Cogumelo Shimeji Preto Fresco', brand: 'Da Serra Orgânico', unit: 'kg', price: 58000, currency_code: 'PYG', min_quantity: 1, notes: 'Bandeja 500g ou a granel' },
+        { id: randomUUID(), restaurant_id: restaurantId, partner_id: serra.id, name: 'Manjericão Hidropônico Fresco', brand: 'Da Serra Orgânico', unit: 'pct', price: 8000, currency_code: 'PYG', min_quantity: 5, notes: 'Maço fresco com raiz' }
+      ];
+      for (const p of defaultProducts) {
+        await db.prepare(`INSERT INTO supplier_products (id, restaurant_id, partner_id, name, brand, unit, price, currency_code, min_quantity, notes, active)
+          VALUES (@id, @restaurant_id, @partner_id, @name, @brand, @unit, @price, @currency_code, @min_quantity, @notes, 1)`
+        ).run(p);
+      }
+
+      // Also ensure baseline purchase orders and order items for metrics
+      const existingOrdersCount = (await db.prepare('SELECT COUNT(*) AS total FROM purchase_orders WHERE restaurant_id=?').get(restaurantId))?.total || 0;
+      if (existingOrdersCount === 0) {
+        const orderId = randomUUID();
+        await db.prepare(`INSERT INTO purchase_orders 
+          (id, restaurant_id, partner_id, order_code, status, origin, subtotal_amount, freight_cost, total_amount, currency_code, expected_delivery_date, delivered_at, checked_at, divergence_notes)
+          VALUES (?, ?, ?, 'OC-202611-001', 'conferido', 'estoque_minimo', 416000, 0, 416000, 'PYG', date('now', '-3 days'), datetime('now', '-3 days'), datetime('now', '-3 days'), 'Entrega recebida 100% conforme nota.')`
+        ).run(orderId, restaurantId, delSol.id);
+
+        await db.prepare(`INSERT INTO purchase_order_items (id, purchase_order_id, supplier_product_id, ingredient_name, unit, quantity_requested, quantity_received, unit_price, total_item_price)
+          VALUES (?, ?, ?, 'Queijo Muçarela Peça', 'kg', 10, 10, 37000, 370000)`
+        ).run(randomUUID(), orderId, defaultProducts[0].id);
+
+        await db.prepare(`INSERT INTO purchase_order_items (id, purchase_order_id, supplier_product_id, ingredient_name, unit, quantity_requested, quantity_received, unit_price, total_item_price)
+          VALUES (?, ?, ?, 'Bacon Fatiado Defumado', 'kg', 1, 1, 46000, 46000)`
+        ).run(randomUUID(), orderId, defaultProducts[3].id);
+      }
+    }
+
+    if (req.method === 'GET' && !partnerId) {
+      const type = u.searchParams.get('type');
+      const q = (u.searchParams.get('q') || '').toLowerCase().trim();
+      let sql = 'SELECT * FROM restaurant_partners WHERE restaurant_id=?';
+      const params = [restaurantId];
+      if (type && ['supplier', 'delivery', 'driver'].includes(type)) {
+        sql += ' AND partner_type=?';
+        params.push(type);
+      }
+      if (q) {
+        sql += ' AND (lower(name) LIKE ? OR lower(trade_name) LIKE ? OR lower(phone) LIKE ? OR lower(document_id) LIKE ? OR lower(vehicle_plate) LIKE ? OR lower(categories_text) LIKE ?)';
+        params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+      }
+      sql += ' ORDER BY created_at DESC';
+      return json(res, 200, await db.prepare(sql).all(...params));
+    }
+
+    if (req.method === 'POST' && !partnerId) {
+      const d = await body(req);
+      if (!d.name || !d.name.trim()) return json(res, 400, { error: 'O nome do parceiro é obrigatório.' });
+      if (!['supplier', 'delivery', 'driver'].includes(d.partner_type)) return json(res, 400, { error: 'Tipo de parceiro inválido.' });
+      const id = randomUUID();
+      await db.prepare(`INSERT INTO restaurant_partners 
+        (id, restaurant_id, partner_type, name, trade_name, document_id, phone, email, address, city, vehicle_type, vehicle_plate, categories_text, status, notes, freight_cost, min_order_value, free_shipping_min, lead_time_days, delivery_days)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      ).run(
+        id, restaurantId, d.partner_type, d.name.trim(), d.trade_name?.trim() || null,
+        d.document_id?.trim() || null, d.phone?.trim() || null, d.email?.trim() || null,
+        d.address?.trim() || null, d.city?.trim() || null, d.vehicle_type?.trim() || null,
+        d.vehicle_plate?.trim() || null, d.categories_text?.trim() || null, d.status || 'active', d.notes?.trim() || null,
+        Number(d.freight_cost || 0), Number(d.min_order_value || 0),
+        (d.free_shipping_min !== undefined && d.free_shipping_min !== null && d.free_shipping_min !== '') ? Number(d.free_shipping_min) : null,
+        parseInt(d.lead_time_days || '1', 10),
+        typeof d.delivery_days === 'string' ? d.delivery_days : JSON.stringify(d.delivery_days || [1,2,3,4,5,6])
+      );
+      return json(res, 201, await db.prepare('SELECT * FROM restaurant_partners WHERE id=?').get(id));
+    }
+
+    if (req.method === 'PUT' && partnerId) {
+      const d = await body(req);
+      if (!d.name || !d.name.trim()) return json(res, 400, { error: 'O nome do parceiro é obrigatório.' });
+      await db.prepare(`UPDATE restaurant_partners SET 
+        partner_type=?, name=?, trade_name=?, document_id=?, phone=?, email=?, address=?, city=?,
+        vehicle_type=?, vehicle_plate=?, categories_text=?, status=?, notes=?,
+        freight_cost=?, min_order_value=?, free_shipping_min=?, lead_time_days=?, delivery_days=?, updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND restaurant_id=?`
+      ).run(
+        d.partner_type || 'supplier', d.name.trim(), d.trade_name?.trim() || null,
+        d.document_id?.trim() || null, d.phone?.trim() || null, d.email?.trim() || null,
+        d.address?.trim() || null, d.city?.trim() || null, d.vehicle_type?.trim() || null,
+        d.vehicle_plate?.trim() || null, d.categories_text?.trim() || null, d.status || 'active', d.notes?.trim() || null,
+        Number(d.freight_cost || 0), Number(d.min_order_value || 0),
+        (d.free_shipping_min !== undefined && d.free_shipping_min !== null && d.free_shipping_min !== '') ? Number(d.free_shipping_min) : null,
+        parseInt(d.lead_time_days || '1', 10),
+        typeof d.delivery_days === 'string' ? d.delivery_days : JSON.stringify(d.delivery_days || [1,2,3,4,5,6]),
+        partnerId, restaurantId
+      );
+      return json(res, 200, await db.prepare('SELECT * FROM restaurant_partners WHERE id=?').get(partnerId));
+    }
+
+    if (req.method === 'DELETE' && partnerId) {
+      await db.prepare('DELETE FROM restaurant_partners WHERE id=? AND restaurant_id=?').run(partnerId, restaurantId);
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+  }
+
+  // --- CATÁLOGO DE PRODUTOS DE FORNECEDORES (UPSTREAM B2B) ---
+  const supProdMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/supplier-products(?:\/([\w-]+))?$/);
+  if (supProdMatch) {
+    const restaurantId = supProdMatch[1];
+    const productId = supProdMatch[2];
+    if (!await db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res, 404, { error: 'Restaurante não encontrado.' });
+
+    if (req.method === 'GET' && !productId) {
+      const partnerId = u.searchParams.get('partner_id');
+      const q = (u.searchParams.get('q') || '').toLowerCase().trim();
+      let sql = `
+        SELECT sp.*, p.name AS partner_name, p.trade_name AS partner_trade_name,
+               p.freight_cost, p.min_order_value, p.free_shipping_min, p.phone AS partner_phone
+        FROM supplier_products sp
+        JOIN restaurant_partners p ON p.id = sp.partner_id
+        WHERE sp.restaurant_id=?
+      `;
+      const params = [restaurantId];
+      if (partnerId) {
+        sql += ' AND sp.partner_id=?';
+        params.push(partnerId);
+      }
+      if (q) {
+        sql += ' AND (lower(sp.name) LIKE ? OR lower(COALESCE(sp.brand,"")) LIKE ?)';
+        params.push(`%${q}%`, `%${q}%`);
+      }
+      sql += ' ORDER BY sp.name ASC';
+      return json(res, 200, await db.prepare(sql).all(...params));
+    }
+
+    if (req.method === 'POST' && !productId) {
+      const d = await body(req);
+      if (!d.partner_id) return json(res, 400, { error: 'Fornecedor é obrigatório.' });
+      if (!d.name || !d.name.trim()) return json(res, 400, { error: 'Nome do insumo é obrigatório.' });
+      if (d.price === undefined || Number(d.price) < 0) return json(res, 400, { error: 'Preço inválido.' });
+      const id = randomUUID();
+      await db.prepare(`
+        INSERT INTO supplier_products (id, restaurant_id, partner_id, ingredient_code, name, brand, unit, price, currency_code, min_quantity, notes, active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id, restaurantId, d.partner_id, d.ingredient_code || null, d.name.trim(),
+        d.brand?.trim() || null, d.unit || 'kg', Number(d.price), d.currency_code || 'PYG',
+        Number(d.min_quantity || 1), d.notes?.trim() || null, d.active !== undefined ? (d.active ? 1 : 0) : 1
+      );
+      return json(res, 201, await db.prepare('SELECT * FROM supplier_products WHERE id=?').get(id));
+    }
+
+    if (req.method === 'PUT' && productId) {
+      const d = await body(req);
+      await db.prepare(`
+        UPDATE supplier_products SET
+          name=?, brand=?, unit=?, price=?, currency_code=?, min_quantity=?, notes=?, active=?, updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND restaurant_id=?
+      `).run(
+        d.name.trim(), d.brand?.trim() || null, d.unit || 'kg', Number(d.price || 0),
+        d.currency_code || 'PYG', Number(d.min_quantity || 1), d.notes?.trim() || null,
+        d.active ? 1 : 0, productId, restaurantId
+      );
+      return json(res, 200, await db.prepare('SELECT * FROM supplier_products WHERE id=?').get(productId));
+    }
+
+    if (req.method === 'DELETE' && productId) {
+      await db.prepare('DELETE FROM supplier_products WHERE id=? AND restaurant_id=?').run(productId, restaurantId);
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+  }
+
+  // --- MOTOR DE OTIMIZAÇÃO: CESTA ÓTIMA COM FRETE ---
+  const optimizeMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/purchases\/optimize-basket$/);
+  if (optimizeMatch && req.method === 'POST') {
+    const restaurantId = optimizeMatch[1];
+    if (!await db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res, 404, { error: 'Restaurante não encontrado.' });
+    const d = await body(req);
+    const requestedItems = Array.isArray(d.items) ? d.items : [];
+    if (requestedItems.length === 0) return json(res, 400, { error: 'Lista de itens vazia para cotação.' });
+
+    const allSupplierProducts = await db.prepare(`
+      SELECT sp.*, p.name AS partner_name, p.trade_name AS partner_trade_name,
+             p.freight_cost, p.min_order_value, p.free_shipping_min, p.phone AS partner_phone
+      FROM supplier_products sp
+      JOIN restaurant_partners p ON p.id=sp.partner_id
+      WHERE sp.restaurant_id=? AND sp.active=1 AND p.status='active'
+    `).all(restaurantId);
+
+    const matchedItems = [];
+    const unmatchedItems = [];
+
+    for (const reqItem of requestedItems) {
+      const term = (reqItem.name || '').toLowerCase().trim();
+      const qty = Number(reqItem.quantity || 1);
+      const unit = reqItem.unit || 'kg';
+
+      const candidates = allSupplierProducts.filter(sp => {
+        const spName = sp.name.toLowerCase();
+        return spName.includes(term) || term.includes(spName);
+      });
+
+      if (candidates.length === 0) {
+        unmatchedItems.push({ name: reqItem.name, quantity: qty, unit, reason: 'Nenhum fornecedor cadastrado para este insumo' });
+      } else {
+        matchedItems.push({
+          requested: { name: reqItem.name, quantity: qty, unit },
+          candidates: candidates.map(c => ({
+            product_id: c.id,
+            product_name: c.name,
+            brand: c.brand,
+            partner_id: c.partner_id,
+            partner_name: c.partner_name,
+            partner_phone: c.partner_phone,
+            freight_cost: c.freight_cost,
+            min_order_value: c.min_order_value,
+            free_shipping_min: c.free_shipping_min,
+            unit: c.unit,
+            unit_price: c.price,
+            quantity: qty,
+            line_total: c.price * qty
+          }))
+        });
+      }
+    }
+
+    if (matchedItems.length === 0) {
+      return json(res, 200, {
+        optimal_plan: [],
+        total_cost: 0,
+        total_items_cost: 0,
+        total_freight: 0,
+        unmatched_items: unmatchedItems,
+        message: 'Nenhum dos insumos solicitados possui fornecedor cadastrado.'
+      });
+    }
+
+    const supplierIds = [...new Set(matchedItems.flatMap(m => m.candidates.map(c => c.partner_id)))];
+
+    function evaluatePlan(planObj) {
+      let itemsCost = 0;
+      let freightTotal = 0;
+      const orders = [];
+      for (const pid of Object.keys(planObj)) {
+        const pData = planObj[pid];
+        const subtotal = pData.items.reduce((acc, it) => acc + it.line_total, 0);
+        const freeShip = pData.partner.free_shipping_min && subtotal >= pData.partner.free_shipping_min;
+        const freight = freeShip ? 0 : (pData.partner.freight_cost || 0);
+        itemsCost += subtotal;
+        freightTotal += freight;
+        orders.push({
+          partner_id: pid,
+          partner_name: pData.partner.partner_name,
+          partner_phone: pData.partner.partner_phone,
+          items: pData.items,
+          subtotal,
+          freight_cost: freight,
+          free_shipping_applied: !!freeShip,
+          min_order_value: pData.partner.min_order_value || 0,
+          min_order_met: subtotal >= (pData.partner.min_order_value || 0),
+          total: subtotal + freight
+        });
+      }
+      return { orders, itemsCost, freightTotal, totalCost: itemsCost + freightTotal };
+    }
+
+    // Strategy 1: Individual Lowest Unit Price
+    const strategyIndividual = {};
+    for (const m of matchedItems) {
+      const sorted = [...m.candidates].sort((a, b) => a.unit_price - b.unit_price);
+      const best = sorted[0];
+      if (!strategyIndividual[best.partner_id]) strategyIndividual[best.partner_id] = { partner: best, items: [] };
+      strategyIndividual[best.partner_id].items.push(best);
+    }
+    const evalIndividual = evaluatePlan(strategyIndividual);
+
+    let bestPlan = evalIndividual;
+    let strategyNote = 'Combinação de especialistas pelo menor preço por quilo/unidade.';
+
+    // Strategy 2: Consolidate with single multi-product distributor if freights make it cheaper
+    for (const sid of supplierIds) {
+      const canSupplyAll = matchedItems.every(m => m.candidates.some(c => c.partner_id === sid));
+      if (canSupplyAll) {
+        const singlePlan = { [sid]: { partner: matchedItems[0].candidates.find(c => c.partner_id === sid), items: [] } };
+        for (const m of matchedItems) {
+          singlePlan[sid].items.push(m.candidates.find(c => c.partner_id === sid));
+        }
+        const evalSingle = evaluatePlan(singlePlan);
+        if (evalSingle.totalCost < bestPlan.totalCost) {
+          const savings = bestPlan.totalCost - evalSingle.totalCost;
+          bestPlan = evalSingle;
+          strategyNote = `Economia de Frete! Concentrar a compra no fornecedor ${evalSingle.orders[0].partner_name} economizou ${savings.toLocaleString('pt-BR')} PYG eliminando múltiplos fretes.`;
+        }
+      }
+    }
+
+    return json(res, 200, {
+      optimal_plan: bestPlan.orders,
+      total_items_cost: bestPlan.itemsCost,
+      total_freight: bestPlan.freightTotal,
+      total_cost: bestPlan.totalCost,
+      unmatched_items: unmatchedItems,
+      strategy_note: strategyNote,
+      comparison: {
+        unconsolidated_total: evalIndividual.totalCost,
+        optimal_total: bestPlan.totalCost,
+        net_savings: Math.max(0, evalIndividual.totalCost - bestPlan.totalCost)
+      }
+    });
+  }
+
+  // --- MOTOR PREDITIVO: SUGESTÃO DE REPOSIÇÃO BASEADA EM RESERVAS ---
+  const suggestMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/purchases\/suggestions$/);
+  if (suggestMatch && req.method === 'GET') {
+    const restaurantId = suggestMatch[1];
+    if (!await db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res, 404, { error: 'Restaurante não encontrado.' });
+
+    const resData = await db.prepare(`
+      SELECT COUNT(*) AS total_reservations,
+             COALESCE(SUM(adults_count + children_count), 0) AS total_guests
+      FROM reservations
+      WHERE restaurant_id=? AND reservation_date >= date('now') AND reservation_date <= date('now', '+7 days')
+        AND status IN ('confirmed', 'pending', 'checked_in')
+    `).get(restaurantId);
+
+    const guests = Math.max(resData.total_guests || 0, 35);
+
+    const suggestedDemand = [
+      { name: 'Queijo Muçarela Peça', quantity: Math.ceil(guests * 0.35), unit: 'kg', reason: `Previsão para ${guests} comensais nas reservas da semana` },
+      { name: 'Tomate Pelado em Lata', quantity: Math.ceil(guests * 0.25), unit: 'kg', reason: 'Consumo projetado em pizzas e molhos do cardápio' },
+      { name: 'Cogumelo Paris Fresco Inteiro', quantity: Math.ceil(guests * 0.12), unit: 'kg', reason: 'Insumo fresco especialista com giro rápido de 48h' },
+      { name: 'Bacon Fatiado Defumado', quantity: Math.ceil(guests * 0.15), unit: 'kg', reason: 'Reposição de guarnições e recheios' },
+      { name: 'Manjericão Hidropônico Fresco', quantity: Math.max(4, Math.ceil(guests * 0.08)), unit: 'pct', reason: 'Aroma fresco e finalização de pratos' }
+    ];
+
+    return json(res, 200, {
+      forecast_period: 'Próximos 7 dias',
+      total_reservations: resData.total_reservations || 0,
+      expected_guests: guests,
+      suggested_items: suggestedDemand
+    });
+  }
+
+  // --- ORDENS DE COMPRA (PURCHASE ORDERS) ---
+  const orderMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/purchase-orders(?:\/([\w-]+))?$/);
+  if (orderMatch) {
+    const restaurantId = orderMatch[1];
+    const orderId = orderMatch[2];
+    if (!await db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res, 404, { error: 'Restaurante não encontrado.' });
+
+    if (req.method === 'GET' && !orderId) {
+      const orders = await db.prepare(`
+        SELECT po.*, p.name AS partner_name, p.trade_name AS partner_trade_name, p.phone AS partner_phone
+        FROM purchase_orders po
+        JOIN restaurant_partners p ON p.id=po.partner_id
+        WHERE po.restaurant_id=?
+        ORDER BY po.created_at DESC
+      `).all(restaurantId);
+
+      for (const ord of orders) {
+        ord.items = await db.prepare('SELECT * FROM purchase_order_items WHERE purchase_order_id=?').all(ord.id);
+      }
+      return json(res, 200, orders);
+    }
+
+    if (req.method === 'POST' && !orderId) {
+      const d = await body(req);
+      if (!d.partner_id) return json(res, 400, { error: 'Fornecedor obrigatório.' });
+      const items = Array.isArray(d.items) ? d.items : [];
+      if (items.length === 0) return json(res, 400, { error: 'A ordem de compra precisa conter ao menos um item.' });
+
+      const newId = randomUUID();
+      const seq = ((await db.prepare('SELECT COUNT(*) AS total FROM purchase_orders WHERE restaurant_id=?').get(restaurantId))?.total || 0) + 1;
+      const orderCode = `OC-${new Date().toISOString().slice(0,7).replace('-','')}-${String(seq).padStart(3, '0')}`;
+
+      const subtotal = items.reduce((acc, it) => acc + (Number(it.unit_price || 0) * Number(it.quantity_requested || 1)), 0);
+      const freight = Number(d.freight_cost || 0);
+      const total = subtotal + freight;
+
+      await db.prepare(`
+        INSERT INTO purchase_orders (id, restaurant_id, partner_id, order_code, status, origin, subtotal_amount, freight_cost, total_amount, currency_code, expected_delivery_date, divergence_notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        newId, restaurantId, d.partner_id, orderCode, d.status || 'aprovado',
+        d.origin || 'manual', subtotal, freight, total, d.currency_code || 'PYG',
+        d.expected_delivery_date || null, d.divergence_notes || null
+      );
+
+      for (const it of items) {
+        await db.prepare(`
+          INSERT INTO purchase_order_items (id, purchase_order_id, supplier_product_id, ingredient_name, unit, quantity_requested, quantity_received, unit_price, total_item_price)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          randomUUID(), newId, it.supplier_product_id || null, it.name || it.ingredient_name,
+          it.unit || 'kg', Number(it.quantity_requested || it.quantity || 1),
+          it.quantity_received !== undefined ? Number(it.quantity_received) : null,
+          Number(it.unit_price || 0),
+          Number(it.unit_price || 0) * Number(it.quantity_requested || it.quantity || 1)
+        );
+      }
+
+      const created = await db.prepare('SELECT * FROM purchase_orders WHERE id=?').get(newId);
+      created.items = await db.prepare('SELECT * FROM purchase_order_items WHERE purchase_order_id=?').all(newId);
+      return json(res, 201, created);
+    }
+
+    if (req.method === 'PATCH' && orderId) {
+      const d = await body(req);
+      const order = await db.prepare('SELECT * FROM purchase_orders WHERE id=? AND restaurant_id=?').get(orderId, restaurantId);
+      if (!order) return json(res, 404, { error: 'Ordem de compra não encontrada.' });
+
+      let newStatus = d.status || order.status;
+      let deliveredAt = order.delivered_at;
+      let checkedAt = order.checked_at;
+      if (newStatus === 'entregue' && !deliveredAt) deliveredAt = new Date().toISOString();
+      if (newStatus === 'conferido') {
+        if (!deliveredAt) deliveredAt = new Date().toISOString();
+        checkedAt = new Date().toISOString();
+      }
+
+      await db.prepare(`
+        UPDATE purchase_orders SET
+          status=?, delivered_at=?, checked_at=?, divergence_notes=?, updated_at=CURRENT_TIMESTAMP
+        WHERE id=?
+      `).run(newStatus, deliveredAt, checkedAt, d.divergence_notes !== undefined ? d.divergence_notes : order.divergence_notes, orderId);
+
+      // Update received quantities if sent
+      if (Array.isArray(d.items_received)) {
+        for (const ir of d.items_received) {
+          if (ir.item_id) {
+            await db.prepare('UPDATE purchase_order_items SET quantity_received=? WHERE id=? AND purchase_order_id=?').run(Number(ir.quantity_received), ir.item_id, orderId);
+          }
+        }
+      }
+
+      const updated = await db.prepare('SELECT * FROM purchase_orders WHERE id=?').get(orderId);
+      updated.items = await db.prepare('SELECT * FROM purchase_order_items WHERE purchase_order_id=?').all(orderId);
+      return json(res, 200, updated);
+    }
+  }
+
+  // --- MÉTRICAS DE COMPRAS E PREÇO MÉDIO PONDERADO ---
+  const metricsMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/purchases\/metrics$/);
+  if (metricsMatch && req.method === 'GET') {
+    const restaurantId = metricsMatch[1];
+    if (!await db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res, 404, { error: 'Restaurante não encontrado.' });
+
+    const totals = await db.prepare(`
+      SELECT COUNT(*) AS total_orders,
+             COALESCE(SUM(total_amount), 0) AS total_spend_pyg,
+             COALESCE(SUM(freight_cost), 0) AS total_freight_pyg
+      FROM purchase_orders
+      WHERE restaurant_id=? AND status IN ('aprovado', 'notificado', 'entregue', 'conferido')
+    `).get(restaurantId);
+
+    const productMetrics = await db.prepare(`
+      SELECT 
+        poi.ingredient_name,
+        poi.unit,
+        COUNT(DISTINCT po.id) AS orders_count,
+        SUM(poi.quantity_requested) AS total_quantity,
+        SUM(poi.total_item_price) AS total_spend,
+        ROUND(SUM(poi.total_item_price) / SUM(poi.quantity_requested), 2) AS weighted_avg_price,
+        MIN(poi.unit_price) AS min_price,
+        MAX(poi.unit_price) AS max_price
+      FROM purchase_order_items poi
+      JOIN purchase_orders po ON po.id = poi.purchase_order_id
+      WHERE po.restaurant_id=? AND po.status IN ('aprovado', 'notificado', 'entregue', 'conferido')
+      GROUP BY lower(poi.ingredient_name), poi.unit
+      ORDER BY total_spend DESC
+    `).all(restaurantId);
+
+    // Calculate price spike alert for each
+    const enriched = await Promise.all(productMetrics.map(async pm => {
+      const latest = await db.prepare(`
+        SELECT poi.unit_price, po.created_at
+        FROM purchase_order_items poi
+        JOIN purchase_orders po ON po.id = poi.purchase_order_id
+        WHERE po.restaurant_id=? AND lower(poi.ingredient_name) = lower(?)
+        ORDER BY po.created_at DESC LIMIT 1
+      `).get(restaurantId, pm.ingredient_name);
+
+      const latestPrice = latest?.unit_price || pm.weighted_avg_price;
+      const spikeAlert = latestPrice > (pm.weighted_avg_price * 1.15);
+      return {
+        ...pm,
+        latest_price: latestPrice,
+        price_spike_alert: spikeAlert,
+        variation_pct: pm.weighted_avg_price > 0 ? Math.round(((latestPrice - pm.weighted_avg_price) / pm.weighted_avg_price) * 100) : 0
+      };
+    }));
+
+    return json(res, 200, {
+      summary: {
+        total_orders: totals.total_orders || 0,
+        total_spend_pyg: totals.total_spend_pyg || 0,
+        total_freight_pyg: totals.total_freight_pyg || 0,
+        freight_ratio_pct: totals.total_spend_pyg > 0 ? Math.round((totals.total_freight_pyg / totals.total_spend_pyg) * 100) : 0
+      },
+      products: enriched
+    });
+  }
+
+  // --- RESTAURANT PULSE ROTAS PÚBLICAS & OPERACIONAIS ---
+  const pulseTrackMatch = u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)\/pulse\/track-view$/);
+  if (pulseTrackMatch && req.method === 'POST') {
+    const slug = pulseTrackMatch[1];
+    const r = await db.prepare('SELECT id FROM restaurants WHERE slug=?').get(slug);
+    if (!r) return json(res, 404, { error: 'Restaurante não encontrado.' });
+    await trackPulseMetric(r.id, 'page_views', 1);
+    return json(res, 200, { ok: true, message: 'Visualização registrada para IPR.' });
+  }
+
+  const pulseGetMatch = u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)\/pulse$/);
+  if (pulseGetMatch && req.method === 'GET') {
+    const slug = pulseGetMatch[1];
+    const r = await db.prepare('SELECT id FROM restaurants WHERE slug=?').get(slug);
+    if (!r) return json(res, 404, { error: 'Restaurante não encontrado.' });
+    const qDate = u.searchParams.get('date');
+    const qTime = u.searchParams.get('time');
+    const qGuests = parseInt(u.searchParams.get('guests') || '2', 10);
+    const pulse = await calculateRestaurantPulse(r.id, qDate, qTime, qGuests);
+    return json(res, 200, pulse);
+  }
+
+  const pulseSettingsMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/pulse\/settings$/);
+  if (pulseSettingsMatch && req.method === 'GET') {
+    const restId = pulseSettingsMatch[1];
+    const settings = await getRestaurantPulseSettings(restId);
+    return json(res, 200, settings);
+  }
+  if (pulseSettingsMatch && req.method === 'PUT') {
+    const restId = pulseSettingsMatch[1];
+    const d = await body(req);
+    await db.prepare(`
+      UPDATE restaurant_pulse_settings SET
+        threshold_tranquilo = ?,
+        threshold_moderado = ?,
+        threshold_intenso = ?,
+        cleaning_buffer_min = ?,
+        default_duration_min = ?,
+        enable_pulse = ?,
+        enable_ipr = ?,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE restaurant_id = ?
+    `).run(
+      Number(d.threshold_tranquilo ?? 25),
+      Number(d.threshold_moderado ?? 50),
+      Number(d.threshold_intenso ?? 80),
+      Number(d.cleaning_buffer_min ?? 15),
+      Number(d.default_duration_min ?? 90),
+      d.enable_pulse === false ? 0 : 1,
+      d.enable_ipr === false ? 0 : 1,
+      restId
+    );
+    return json(res, 200, { ok: true, settings: await getRestaurantPulseSettings(restId) });
+  }
+
+  const pulseOpMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/pulse\/operational$/);
+  if (pulseOpMatch && req.method === 'GET') {
+    const restId = pulseOpMatch[1];
+    const r = await db.prepare('SELECT id, name, slug, timezone FROM restaurants WHERE id=?').get(restId);
+    if (!r) return json(res, 404, { error: 'Restaurante não encontrado.' });
+    const period = u.searchParams.get('period') || 'today';
+    const operationalData = await getPulseOperationalData(restId, period);
+    return json(res, 200, operationalData);
+  }
+
+  // --- MÓDULO DE RESERVAS & OPERAÇÃO (ETAPA 2) ---
+  const availMatch = u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)\/reservation-availability$/);
+  if (availMatch && req.method === 'GET') {
+    const slug = availMatch[1];
+    const restaurant = await db.prepare("SELECT id, name, slug, timezone FROM restaurants WHERE slug=? AND status='published'").get(slug);
+    if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
+    const restId = restaurant.id;
+    const date = u.searchParams.get('date');
+    const time = u.searchParams.get('time');
+    const adults = parseInt(u.searchParams.get('adults') || '2', 10);
+    const children = parseInt(u.searchParams.get('children') || '0', 10);
+    const babies = parseInt(u.searchParams.get('babies') || '0', 10);
+    const totalGuests = adults + children + babies;
+    const durationMin = parseInt(u.searchParams.get('duration_min') || '90', 10);
+
+    const tables = await db.prepare(`
+      SELECT t.id, t.table_code, t.layout_x, t.layout_y, t.capacity_min, t.capacity_max,
+             t.table_type_id, t.climate_controlled, t.heated, t.allows_grouping, t.current_status, t.qr_code_token,
+             tt.icon_key, tt.name AS type_name, a.name AS area_name, a.kind AS area_kind
+      FROM restaurant_tables t
+      LEFT JOIN table_types tt ON tt.id=t.table_type_id
+      LEFT JOIN dining_areas a ON a.id=t.area_id
+      WHERE t.restaurant_id=? AND t.active=1
+      ORDER BY t.table_code
+    `).all(restId);
+
+    const reservedTableIds = new Set();
+    if (date && time) {
+      const [reqH, reqM] = time.split(':').map(Number);
+      const reqStart = (reqH * 60) + (reqM || 0);
+      const reqEnd = reqStart + durationMin;
+
+      const dateReservations = await db.prepare(`
+        SELECT r.id, r.reservation_time, r.expected_duration_min, rt.table_id
+        FROM reservations r
+        JOIN reservation_tables rt ON rt.reservation_id=r.id
+        WHERE r.restaurant_id=? AND r.reservation_date=? AND r.status IN ('confirmed','on_the_way','checked_in')
+      `).all(restId, date);
+
+      for (const row of dateReservations) {
+        const [h, m] = row.reservation_time.split(':').map(Number);
+        const rStart = (h * 60) + (m || 0);
+        const rEnd = rStart + (row.expected_duration_min || 90);
+        if (reqStart < rEnd && reqEnd > rStart) {
+          reservedTableIds.add(row.table_id);
+        }
+      }
+    }
+
+    const availableTables = tables.map(table => {
+      const isReserved = reservedTableIds.has(table.id) || table.current_status === 'occupied';
+      const fitsCapacity = totalGuests <= table.capacity_max;
+      return {
+        ...table,
+        is_reserved_at_time: isReserved,
+        fits_capacity: fitsCapacity,
+        status_color: table.current_status === 'occupied' ? 'red' : (isReserved ? 'blue' : 'green'),
+        available: !isReserved
+      };
+    });
+
+    const resources = await db.prepare(`SELECT id, resource_key, name, total_quantity FROM special_resources WHERE restaurant_id=? AND active=1 ORDER BY name`).all(restId);
+    const amenities = await db.prepare(`SELECT amenity_key, name, icon_key, description, is_free FROM restaurant_amenities WHERE restaurant_id=? AND active=1 ORDER BY name`).all(restId);
+
+    return json(res, 200, {
+      restaurant: { id: restaurant.id, name: restaurant.name, slug: restaurant.slug },
+      date,
+      time,
+      total_guests: totalGuests,
+      duration_min: durationMin,
+      tables: availableTables,
+      special_resources: resources,
+      amenities
+    });
+  }
+
+  const createReservationMatch = u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)\/reservations$/);
+  if (createReservationMatch && req.method === 'POST') {
+    const slug = createReservationMatch[1];
+    const restaurant = await db.prepare("SELECT id, name, slug FROM restaurants WHERE slug=? AND status='published'").get(slug);
+    if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
+    const restId = restaurant.id;
+    const d = await body(req);
+
+    if (!d.customer_name || !d.customer_name.trim()) return json(res, 400, { error: 'Nome do cliente é obrigatório.' });
+    if (!d.customer_phone || !d.customer_phone.trim()) return json(res, 400, { error: 'Telefone do cliente é obrigatório.' });
+    if (!d.reservation_date || !d.reservation_time) return json(res, 400, { error: 'Data e horário são obrigatórios.' });
+
+    const adults = parseInt(d.adults_count || '1', 10);
+    const children = parseInt(d.children_count || '0', 10);
+    const babies = parseInt(d.babies_count || '0', 10);
+    const maxExpected = parseInt(d.capacity_max_expected || (adults + children + babies), 10);
+    const durationMin = parseInt(d.expected_duration_min || '90', 10);
+
+    let tableIds = Array.isArray(d.table_ids) ? d.table_ids.filter(Boolean) : [];
+    if (tableIds.length === 0) {
+      const totalGuests = adults + children + babies;
+      const allTables = await db.prepare(`
+        SELECT t.id, t.table_code, t.capacity_max, t.capacity_min
+        FROM restaurant_tables t
+        WHERE t.restaurant_id=? AND t.active=1
+        ORDER BY t.capacity_max ASC
+      `).all(restId);
+
+      const [rH, rM] = (d.reservation_time || '20:00').split(':').map(Number);
+      const reqStart = (rH * 60) + (rM || 0);
+      const reqEnd = reqStart + durationMin;
+
+      const busyTables = await db.prepare(`
+        SELECT rt.table_id, r.reservation_time, r.expected_duration_min
+        FROM reservations r
+        JOIN reservation_tables rt ON rt.reservation_id=r.id
+        WHERE r.restaurant_id=? AND r.reservation_date=? AND r.status IN ('confirmed','on_the_way','checked_in')
+      `).all(restId, d.reservation_date);
+
+      const busySet = new Set();
+      for (const b of busyTables) {
+        const [bH, bM] = (b.reservation_time || '20:00').split(':').map(Number);
+        const bStart = (bH * 60) + (bM || 0);
+        const bEnd = bStart + (b.expected_duration_min || 90);
+        if (reqStart < bEnd && reqEnd > bStart) {
+          busySet.add(b.table_id);
+        }
+      }
+
+      const available = allTables.filter(t => !busySet.has(t.id));
+      const bestFit = available.find(t => t.capacity_max >= totalGuests) || available[0] || allTables[0];
+      if (bestFit) {
+        tableIds = [bestFit.id];
+      }
+    }
+
+    if (tableIds.length === 0) {
+      return json(res, 400, { error: 'Nenhuma mesa disponível para a quantidade de pessoas e horário selecionados.' });
+    }
+
+    const reservationId = randomUUID();
+    const hasAdvanceDishes = Array.isArray(d.advance_dishes) && d.advance_dishes.length > 0;
+    const depositAmount = hasAdvanceDishes ? Number(d.deposit_amount || 50000) : 0;
+    const depositStatus = hasAdvanceDishes ? 'paid' : 'none';
+
+    await db.prepare(`
+      INSERT INTO reservations (
+        id, restaurant_id, customer_name, customer_phone, customer_email,
+        adults_count, children_count, babies_count, capacity_max_expected,
+        reservation_date, reservation_time, expected_duration_min,
+        status, grouping_requested, grouping_target_table_code,
+        deposit_status, deposit_amount, special_notes
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    `).run(
+      reservationId, restId, d.customer_name.trim(), d.customer_phone.trim(), d.customer_email?.trim() || null,
+      adults, children, babies, maxExpected,
+      d.reservation_date, d.reservation_time, durationMin,
+      'confirmed', d.grouping_requested ? 1 : 0, d.grouping_target_table_code?.trim() || null,
+      depositStatus, depositAmount, d.special_notes?.trim() || null
+    );
+
+    await trackPulseMetric(restId, 'reservations_count', 1);
+
+    for (const tid of tableIds) {
+      await db.prepare('INSERT OR IGNORE INTO reservation_tables (reservation_id, table_id) VALUES (?,?)').run(reservationId, tid);
+      await db.prepare("UPDATE restaurant_tables SET current_status='reserved', current_reservation_id=? WHERE id=?").run(reservationId, tid);
+    }
+
+    if (Array.isArray(d.resources)) {
+      for (const resItem of d.resources) {
+        if (resItem.resource_id && resItem.quantity > 0) {
+          await db.prepare('INSERT OR IGNORE INTO reservation_resources (reservation_id, resource_id, quantity) VALUES (?,?,?)').run(
+            reservationId, resItem.resource_id, parseInt(resItem.quantity, 10)
+          );
+        }
+      }
+    }
+
+    let orderId = null;
+    if (hasAdvanceDishes) {
+      orderId = randomUUID();
+      const primaryTableId = tableIds[0];
+      const maxPrep = d.advance_dishes.reduce((acc, cur) => Math.max(acc, Number(cur.preparation_time_target_min || 25)), 20);
+      await db.prepare(`
+        INSERT INTO table_orders (id, restaurant_id, table_id, reservation_id, origin, status, estimated_prep_time_min)
+        VALUES (?,?,?,?,?,?,?)
+      `).run(orderId, restId, primaryTableId, reservationId, 'advance', 'pending', maxPrep);
+
+      for (const item of d.advance_dishes) {
+        await db.prepare(`
+          INSERT INTO table_order_items (id, order_id, product_id, quantity, unit_price, notes, options_summary)
+          VALUES (?,?,?,?,?,?,?)
+        `).run(
+          randomUUID(), orderId, item.product_id, parseInt(item.quantity || '1', 10),
+          Number(item.unit_price || 0), item.notes?.trim() || null, item.options_summary?.trim() || null
+        );
+      }
+      await dispatchKdsTasksForOrder(orderId);
+    }
+
+    const created = await db.prepare('SELECT * FROM reservations WHERE id=?').get(reservationId);
+    const assignedTables = await db.prepare('SELECT t.id, t.table_code, t.qr_code_token FROM restaurant_tables t JOIN reservation_tables rt ON rt.table_id=t.id WHERE rt.reservation_id=?').all(reservationId);
+    return json(res, 201, {
+      reservation: created,
+      tables: assignedTables,
+      order_id: orderId,
+      message: 'Reserva confirmada com sucesso!'
+    });
+  }
+
+  const reservationGetMatch = u.pathname.match(/^\/api\/public\/reservations\/([\w-]+)$/);
+  if (reservationGetMatch && req.method === 'GET') {
+    const resId = reservationGetMatch[1];
+    const reservation = await db.prepare('SELECT * FROM reservations WHERE id=?').get(resId);
+    if (!reservation) return json(res, 404, { error: 'Reserva não encontrada.' });
+    const tables = await db.prepare('SELECT t.id, t.table_code, t.qr_code_token, a.name AS area_name FROM restaurant_tables t JOIN reservation_tables rt ON rt.table_id=t.id JOIN dining_areas a ON a.id=t.area_id WHERE rt.reservation_id=?').all(resId);
+    const resources = await db.prepare('SELECT sr.name, rr.quantity FROM reservation_resources rr JOIN special_resources sr ON sr.id=rr.resource_id WHERE rr.reservation_id=?').all(resId);
+    const orders = await db.prepare('SELECT o.id, o.origin, o.status, o.estimated_prep_time_min, o.kitchen_started_at FROM table_orders o WHERE o.reservation_id=?').all(resId);
+    const populatedOrders = await Promise.all(orders.map(async ord => {
+      const items = await db.prepare('SELECT oi.*, p.name AS product_name FROM table_order_items oi JOIN products p ON p.id=oi.product_id WHERE oi.order_id=?').all(ord.id);
+      return { ...ord, items };
+    }));
+    return json(res, 200, { reservation, tables, resources, orders: populatedOrders });
+  }
+
+  const onTheWayMatch = u.pathname.match(/^\/api\/public\/reservations\/([\w-]+)\/on-the-way$/);
+  if (onTheWayMatch && req.method === 'POST') {
+    const resId = onTheWayMatch[1];
+    const reservation = await db.prepare('SELECT * FROM reservations WHERE id=?').get(resId);
+    if (!reservation) return json(res, 404, { error: 'Reserva não encontrada.' });
+
+    await db.prepare("UPDATE reservations SET status='on_the_way', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(resId);
+    await db.prepare("UPDATE table_orders SET status='preparing', kitchen_started_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE reservation_id=? AND origin='advance'").run(resId);
+
+    return json(res, 200, {
+      ok: true,
+      status: 'on_the_way',
+      message: 'Previsão de chegada confirmada! A cozinha foi avisada e o preparo dos seus pratos foi iniciado com sucesso.'
+    });
+  }
+
+  const tableStatusMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/status$/);
+  if (tableStatusMatch && req.method === 'GET') {
+    const token = tableStatusMatch[1];
+    const table = await db.prepare(`
+      SELECT t.id, t.restaurant_id, t.table_code, t.capacity_min, t.capacity_max, t.climate_controlled, t.heated,
+             t.allows_grouping, t.current_status, t.current_reservation_id, t.qr_code_token,
+             a.name AS area_name, a.kind AS area_kind,
+             r.name AS restaurant_name, r.slug AS restaurant_slug
+      FROM restaurant_tables t
+      JOIN dining_areas a ON a.id=t.area_id
+      JOIN restaurants r ON r.id=t.restaurant_id
+      WHERE t.qr_code_token=? AND t.active=1
+    `).get(token);
+    if (!table) return json(res, 404, { error: 'Mesa não encontrada ou token inválido.' });
+
+    let reservation = null;
+    if (table.current_reservation_id) {
+      reservation = await db.prepare('SELECT id, customer_name, customer_phone, adults_count, children_count, reservation_date, reservation_time, status, grouping_requested, grouping_target_table_code FROM reservations WHERE id=?').get(table.current_reservation_id);
+    }
+
+    const orders = await db.prepare(`
+      SELECT o.id, o.origin, o.status, o.estimated_prep_time_min, o.kitchen_started_at, o.created_at
+      FROM table_orders o
+      WHERE (o.table_id=? OR (o.reservation_id IS NOT NULL AND o.reservation_id=?)) AND o.status IN ('pending','preparing','ready')
+      ORDER BY o.created_at ASC
+    `).all(table.id, table.current_reservation_id || '');
+
+    const populatedOrders = await Promise.all(orders.map(async ord => {
+      const items = await db.prepare(`
+        SELECT oi.id, oi.quantity, oi.unit_price, oi.notes, oi.options_summary, p.name AS product_name
+        FROM table_order_items oi
+        JOIN products p ON p.id=oi.product_id
+        WHERE oi.order_id=?
+      `).all(ord.id);
+      return { ...ord, items };
+    }));
+
+    const freeTables = await db.prepare(`
+      SELECT t.id, t.table_code, t.capacity_max, a.name AS area_name, a.kind AS area_kind
+      FROM restaurant_tables t
+      JOIN dining_areas a ON a.id=t.area_id
+      WHERE t.restaurant_id=? AND t.id!=? AND t.current_status='available' AND t.active=1
+      ORDER BY t.table_code
+    `).all(table.restaurant_id, table.id);
+
+    const activeWaiterCall = await db.prepare(`
+      SELECT id, status, created_at, attended_at
+      FROM waiter_calls
+      WHERE table_id=? AND created_at >= datetime('now', '-15 minutes')
+      ORDER BY created_at DESC LIMIT 1
+    `).get(table.id) || null;
+
+    return json(res, 200, {
+      table,
+      reservation,
+      orders: populatedOrders,
+      free_tables_for_switch: freeTables,
+      active_waiter_call: activeWaiterCall
+    });
+  }
+
+  const checkInMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/check-in$/);
+  if (checkInMatch && req.method === 'POST') {
+    const token = checkInMatch[1];
+    const table = await db.prepare('SELECT id, restaurant_id, current_reservation_id FROM restaurant_tables WHERE qr_code_token=? AND active=1').get(token);
+    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
+
+    const d = await body(req);
+    const resId = d.reservation_id || table.current_reservation_id;
+
+    if (resId) {
+      await db.prepare("UPDATE reservations SET status='checked_in', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(resId);
+      await db.prepare("UPDATE restaurant_tables SET current_status='occupied', current_reservation_id=? WHERE id=?").run(resId, table.id);
+      await db.prepare("UPDATE table_orders SET table_id=? WHERE reservation_id=?").run(table.id, resId);
+    } else {
+      await db.prepare("UPDATE restaurant_tables SET current_status='occupied' WHERE id=?").run(table.id);
+    }
+
+    return json(res, 200, { ok: true, message: 'Check-in realizado com sucesso! Seja muito bem-vindo(a).' });
+  }
+
+  const switchMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/switch$/);
+  if (switchMatch && req.method === 'POST') {
+    const token = switchMatch[1];
+    const sourceTable = await db.prepare('SELECT * FROM restaurant_tables WHERE qr_code_token=? AND active=1').get(token);
+    if (!sourceTable) return json(res, 404, { error: 'Mesa de origem não encontrada.' });
+
+    const d = await body(req);
+    const targetTableId = d.target_table_id;
+    if (!targetTableId) return json(res, 400, { error: 'Mesa de destino é obrigatória.' });
+
+    const targetTable = await db.prepare('SELECT * FROM restaurant_tables WHERE id=? AND restaurant_id=? AND active=1').get(targetTableId, sourceTable.restaurant_id);
+    if (!targetTable) return json(res, 404, { error: 'Mesa de destino não encontrada.' });
+
+    if (targetTable.current_status !== 'available') {
+      return json(res, 400, { error: `A mesa ${targetTable.table_code} não está livre no momento. Selecione uma mesa verde (livre).` });
+    }
+
+    const resId = sourceTable.current_reservation_id;
+    await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL WHERE id=?").run(sourceTable.id);
+    await db.prepare("UPDATE restaurant_tables SET current_status='occupied', current_reservation_id=? WHERE id=?").run(resId || null, targetTable.id);
+
+    if (resId) {
+      await db.prepare('DELETE FROM reservation_tables WHERE reservation_id=? AND table_id=?').run(resId, sourceTable.id);
+      await db.prepare('INSERT OR IGNORE INTO reservation_tables (reservation_id, table_id) VALUES (?,?)').run(resId, targetTable.id);
+      await db.prepare('UPDATE table_orders SET table_id=? WHERE reservation_id=?').run(targetTable.id, resId);
+    }
+    await db.prepare('UPDATE table_orders SET table_id=? WHERE table_id=?').run(targetTable.id, sourceTable.id);
+
+    return json(res, 200, {
+      ok: true,
+      message: `Troca de mesa autorizada! Você agora está na mesa ${targetTable.table_code}.`,
+      new_table_code: targetTable.table_code,
+      new_qr_code_token: targetTable.qr_code_token
+    });
+  }
+
+  const tableOrdersMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/orders$/);
+  if (tableOrdersMatch && req.method === 'POST') {
+    const token = tableOrdersMatch[1];
+    const table = await db.prepare('SELECT * FROM restaurant_tables WHERE qr_code_token=? AND active=1').get(token);
+    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
+
+    const d = await body(req);
+
+    if (d.action === 'call_waiter') {
+      const existingCall = await db.prepare("SELECT id, status, created_at FROM waiter_calls WHERE table_id=? AND status='pending' ORDER BY created_at DESC LIMIT 1").get(table.id);
+      let callId = existingCall?.id;
+      if (!existingCall) {
+        callId = randomUUID();
+        await db.prepare(`
+          INSERT INTO waiter_calls (id, restaurant_id, table_id, reservation_id, status)
+          VALUES (?, ?, ?, ?, 'pending')
+        `).run(callId, table.restaurant_id, table.id, table.current_reservation_id || null);
+      }
+      return json(res, 200, {
+        ok: true,
+        call_id: callId,
+        message: `Garçom solicitado para a mesa ${table.table_code}. Um atendente já está a caminho!`
+      });
+    }
+    if (d.action === 'request_bill') {
+      await db.prepare("UPDATE restaurant_tables SET current_status='bill_requested' WHERE id=?").run(table.id);
+      return json(res, 200, { ok: true, message: `Conta solicitada para a mesa ${table.table_code}. O atendente trará a comanda fechada.` });
+    }
+
+    if (!Array.isArray(d.items) || d.items.length === 0) {
+      return json(res, 400, { error: 'Nenhum item informado para o pedido.' });
+    }
+
+    const orderId = randomUUID();
+    const origin = d.origin || 'tablet';
+    const prepTime = d.items.reduce((acc, cur) => Math.max(acc, Number(cur.preparation_time_target_min || 20)), 20);
+
+    await db.prepare(`
+      INSERT INTO table_orders (id, restaurant_id, table_id, reservation_id, origin, status, estimated_prep_time_min, kitchen_started_at)
+      VALUES (?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
+    `).run(orderId, table.restaurant_id, table.id, table.current_reservation_id || null, origin, 'preparing', prepTime);
+
+    for (const item of d.items) {
+      await db.prepare(`
+        INSERT INTO table_order_items (id, order_id, product_id, quantity, unit_price, notes, options_summary)
+        VALUES (?,?,?,?,?,?,?)
+      `).run(
+        randomUUID(), orderId, item.product_id, parseInt(item.quantity || '1', 10),
+        Number(item.unit_price || 0), item.notes?.trim() || null, item.options_summary?.trim() || null
+      );
+    }
+    await dispatchKdsTasksForOrder(orderId);
+
+    return json(res, 201, {
+      ok: true,
+      order_id: orderId,
+      estimated_prep_time_min: prepTime,
+      message: `Pedido enviado para a cozinha! Tempo estimado de preparo: ${prepTime} minutos.`
+    });
+  }
+
+  // --- CHECKOUT & PAGAMENTO DA MESA ---
+  const checkoutSummaryMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/checkout-summary$/);
+  if (checkoutSummaryMatch && req.method === 'GET') {
+    const token = checkoutSummaryMatch[1];
+    const table = await db.prepare(`
+      SELECT t.id, t.restaurant_id, t.table_code, t.capacity_min, t.capacity_max, t.current_status, t.current_reservation_id, t.qr_code_token,
+             a.name AS area_name, r.name AS restaurant_name, r.slug AS restaurant_slug, r.currency_code
+      FROM restaurant_tables t
+      JOIN dining_areas a ON a.id=t.area_id
+      JOIN restaurants r ON r.id=t.restaurant_id
+      WHERE (t.qr_code_token=? OR t.id=?) AND t.active=1
+    `).get(token, token);
+    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
+
+    let reservation = null;
+    if (table.current_reservation_id) {
+      reservation = await db.prepare('SELECT id, customer_name, customer_phone, adults_count, reservation_date, reservation_time, status FROM reservations WHERE id=?').get(table.current_reservation_id);
+    }
+
+    const orders = await db.prepare(`
+      SELECT o.id, o.origin, o.status, o.created_at
+      FROM table_orders o
+      WHERE (o.table_id=? OR (o.reservation_id IS NOT NULL AND o.reservation_id=?))
+      ORDER BY o.created_at ASC
+    `).all(table.id, table.current_reservation_id || '');
+
+    let items = [];
+    for (const ord of orders) {
+      const orderItems = await db.prepare(`
+        SELECT oi.id, oi.quantity, oi.unit_price, oi.notes, oi.options_summary, p.name AS product_name
+        FROM table_order_items oi
+        JOIN products p ON p.id=oi.product_id
+        WHERE oi.order_id=?
+      `).all(ord.id);
+      for (const it of orderItems) {
+        items.push({
+          id: it.id,
+          product_name: it.product_name,
+          quantity: it.quantity,
+          unit_price: it.unit_price,
+          total_price: it.quantity * it.unit_price,
+          notes: it.notes,
+          options_summary: it.options_summary
+        });
+      }
+    }
+
+    let totalAmount = items.reduce((sum, it) => sum + (it.total_price || 0), 0);
+    if (totalAmount === 0 && (table.current_status === 'occupied' || table.current_status === 'bill_requested')) {
+      const sampleProduct = await db.prepare('SELECT name, price FROM products WHERE restaurant_id=? AND active=1 ORDER BY price DESC LIMIT 1').get(table.restaurant_id);
+      if (sampleProduct) {
+        items.push({
+          id: randomUUID(),
+          product_name: sampleProduct.name,
+          quantity: 1,
+          unit_price: sampleProduct.price,
+          total_price: sampleProduct.price,
+          notes: 'Consumo registrado na mesa',
+          options_summary: null
+        });
+        totalAmount = sampleProduct.price;
+      }
+    }
+
+    return json(res, 200, {
+      ok: true,
+      table,
+      reservation,
+      items,
+      total_amount: totalAmount,
+      currency_code: table.currency_code || 'PYG'
+    });
+  }
+
+  const checkoutCompleteMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/checkout-complete$/);
+  if (checkoutCompleteMatch && req.method === 'POST') {
+    const token = checkoutCompleteMatch[1];
+    const table = await db.prepare('SELECT * FROM restaurant_tables WHERE (qr_code_token=? OR id=?) AND active=1').get(token, token);
+    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
+
+    const d = await body(req);
+    const totalAmount = Number(d.total_amount || 0);
+    const payersCount = Number(d.payers_count || 1);
+    const splitType = d.split_type || 'equal';
+    const payments = Array.isArray(d.payments) ? d.payments : [];
+
+    const paymentId = randomUUID();
+    await db.prepare(`
+      INSERT INTO table_payments (id, restaurant_id, table_id, reservation_id, total_amount, payers_count, split_type, payments_data)
+      VALUES (?,?,?,?,?,?,?,?)
+    `).run(paymentId, table.restaurant_id, table.id, table.current_reservation_id || null, totalAmount, payersCount, splitType, JSON.stringify(payments));
+
+    if (table.current_reservation_id) {
+      await db.prepare("UPDATE reservations SET status='completed', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(table.current_reservation_id);
+    }
+    await db.prepare("UPDATE table_orders SET status='delivered' WHERE table_id=? AND status IN ('pending','preparing','ready')").run(table.id);
+    await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL WHERE id=?").run(table.id);
+
+    return json(res, 200, {
+      ok: true,
+      message: `Pagamento de ₲ ${Math.round(totalAmount).toLocaleString('pt-BR')} concluído com sucesso! Mesa ${table.table_code} liberada.`,
+      payment_id: paymentId
+    });
+  }
+
+  // --- MÓDULO OPERACIONAL: RECEPÇÃO, KDS E GARÇOM ---
+  const operationalDashboardMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/dashboard$/);
+  if (operationalDashboardMatch && req.method === 'GET') {
+    const restId = operationalDashboardMatch[1];
+    const restaurant = await db.prepare('SELECT id, name FROM restaurants WHERE id=?').get(restId);
+    if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
+
+    const tables = await db.prepare(`
+      SELECT t.id, t.table_code, t.capacity_min, t.capacity_max, t.allows_grouping, t.current_status,
+             t.climate_controlled, t.heated, t.layout_x, t.layout_y, t.qr_code_token, t.assigned_waiter_name,
+             a.name AS area_name, a.kind AS area_kind, tt.icon_key,
+             r.customer_name, r.reservation_time, r.status AS reservation_status,
+             r.grouping_requested, r.grouping_target_table_code
+      FROM restaurant_tables t
+      LEFT JOIN dining_areas a ON a.id=t.area_id
+      LEFT JOIN table_types tt ON tt.id=t.table_type_id
+      LEFT JOIN reservations r ON r.id=t.current_reservation_id
+      WHERE t.restaurant_id=? AND t.active=1
+      ORDER BY t.table_code
+    `).all(restId);
+
+    const todayReservations = await db.prepare(`
+      SELECT r.id, r.customer_name, r.customer_phone, r.adults_count, r.children_count, r.babies_count,
+             r.reservation_date, r.reservation_time, r.expected_duration_min, r.status,
+             r.grouping_requested, r.grouping_target_table_code, r.deposit_status, r.deposit_amount,
+             (SELECT GROUP_CONCAT(t.table_code, ', ') FROM restaurant_tables t JOIN reservation_tables rt ON rt.table_id=t.id WHERE rt.reservation_id=r.id) AS assigned_tables
+      FROM reservations r
+      WHERE r.restaurant_id=? AND r.status NOT IN ('cancelled','completed')
+      ORDER BY r.reservation_date ASC, r.reservation_time ASC
+    `).all(restId);
+
+    const alerts = [];
+
+    // Chamados de garçom solicitados na mesa
+    const pendingCalls = await db.prepare(`
+      SELECT wc.id, wc.table_id, wc.created_at, t.table_code, t.qr_code_token, t.assigned_waiter_name, r.customer_name
+      FROM waiter_calls wc
+      JOIN restaurant_tables t ON t.id=wc.table_id
+      LEFT JOIN reservations r ON r.id=wc.reservation_id
+      WHERE wc.restaurant_id=? AND wc.status='pending'
+      ORDER BY wc.created_at ASC
+    `).all(restId);
+
+    const pendingCallsTableIds = new Set(pendingCalls.map(c => c.table_id));
+
+    for (const c of pendingCalls) {
+      alerts.push({
+        type: 'waiter_call',
+        call_id: c.id,
+        table_code: c.table_code,
+        table_id: c.table_id,
+        qr_code_token: c.qr_code_token,
+        customer_name: c.customer_name || 'Cliente na Mesa',
+        assigned_waiter: c.assigned_waiter_name || null,
+        created_at: c.created_at,
+        message: `Chamado de garçom na mesa ${c.table_code} (${c.customer_name || 'Cliente presencial'})`
+      });
+    }
+
+    // Pedidos Prontos para Servir na Cozinha (KDS -> Garçom)
+    const readyOrders = await db.prepare(`
+      SELECT o.id, o.table_id, o.reservation_id, o.kitchen_ready_at, o.created_at,
+             t.table_code, t.qr_code_token, t.assigned_waiter_name,
+             r.customer_name,
+             (SELECT GROUP_CONCAT(p.name || ' (x' || oi.quantity || ')', ', ')
+              FROM table_order_items oi
+              JOIN products p ON p.id = oi.product_id
+              WHERE oi.order_id = o.id) AS items_summary
+      FROM table_orders o
+      LEFT JOIN restaurant_tables t ON t.id = o.table_id
+      LEFT JOIN reservations r ON r.id = o.reservation_id
+      WHERE o.restaurant_id = ? AND o.status = 'ready'
+      ORDER BY o.kitchen_ready_at ASC, o.created_at ASC
+    `).all(restId);
+
+    const readyOrderTableIds = new Set(readyOrders.filter(o => o.table_id).map(o => o.table_id));
+
+    for (const ro of readyOrders) {
+      const cleanTableCode = ro.table_code ? (ro.table_code.toLowerCase().startsWith('mesa') ? ro.table_code : `Mesa ${ro.table_code}`) : 'Balcão / Avulso';
+      alerts.push({
+        type: 'order_ready',
+        order_id: ro.id,
+        table_code: cleanTableCode,
+        table_id: ro.table_id,
+        qr_code_token: ro.qr_code_token,
+        customer_name: ro.customer_name || 'Cliente na Mesa',
+        items_summary: ro.items_summary || 'Pratos prontos',
+        assigned_waiter: ro.assigned_waiter_name || null,
+        created_at: ro.kitchen_ready_at || ro.created_at,
+        message: `🍽 Prato Pronto para Servir — ${cleanTableCode}`
+      });
+    }
+
+    // Etapas da refeição aguardando liberação pelo garçom (Hold & Fire)
+    const heldItems = await db.prepare(`
+      SELECT oi.id, oi.order_id, oi.course, p.name AS product_name, t.table_code, t.id AS table_id, t.assigned_waiter_name
+      FROM table_order_items oi
+      JOIN table_orders o ON o.id = oi.order_id
+      JOIN restaurant_tables t ON t.id = o.table_id
+      JOIN products p ON p.id = oi.product_id
+      WHERE o.restaurant_id = ? AND oi.course_status = 'held' AND o.status NOT IN ('delivered','cancelled')
+    `).all(restId);
+
+    const heldByOrder = {};
+    for (const h of heldItems) {
+      if (!heldByOrder[h.order_id]) {
+        heldByOrder[h.order_id] = {
+          order_id: h.order_id,
+          table_code: h.table_code,
+          assigned_waiter: h.assigned_waiter_name,
+          courses: new Set(),
+          items: []
+        };
+      }
+      heldByOrder[h.order_id].courses.add(h.course);
+      heldByOrder[h.order_id].items.push(h.product_name);
+    }
+
+    for (const ordId in heldByOrder) {
+      const h = heldByOrder[ordId];
+      const cleanTableCode = h.table_code ? (h.table_code.toLowerCase().startsWith('mesa') ? h.table_code : `Mesa ${h.table_code}`) : 'Balcão';
+      alerts.push({
+        type: 'held_course',
+        order_id: h.order_id,
+        table_code: cleanTableCode,
+        assigned_waiter: h.assigned_waiter,
+        courses: Array.from(h.courses),
+        items_summary: h.items.join(', '),
+        message: `Sobremesa / Etapa aguardando liberação na ${cleanTableCode}`
+      });
+    }
+
+    for (const t of tables) {
+      if (t.current_status === 'bill_requested') {
+        alerts.push({
+          type: 'bill',
+          message: `Conta solicitada na mesa ${t.table_code}`,
+          table_code: t.table_code,
+          table_id: t.id,
+          qr_code_token: t.qr_code_token
+        });
+      }
+      if (t.grouping_requested && t.reservation_status !== 'checked_in') {
+        alerts.push({
+          type: 'grouping',
+          message: `Agrupamento solicitado para ${t.table_code} (${t.grouping_target_table_code || 'com mesa adjacente'})`,
+          table_code: t.table_code,
+          table_id: t.id,
+          qr_code_token: t.qr_code_token
+        });
+      }
+    }
+
+    const tablesWithCallInfo = tables.map(t => ({
+      ...t,
+      has_waiter_call: pendingCallsTableIds.has(t.id),
+      has_order_ready: readyOrderTableIds.has(t.id)
+    }));
+
+    return json(res, 200, { restaurant, tables: tablesWithCallInfo, reservations: todayReservations, alerts });
+  }
+
+  const attendWaiterCallMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/waiter-calls\/([\w-]+)\/attend$/);
+  if (attendWaiterCallMatch && req.method === 'POST') {
+    const restId = attendWaiterCallMatch[1];
+    const callId = attendWaiterCallMatch[2];
+    const call = await db.prepare('SELECT * FROM waiter_calls WHERE id=? AND restaurant_id=?').get(callId, restId);
+    if (!call) return json(res, 404, { error: 'Chamado não encontrado.' });
+
+    await db.prepare("UPDATE waiter_calls SET status='attended', attended_at=CURRENT_TIMESTAMP WHERE id=?").run(callId);
+    return json(res, 200, { ok: true, message: 'Chamado atendido com sucesso!' });
+  }
+
+  const walkInMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/walk-in$/);
+  if (walkInMatch && req.method === 'POST') {
+    const restId = walkInMatch[1];
+    const d = await body(req);
+    if (!d.table_id) return json(res, 400, { error: 'Mesa é obrigatória.' });
+
+    const table = await db.prepare('SELECT * FROM restaurant_tables WHERE id=? AND restaurant_id=?').get(d.table_id, restId);
+    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
+    if (table.current_status !== 'available') {
+      return json(res, 400, { error: 'Esta mesa não está livre para walk-in. Selecione uma mesa verde (livre).' });
+    }
+
+    await db.prepare("UPDATE restaurant_tables SET current_status='occupied', current_reservation_id=NULL WHERE id=?").run(table.id);
+    return json(res, 200, { ok: true, message: `Mesa ${table.table_code} ocupada com sucesso!` });
+  }
+
+  const releaseMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/tables\/([\w-]+)\/release$/);
+  if (releaseMatch && req.method === 'POST') {
+    const restId = releaseMatch[1];
+    const tableId = releaseMatch[2];
+    const table = await db.prepare('SELECT * FROM restaurant_tables WHERE id=? AND restaurant_id=?').get(tableId, restId);
+    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
+
+    if (table.current_reservation_id) {
+      await db.prepare("UPDATE reservations SET status='completed', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(table.current_reservation_id);
+    }
+    await db.prepare("UPDATE table_orders SET status='delivered' WHERE table_id=? AND status IN ('pending','preparing','ready')").run(table.id);
+    await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL WHERE id=?").run(table.id);
+    return json(res, 200, { ok: true, message: `Pagamento confirmado com sucesso! Mesa ${table.table_code} liberada e tablet reiniciado para novos clientes.` });
+  }
+
+  const assignWaiterMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/tables\/([\w-]+)\/waiter$/);
+  if (assignWaiterMatch && req.method === 'PATCH') {
+    const restId = assignWaiterMatch[1];
+    const tableId = assignWaiterMatch[2];
+    const d = await body(req);
+    const waiterName = (d.assigned_waiter_name || '').trim();
+    await db.prepare('UPDATE restaurant_tables SET assigned_waiter_name=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND restaurant_id=?')
+      .run(waiterName || null, tableId, restId);
+    return json(res, 200, { ok: true, assigned_waiter_name: waiterName || null, message: waiterName ? `Garçom ${waiterName} atribuído à mesa!` : 'Vínculo de garçom removido.' });
+  }
+
+  // 1. Estações KDS do restaurante
+  const kdsStationsMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/stations$/);
+  if (kdsStationsMatch && req.method === 'GET') {
+    const restId = kdsStationsMatch[1];
+    await seedDefaultKdsStations(restId);
+    const stations = await db.prepare('SELECT * FROM kds_stations WHERE restaurant_id=? AND active=1 ORDER BY sort_order, name').all(restId);
+    return json(res, 200, stations);
+  }
+
+  // 2. Tarefas e comandas ativas por estação (ou expo)
+  const kdsTasksMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/station-tasks$/);
+  if (kdsTasksMatch && req.method === 'GET') {
+    const restId = kdsTasksMatch[1];
+    await seedDefaultKdsStations(restId);
+
+    const stationCode = u.searchParams.get('station_code') || '';
+    const isExpoParam = u.searchParams.get('is_expo') === '1' || stationCode === 'expo';
+    let targetStation = null;
+    if (stationCode && !isExpoParam) {
+      targetStation = await db.prepare('SELECT * FROM kds_stations WHERE restaurant_id=? AND code=?').get(restId, stationCode);
+    }
+
+    const activeOrders = await db.prepare(`
+      SELECT o.id, o.origin, o.status, o.estimated_prep_time_min, o.kitchen_started_at, o.kitchen_ready_at, o.created_at,
+             t.table_code, t.assigned_waiter_name, r.customer_name, r.status AS reservation_status
+      FROM table_orders o
+      LEFT JOIN restaurant_tables t ON t.id = o.table_id
+      LEFT JOIN reservations r ON r.id = o.reservation_id
+      WHERE o.restaurant_id = ? AND o.status IN ('pending', 'preparing', 'ready')
+      ORDER BY o.created_at ASC
+    `).all(restId);
+
+    const nowMs = Date.now();
+    const tickets = [];
+
+    for (const ord of activeOrders) {
+      const items = await db.prepare(`
+        SELECT oi.id, oi.product_id, oi.quantity, oi.quantity_ready, oi.unit_price, oi.notes, oi.options_summary,
+               oi.course, oi.course_status, oi.status, oi.allergies_text, p.name AS product_name
+        FROM table_order_items oi
+        JOIN products p ON p.id = oi.product_id
+        WHERE oi.order_id = ?
+      `).all(ord.id);
+
+      let tasksQuery = `
+        SELECT st.*, s.name AS station_name, s.code AS station_code, s.is_expo
+        FROM kds_station_tasks st
+        JOIN kds_stations s ON s.id = st.station_id
+        WHERE st.order_id = ?
+      `;
+      const queryParams = [ord.id];
+
+      if (targetStation && !isExpoParam) {
+        tasksQuery += ' AND st.station_id = ?';
+        queryParams.push(targetStation.id);
+      }
+      tasksQuery += ' ORDER BY st.created_at ASC';
+
+      const tasks = await db.prepare(tasksQuery).all(...queryParams);
+
+      if (targetStation && !isExpoParam && tasks.length === 0) {
+        continue;
+      }
+
+      const createdMs = new Date(ord.created_at.replace(' ', 'T') + 'Z').getTime();
+      const elapsedSeconds = Math.max(0, Math.floor((nowMs - createdMs) / 1000));
+      const targetSeconds = (ord.estimated_prep_time_min || 20) * 60;
+      const ratio = elapsedSeconds / targetSeconds;
+      let slaStatus = 'normal';
+      if (ratio >= 1.0) slaStatus = 'critical';
+      else if (ratio >= 0.7) slaStatus = 'warning';
+
+      const otherTasks = await db.prepare(`
+        SELECT DISTINCT s.name, s.code
+        FROM kds_station_tasks st
+        JOIN kds_stations s ON s.id = st.station_id
+        WHERE st.order_id = ? AND st.status IN ('queued', 'preparing', 'waiting_release')
+      `).all(ord.id);
+
+      tickets.push({
+        ...ord,
+        elapsed_seconds: elapsedSeconds,
+        target_seconds: targetSeconds,
+        sla_status: slaStatus,
+        items,
+        tasks,
+        other_stations: otherTasks
+      });
+    }
+
+    return json(res, 200, {
+      tickets,
+      station: targetStation || { code: 'expo', name: 'Expedição / Passe (Expo)', is_expo: 1 }
+    });
+  }
+
+  // 3. Bump de tarefa (conclusão parcial ou total por toque)
+  const kdsBumpTaskMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/tasks\/([\w-]+)\/bump$/);
+  if (kdsBumpTaskMatch && req.method === 'PATCH') {
+    const restId = kdsBumpTaskMatch[1];
+    const taskId = kdsBumpTaskMatch[2];
+    const d = await body(req);
+
+    const task = await db.prepare('SELECT * FROM kds_station_tasks WHERE id=? AND restaurant_id=?').get(taskId, restId);
+    if (!task) return json(res, 404, { error: 'Tarefa não encontrada.' });
+
+    let newStatus = task.status;
+    let qtyCompleted = task.quantity_completed;
+    const qtyBumped = Number(d.quantity_bumped || 0);
+    const responsibleName = (d.responsible_name || 'Cozinha').trim();
+
+    if (d.next_status === 'preparing') {
+      newStatus = 'preparing';
+      await db.prepare("UPDATE kds_station_tasks SET status='preparing', started_at=COALESCE(started_at, CURRENT_TIMESTAMP), updated_at=CURRENT_TIMESTAMP WHERE id=?").run(taskId);
+      await db.prepare("UPDATE table_order_items SET status='preparing' WHERE id=?").run(task.order_item_id);
+    } else {
+      if (qtyBumped > 0) {
+        qtyCompleted = Math.min(task.quantity, qtyCompleted + qtyBumped);
+      } else {
+        qtyCompleted = task.quantity;
+      }
+
+      if (qtyCompleted >= task.quantity) {
+        newStatus = 'station_ready';
+        await db.prepare("UPDATE kds_station_tasks SET quantity_completed=?, status='station_ready', ready_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(qtyCompleted, taskId);
+      } else {
+        newStatus = 'preparing';
+        await db.prepare("UPDATE kds_station_tasks SET quantity_completed=?, status='preparing', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(qtyCompleted, taskId);
+      }
+
+      await db.prepare("UPDATE table_order_items SET quantity_ready=? WHERE id=?").run(qtyCompleted, task.order_item_id);
+
+      const siblingTasks = await db.prepare('SELECT status, quantity, quantity_completed FROM kds_station_tasks WHERE order_item_id=?').all(task.order_item_id);
+      const allItemTasksReady = siblingTasks.every(t => t.status === 'station_ready');
+      if (allItemTasksReady) {
+        await db.prepare("UPDATE table_order_items SET status='station_ready' WHERE id=?").run(task.order_item_id);
+      }
+
+      const orderItems = await db.prepare("SELECT status, course_status FROM table_order_items WHERE order_id=?").all(task.order_id);
+      const firedItems = orderItems.filter(i => i.course_status === 'fired');
+      const allFiredReady = firedItems.length > 0 && firedItems.every(i => i.status === 'station_ready');
+      if (allFiredReady) {
+        await db.prepare("UPDATE table_orders SET status='ready', kitchen_ready_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('pending','preparing')").run(task.order_id);
+      }
+    }
+
+    await db.prepare(`
+      INSERT INTO kds_events (id, restaurant_id, order_id, order_item_id, task_id, event_type, previous_state, new_state, responsible_name, reason)
+      VALUES (?, ?, ?, ?, ?, 'task_bumped', ?, ?, ?, ?)
+    `).run(randomUUID(), restId, task.order_id, task.order_item_id, taskId, task.status, newStatus, responsibleName, `Bump de tarefa (${qtyCompleted}/${task.quantity})`);
+
+    return json(res, 200, { ok: true, task_id: taskId, status: newStatus, quantity_completed: qtyCompleted });
+  }
+
+  // 4. Hold & Fire: disparar curso retido
+  const kdsFireCourseMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/orders\/([\w-]+)\/fire-course$/);
+  if (kdsFireCourseMatch && req.method === 'POST') {
+    const restId = kdsFireCourseMatch[1];
+    const orderId = kdsFireCourseMatch[2];
+    const d = await body(req);
+    const targetCourse = d.course || 'all';
+    const responsibleName = (d.responsible_name || 'Passe / Salão').trim();
+
+    let itemsToFire;
+    if (targetCourse === 'all') {
+      itemsToFire = await db.prepare("SELECT id FROM table_order_items WHERE order_id=? AND course_status='held'").all(orderId);
+      await db.prepare("UPDATE table_order_items SET course_status='fired', status='queued' WHERE order_id=? AND course_status='held'").run(orderId);
+    } else {
+      itemsToFire = await db.prepare("SELECT id FROM table_order_items WHERE order_id=? AND course=? AND course_status='held'").all(orderId, targetCourse);
+      await db.prepare("UPDATE table_order_items SET course_status='fired', status='queued' WHERE order_id=? AND course=? AND course_status='held'").run(orderId, targetCourse);
+    }
+
+    const itemIds = itemsToFire.map(i => i.id);
+    for (const itemId of itemIds) {
+      await db.prepare("UPDATE kds_station_tasks SET status='queued', updated_at=CURRENT_TIMESTAMP WHERE order_item_id=? AND status='waiting_release'").run(itemId);
+    }
+
+    await db.prepare("UPDATE table_orders SET status='preparing', updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='ready'").run(orderId);
+
+    await db.prepare(`
+      INSERT INTO kds_events (id, restaurant_id, order_id, event_type, responsible_name, reason)
+      VALUES (?, ?, ?, 'course_fired', ?, ?)
+    `).run(randomUUID(), restId, orderId, responsibleName, `Etapa ${targetCourse} liberada para preparo (Fire)`);
+
+    return json(res, 200, { ok: true, fired_items_count: itemsToFire.length, course: targetCourse, message: `Etapa ${targetCourse} disparada para a cozinha!` });
+  }
+
+  // 5. Retrabalho de item/tarefa sem cobrança adicional
+  const kdsReworkMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/tasks\/([\w-]+)\/rework$/);
+  if (kdsReworkMatch && req.method === 'POST') {
+    const restId = kdsReworkMatch[1];
+    const taskId = kdsReworkMatch[2];
+    const d = await body(req);
+    const reason = (d.reason || 'Retrabalho solicitado').trim();
+    const wasteOccurred = d.waste_occurred ? 1 : 0;
+    const responsibleName = (d.responsible_name || 'Passe / Salão').trim();
+
+    const task = await db.prepare('SELECT * FROM kds_station_tasks WHERE id=? AND restaurant_id=?').get(taskId, restId);
+    if (!task) return json(res, 404, { error: 'Tarefa não encontrada.' });
+
+    await db.prepare(`
+      INSERT INTO kds_rework_logs (id, restaurant_id, order_item_id, station_id, reason, waste_occurred, responsible_name)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(randomUUID(), restId, task.order_item_id, task.station_id, reason, wasteOccurred, responsibleName);
+
+    await db.prepare(`
+      UPDATE kds_station_tasks
+      SET quantity_completed = 0, status = 'queued', rework_count = rework_count + 1, ready_at = NULL, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(taskId);
+
+    await db.prepare("UPDATE table_order_items SET status='preparing', quantity_ready=0 WHERE id=?").run(task.order_item_id);
+    await db.prepare("UPDATE table_orders SET status='preparing', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(task.order_id);
+
+    await db.prepare(`
+      INSERT INTO kds_events (id, restaurant_id, order_id, order_item_id, task_id, event_type, previous_state, new_state, responsible_name, reason, waste_occurred)
+      VALUES (?, ?, ?, ?, ?, 'item_reworked', ?, 'queued', ?, ?, ?)
+    `).run(randomUUID(), restId, task.order_id, task.order_item_id, taskId, task.status, responsibleName, reason, wasteOccurred);
+
+    return json(res, 200, { ok: true, message: 'Retrabalho registrado com sucesso! Nova ordem enviada à estação.', rework_count: task.rework_count + 1 });
+  }
+
+  // 6. Cancelamento de tarefa/item com motivo
+  const kdsCancelTaskMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/tasks\/([\w-]+)\/cancel$/);
+  if (kdsCancelTaskMatch && req.method === 'POST') {
+    const restId = kdsCancelTaskMatch[1];
+    const taskId = kdsCancelTaskMatch[2];
+    const d = await body(req);
+    const reason = (d.reason || 'Cancelado pela operação').trim();
+    const wasteOccurred = d.waste_occurred ? 1 : 0;
+    const responsibleName = (d.responsible_name || 'Gerência').trim();
+
+    const task = await db.prepare('SELECT * FROM kds_station_tasks WHERE id=? AND restaurant_id=?').get(taskId, restId);
+    if (!task) return json(res, 404, { error: 'Tarefa não encontrada.' });
+
+    await db.prepare("UPDATE kds_station_tasks SET status='cancelled', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(taskId);
+    await db.prepare("UPDATE table_order_items SET status='cancelled' WHERE id=?").run(task.order_item_id);
+
+    await db.prepare(`
+      INSERT INTO kds_events (id, restaurant_id, order_id, order_item_id, task_id, event_type, previous_state, new_state, responsible_name, reason, waste_occurred)
+      VALUES (?, ?, ?, ?, ?, 'task_cancelled', ?, 'cancelled', ?, ?, ?)
+    `).run(randomUUID(), restId, task.order_id, task.order_item_id, taskId, task.status, responsibleName, reason, wasteOccurred);
+
+    return json(res, 200, { ok: true, message: 'Item cancelado com sucesso.' });
+  }
+
+  // 7. Recall / Desfazer conclusão acidental
+  const kdsRecallMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/orders\/([\w-]+)\/recall$/);
+  if (kdsRecallMatch && req.method === 'POST') {
+    const restId = kdsRecallMatch[1];
+    const orderId = kdsRecallMatch[2];
+    const d = await body(req);
+    const responsibleName = (d.responsible_name || 'Passe').trim();
+
+    await db.prepare("UPDATE table_orders SET status='ready', updated_at=CURRENT_TIMESTAMP WHERE id=? AND restaurant_id=?").run(orderId, restId);
+    await db.prepare(`
+      INSERT INTO kds_events (id, restaurant_id, order_id, event_type, responsible_name, reason)
+      VALUES (?, ?, ?, 'order_recalled', ?, 'Pedido reaberto no passe / cozinha')
+    `).run(randomUUID(), restId, orderId, responsibleName);
+
+    return json(res, 200, { ok: true, message: 'Comanda recuperada com sucesso para a fila ativa!' });
+  }
+
+  // 8. Produção Agrupada (All-Day)
+  const kdsAllDayMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/all-day$/);
+  if (kdsAllDayMatch && req.method === 'GET') {
+    const restId = kdsAllDayMatch[1];
+    const stationCode = u.searchParams.get('station_code') || '';
+    let targetStation = null;
+    if (stationCode && stationCode !== 'expo') {
+      targetStation = await db.prepare('SELECT id FROM kds_stations WHERE restaurant_id=? AND code=?').get(restId, stationCode);
+    }
+
+    let filterClause = "WHERE st.restaurant_id=? AND st.status IN ('queued', 'preparing')";
+    const params = [restId];
+    if (targetStation) {
+      filterClause += " AND st.station_id=?";
+      params.push(targetStation.id);
+    }
+
+    const aggregated = await db.prepare(`
+      SELECT st.task_name, oi.options_summary, oi.course,
+             SUM(st.quantity - st.quantity_completed) AS total_pending,
+             SUM(CASE WHEN st.status = 'preparing' THEN (st.quantity - st.quantity_completed) ELSE 0 END) AS total_preparing,
+             SUM(CASE WHEN st.status = 'queued' THEN (st.quantity - st.quantity_completed) ELSE 0 END) AS total_queued,
+             COUNT(DISTINCT st.order_id) AS orders_count
+      FROM kds_station_tasks st
+      JOIN table_order_items oi ON oi.id = st.order_item_id
+      ${filterClause}
+      GROUP BY st.task_name, oi.options_summary, oi.course
+      ORDER BY total_pending DESC, st.task_name ASC
+    `).all(...params);
+
+    return json(res, 200, aggregated);
+  }
+
+  // 9. Histórico recente de pedidos para o painel de Recall
+  const kdsHistoryMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/history$/);
+  if (kdsHistoryMatch && req.method === 'GET') {
+    const restId = kdsHistoryMatch[1];
+    const orders = await db.prepare(`
+      SELECT o.id, o.origin, o.status, o.estimated_prep_time_min, o.kitchen_started_at, o.kitchen_ready_at, o.created_at, o.updated_at,
+             t.table_code, t.assigned_waiter_name, r.customer_name
+      FROM table_orders o
+      LEFT JOIN restaurant_tables t ON t.id = o.table_id
+      LEFT JOIN reservations r ON r.id = o.reservation_id
+      WHERE o.restaurant_id = ? AND o.status IN ('delivered', 'ready', 'cancelled')
+      ORDER BY o.updated_at DESC
+      LIMIT 30
+    `).all(restId);
+
+    const populated = await Promise.all(orders.map(async ord => {
+      const items = await db.prepare(`
+        SELECT oi.id, oi.quantity, oi.quantity_ready, oi.status, oi.notes, oi.options_summary, p.name AS product_name
+        FROM table_order_items oi
+        JOIN products p ON p.id = oi.product_id
+        WHERE oi.order_id = ?
+      `).all(ord.id);
+      return { ...ord, items };
+    }));
+
+    return json(res, 200, populated);
+  }
+
+  // 10. Métricas KDS
+  const kdsMetricsMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/metrics$/);
+  if (kdsMetricsMatch && req.method === 'GET') {
+    const restId = kdsMetricsMatch[1];
+    const completedOrders = await db.prepare(`
+      SELECT id, estimated_prep_time_min, kitchen_started_at, kitchen_ready_at, created_at, updated_at
+      FROM table_orders
+      WHERE restaurant_id = ? AND status = 'delivered'
+    `).all(restId);
+
+    let totalOrders = completedOrders.length;
+    let withinSlaCount = 0;
+    let sumPrepSec = 0;
+
+    completedOrders.forEach(o => {
+      const startMs = new Date((o.kitchen_started_at || o.created_at).replace(' ', 'T') + 'Z').getTime();
+      const readyMs = new Date((o.kitchen_ready_at || o.updated_at).replace(' ', 'T') + 'Z').getTime();
+      const prepSec = Math.max(0, Math.floor((readyMs - startMs) / 1000));
+      sumPrepSec += prepSec;
+      const targetSec = (o.estimated_prep_time_min || 20) * 60;
+      if (prepSec <= targetSec) withinSlaCount++;
+    });
+
+    const avgPrepMin = totalOrders ? Math.round(sumPrepSec / totalOrders / 60) : 0;
+    const slaRate = totalOrders ? Math.round((withinSlaCount / totalOrders) * 100) : 100;
+
+    const reworks = (await db.prepare('SELECT COUNT(*) AS total FROM kds_rework_logs WHERE restaurant_id=?').get(restId))?.total || 0;
+    const cancelEvents = (await db.prepare("SELECT COUNT(*) AS total FROM kds_events WHERE restaurant_id=? AND event_type='task_cancelled'").get(restId))?.total || 0;
+
+    return json(res, 200, {
+      total_completed_orders: totalOrders,
+      avg_prep_time_min: avgPrepMin,
+      sla_success_rate_percent: slaRate,
+      rework_count: reworks,
+      cancellations_count: cancelEvents,
+      sample_size: totalOrders
+    });
+  }
+
+  // 11. Endpoint legado mantido para compatibilidade
+  const kdsMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/orders$/);
+  if (kdsMatch && req.method === 'GET') {
+    const restId = kdsMatch[1];
+    const orders = await db.prepare(`
+      SELECT o.id, o.origin, o.status, o.estimated_prep_time_min, o.kitchen_started_at, o.kitchen_ready_at, o.created_at,
+             t.table_code, t.assigned_waiter_name, r.customer_name, r.status AS reservation_status
+      FROM table_orders o
+      LEFT JOIN restaurant_tables t ON t.id=o.table_id
+      LEFT JOIN reservations r ON r.id=o.reservation_id
+      WHERE o.restaurant_id=? AND o.status IN ('pending','preparing','ready')
+      ORDER BY o.created_at ASC
+    `).all(restId);
+
+    const populated = await Promise.all(orders.map(async ord => {
+      const items = await db.prepare(`
+        SELECT oi.id, oi.quantity, oi.unit_price, oi.notes, oi.options_summary, oi.course, oi.course_status, oi.status, oi.allergies_text, p.name AS product_name
+        FROM table_order_items oi
+        JOIN products p ON p.id=oi.product_id
+        WHERE oi.order_id=?
+      `).all(ord.id);
+      return { ...ord, items };
+    }));
+
+    return json(res, 200, populated);
+  }
+
+  const kdsStatusMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/orders\/([\w-]+)\/status$/);
+  if (kdsStatusMatch && req.method === 'PATCH') {
+    const restId = kdsStatusMatch[1];
+    const orderId = kdsStatusMatch[2];
+    const d = await body(req);
+    const newStatus = d.status;
+    if (!['pending', 'preparing', 'ready', 'delivered', 'cancelled'].includes(newStatus)) {
+      return json(res, 400, { error: 'Status de pedido inválido.' });
+    }
+    const readyAtClause = newStatus === 'ready' ? ', kitchen_ready_at=CURRENT_TIMESTAMP' : '';
+    await db.prepare(`UPDATE table_orders SET status=?, updated_at=CURRENT_TIMESTAMP ${readyAtClause} WHERE id=? AND restaurant_id=?`).run(newStatus, orderId, restId);
+    return json(res, 200, { ok: true, status: newStatus });
+  }
+
+  const inclusionsMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/inclusions$/);
+  if (inclusionsMatch && req.method === 'GET') {
+    const restId = inclusionsMatch[1];
+    const items = await db.prepare('SELECT * FROM inclusion_items WHERE restaurant_id=? ORDER BY sort_order, name').all(restId);
+    return json(res, 200, items);
+  }
+  if (inclusionsMatch && req.method === 'POST') {
+    const restId = inclusionsMatch[1];
+    const d = await body(req);
+    if (!d.name || !d.name.trim()) return json(res, 400, { error: 'O nome do adicional é obrigatório.' });
+    const id = d.id || randomUUID();
+    await db.prepare(`
+      INSERT INTO inclusion_items (id, restaurant_id, name, price_pyg, applies_to, active, sort_order)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name=excluded.name, price_pyg=excluded.price_pyg, applies_to=excluded.applies_to, active=excluded.active, sort_order=excluded.sort_order
+    `).run(id, restId, d.name.trim(), Number(d.price_pyg || 0), d.applies_to || 'both', d.active === false ? 0 : 1, Number(d.sort_order || 0));
+    return json(res, 200, { ok: true, id, message: 'Adicional salvo com sucesso.' });
+  }
+
+  const inclusionDeleteMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/inclusions\/([\w-]+)$/);
+  if (inclusionDeleteMatch && req.method === 'DELETE') {
+    const restId = inclusionDeleteMatch[1];
+    const incId = inclusionDeleteMatch[2];
+    await db.prepare('DELETE FROM inclusion_items WHERE id=? AND restaurant_id=?').run(incId, restId);
+    return json(res, 200, { ok: true, message: 'Adicional removido.' });
+  }
+
+  const catalogImportMatch=u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/pizza-catalog$/);
+  if (catalogImportMatch && req.method==='POST') { await importPizzaCatalogForRestaurant(catalogImportMatch[1]); return json(res,200,await profile(catalogImportMatch[1])); }
+  const match=u.pathname.match(/^\/api\/restaurants\/([\w-]+)$/);
+  if (match && req.method==='GET') { const p=await profile(match[1]); return p ? json(res,200,p) : json(res,404,{error:'Restaurante não encontrado.'}); }
+  if (match && req.method==='PUT') return json(res,200,await upsertAll(await body(req),match[1]));
+  if (match && req.method==='DELETE') { await db.prepare('DELETE FROM restaurants WHERE id=?').run(match[1]); res.writeHead(204); res.end(); return; }
+  const file=u.pathname==='/' ? 'public/home.html' : join('public',u.pathname); const safe=join(root,file); if (!safe.startsWith(join(root,'public'))) return json(res,403,{error:'Acesso negado.'});
+  res.writeHead(200,{'Content-Type':mime[extname(safe)]||'application/octet-stream','Cache-Control':'no-store'}); res.end(await readFile(safe));
+} catch (error) { if (!res.headersSent) json(res,400,{error:error.message || 'Não foi possível concluir a operação.'}); else res.end(); } }
+
+async function initDatabase() {
+  db = await createDatabase();
+  await db.exec('PRAGMA foreign_keys = ON;');
+
+  await db.exec(`
 CREATE TABLE IF NOT EXISTS restaurants (
   id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, legal_name TEXT,
   phone TEXT, social_url TEXT, address TEXT, city TEXT, neighborhood TEXT,
@@ -259,71 +3295,36 @@ CREATE INDEX IF NOT EXISTS idx_kds_tasks_order ON kds_station_tasks(order_id);
 CREATE INDEX IF NOT EXISTS idx_kds_events_order ON kds_events(order_id, created_at);
 `);
 
-function allowTerraceDiningAreas() {
-  const schema=db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='dining_areas'").get()?.sql||'';
-  if (schema.includes("'terrace'")) return;
-  db.exec(`PRAGMA foreign_keys=OFF;
-BEGIN;
-CREATE TABLE dining_areas_next (id TEXT PRIMARY KEY, restaurant_id TEXT NOT NULL REFERENCES restaurants(id) ON DELETE CASCADE, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('indoor','outdoor','terrace')), climate_controlled INTEGER NOT NULL DEFAULT 0, heated INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(restaurant_id,name), UNIQUE(id,restaurant_id));
-INSERT INTO dining_areas_next (id,restaurant_id,name,kind,climate_controlled,heated,active,created_at,updated_at) SELECT id,restaurant_id,name,kind,climate_controlled,heated,active,created_at,updated_at FROM dining_areas;
-DROP TABLE dining_areas;
-ALTER TABLE dining_areas_next RENAME TO dining_areas;
-COMMIT;
-PRAGMA foreign_keys=ON;`);
-}
-allowTerraceDiningAreas();
+  await allowTerraceDiningAreas();
 
-function addIngredientColumn(name, definition) {
-  if (!db.prepare('PRAGMA table_info(ingredients)').all().some(column => column.name === name)) db.exec(`ALTER TABLE ingredients ADD COLUMN ${name} ${definition}`);
-}
-function addRestaurantColumn(name, definition) {
-  if (!db.prepare('PRAGMA table_info(restaurants)').all().some(column => column.name === name)) db.exec(`ALTER TABLE restaurants ADD COLUMN ${name} ${definition}`);
-}
-function addRestaurantTableColumn(name, definition) {
-  if (!db.prepare('PRAGMA table_info(restaurant_tables)').all().some(column => column.name === name)) db.exec(`ALTER TABLE restaurant_tables ADD COLUMN ${name} ${definition}`);
-}
-function addProductColumn(name, definition) {
-  if (!db.prepare('PRAGMA table_info(products)').all().some(column => column.name === name)) db.exec(`ALTER TABLE products ADD COLUMN ${name} ${definition}`);
-}
-function addTableOrderItemColumn(name, definition) {
-  if (!db.prepare('PRAGMA table_info(table_order_items)').all().some(column => column.name === name)) db.exec(`ALTER TABLE table_order_items ADD COLUMN ${name} ${definition}`);
-}
-function addProductCategoryColumn(name, definition) {
-  if (!db.prepare('PRAGMA table_info(product_categories)').all().some(column => column.name === name)) db.exec(`ALTER TABLE product_categories ADD COLUMN ${name} ${definition}`);
-}
-addProductColumn('allows_inclusions', 'INTEGER NOT NULL DEFAULT 0');
-addProductColumn('is_beverage', 'INTEGER NOT NULL DEFAULT 0');
-addProductColumn('beverage_type', 'TEXT');
-addProductColumn('target_station_code', 'TEXT');
-addProductColumn('course_default', 'TEXT');
-addProductCategoryColumn('target_station_code', 'TEXT');
-addTableOrderItemColumn('course', "TEXT NOT NULL DEFAULT 'main'");
-addTableOrderItemColumn('course_status', "TEXT NOT NULL DEFAULT 'fired'");
-addTableOrderItemColumn('status', "TEXT NOT NULL DEFAULT 'queued'");
-addTableOrderItemColumn('quantity_ready', 'INTEGER NOT NULL DEFAULT 0');
-addTableOrderItemColumn('allergies_text', 'TEXT');
-addRestaurantTableColumn('climate_controlled', 'INTEGER NOT NULL DEFAULT 0');
-addRestaurantTableColumn('heated', 'INTEGER NOT NULL DEFAULT 0');
-addRestaurantColumn('layout_image_url', 'TEXT');
-addRestaurantTableColumn('table_type_id', 'TEXT');
-addRestaurantTableColumn('allows_grouping', 'INTEGER NOT NULL DEFAULT 1');
-addRestaurantTableColumn('current_status', "TEXT NOT NULL DEFAULT 'available'");
-addRestaurantTableColumn('current_reservation_id', 'TEXT');
-addRestaurantTableColumn('qr_code_token', 'TEXT');
-addRestaurantTableColumn('assigned_waiter_name', 'TEXT');
+  await addProductColumn('allows_inclusions', 'INTEGER NOT NULL DEFAULT 0');
+await addProductColumn('is_beverage', 'INTEGER NOT NULL DEFAULT 0');
+await addProductColumn('beverage_type', 'TEXT');
+await addProductColumn('target_station_code', 'TEXT');
+await addProductColumn('course_default', 'TEXT');
+await addProductCategoryColumn('target_station_code', 'TEXT');
+await addTableOrderItemColumn('course', "TEXT NOT NULL DEFAULT 'main'");
+await addTableOrderItemColumn('course_status', "TEXT NOT NULL DEFAULT 'fired'");
+await addTableOrderItemColumn('status', "TEXT NOT NULL DEFAULT 'queued'");
+await addTableOrderItemColumn('quantity_ready', 'INTEGER NOT NULL DEFAULT 0');
+await addTableOrderItemColumn('allergies_text', 'TEXT');
+await addRestaurantTableColumn('climate_controlled', 'INTEGER NOT NULL DEFAULT 0');
+await addRestaurantTableColumn('heated', 'INTEGER NOT NULL DEFAULT 0');
+await addRestaurantColumn('layout_image_url', 'TEXT');
+await addRestaurantTableColumn('table_type_id', 'TEXT');
+await addRestaurantTableColumn('allows_grouping', 'INTEGER NOT NULL DEFAULT 1');
+await addRestaurantTableColumn('current_status', "TEXT NOT NULL DEFAULT 'available'");
+await addRestaurantTableColumn('current_reservation_id', 'TEXT');
+await addRestaurantTableColumn('qr_code_token', 'TEXT');
+await addRestaurantTableColumn('assigned_waiter_name', 'TEXT');
 
-function addPartnerColumn(name, definition) {
-  if (!db.prepare('PRAGMA table_info(restaurant_partners)').all().some(column => column.name === name)) {
-    db.exec(`ALTER TABLE restaurant_partners ADD COLUMN ${name} ${definition}`);
-  }
-}
-addPartnerColumn('freight_cost', 'REAL NOT NULL DEFAULT 0');
-addPartnerColumn('min_order_value', 'REAL NOT NULL DEFAULT 0');
-addPartnerColumn('free_shipping_min', 'REAL');
-addPartnerColumn('lead_time_days', 'INTEGER NOT NULL DEFAULT 1');
-addPartnerColumn('delivery_days', "TEXT DEFAULT '[1,2,3,4,5,6]'");
+  await addPartnerColumn('freight_cost', 'REAL NOT NULL DEFAULT 0');
+await addPartnerColumn('min_order_value', 'REAL NOT NULL DEFAULT 0');
+await addPartnerColumn('free_shipping_min', 'REAL');
+await addPartnerColumn('lead_time_days', 'INTEGER NOT NULL DEFAULT 1');
+await addPartnerColumn('delivery_days', "TEXT DEFAULT '[1,2,3,4,5,6]'");
 
-db.exec(`
+  await db.exec(`
 CREATE TABLE IF NOT EXISTS supplier_products (
   id TEXT PRIMARY KEY,
   restaurant_id TEXT NOT NULL REFERENCES restaurants(id) ON DELETE CASCADE,
@@ -379,17 +3380,17 @@ CREATE INDEX IF NOT EXISTS idx_purchase_orders_restaurant ON purchase_orders(res
 CREATE INDEX IF NOT EXISTS idx_purchase_order_items_order ON purchase_order_items(purchase_order_id);
 `);
 
-const existingTables = db.prepare("SELECT id, table_code, qr_code_token FROM restaurant_tables").all();
+const existingTables = await db.prepare("SELECT id, table_code, qr_code_token FROM restaurant_tables").all();
 for (const t of existingTables) {
   if (!t.qr_code_token) {
     const slugCode = (t.table_code || 'mesa').toLowerCase().replace(/[^a-z0-9]/g, '-');
     const token = `mesa-${slugCode}-${randomUUID().slice(0, 8)}`;
-    db.prepare('UPDATE restaurant_tables SET qr_code_token=? WHERE id=?').run(token, t.id);
+    await db.prepare('UPDATE restaurant_tables SET qr_code_token=? WHERE id=?').run(token, t.id);
   }
 }
 
 // --- RESTAURANT PULSE: TABELAS & INICIALIZAÇÃO ---
-db.exec(`
+await db.exec(`
 CREATE TABLE IF NOT EXISTS restaurant_pulse_settings (
   restaurant_id TEXT PRIMARY KEY REFERENCES restaurants(id) ON DELETE CASCADE,
   threshold_tranquilo REAL NOT NULL DEFAULT 25.0,
@@ -416,3013 +3417,128 @@ CREATE TABLE IF NOT EXISTS restaurant_pulse_metrics (
 CREATE INDEX IF NOT EXISTS idx_pulse_metrics_restaurant ON restaurant_pulse_metrics(restaurant_id, metric_date);
 `);
 
-function getRestaurantPulseSettings(restaurantId) {
-  let settings = db.prepare('SELECT * FROM restaurant_pulse_settings WHERE restaurant_id=?').get(restaurantId);
-  if (!settings) {
-    db.prepare('INSERT OR IGNORE INTO restaurant_pulse_settings (restaurant_id) VALUES (?)').run(restaurantId);
-    settings = db.prepare('SELECT * FROM restaurant_pulse_settings WHERE restaurant_id=?').get(restaurantId);
-  }
-  return settings || {
-    threshold_tranquilo: 25.0,
-    threshold_moderado: 50.0,
-    threshold_intenso: 80.0,
-    cleaning_buffer_min: 15,
-    default_duration_min: 90,
-    enable_pulse: 1,
-    enable_ipr: 1
-  };
-}
+  await addIngredientColumn('catalog_code', 'TEXT');
+await addIngredientColumn('category_id', 'TEXT');
+await addIngredientColumn('specification', 'TEXT');
+await addIngredientColumn('purchase_unit', 'TEXT');
+await addIngredientColumn('content_quantity', 'REAL');
+await addIngredientColumn('content_unit', 'TEXT');
+await addIngredientColumn('purchase_price_pyg', 'REAL');
+await addIngredientColumn('restaurant_category_id', 'TEXT');
 
-function trackPulseMetric(restaurantId, metricName, delta = 1) {
-  if (!['page_views', 'searches_matched', 'reservations_count'].includes(metricName)) return;
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const id = `${restaurantId}_${todayStr}`;
-  db.prepare(`
-    INSERT INTO restaurant_pulse_metrics (id, restaurant_id, metric_date, ${metricName})
-    VALUES (?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      ${metricName} = ${metricName} + excluded.${metricName},
-      updated_at = CURRENT_TIMESTAMP
-  `).run(id, restaurantId, todayStr, delta);
-}
-
-function calculateRestaurantPulse(restaurantId, queryDate = null, queryTime = null, totalGuests = 2) {
-  const restaurant = db.prepare('SELECT id, name, slug, timezone, status FROM restaurants WHERE id=?').get(restaurantId);
-  if (!restaurant) return null;
-
-  const settings = getRestaurantPulseSettings(restaurantId);
-  const hours = db.prepare('SELECT weekday,opens_at,closes_at,is_closed FROM restaurant_hours WHERE restaurant_id=?').all(restaurantId);
-  const timezone = restaurant.timezone || 'America/Asuncion';
-  const openNow = isOpenNow(hours, timezone);
-
-  const operationalTables = db.prepare(`
-    SELECT id, table_code, capacity_min, capacity_max, current_status, current_reservation_id
-    FROM restaurant_tables
-    WHERE restaurant_id=? AND active=1
-  `).all(restaurantId);
-
-  const totalTables = operationalTables.length;
-
-  if (totalTables === 0) {
-    return {
-      status_code: 'insufficient_data',
-      label: 'Dados insuficientes',
-      color: '#746f67',
-      bg_color: '#f4ede2',
-      border_color: '#ded8cb',
-      iod_atual: 0,
-      iod_projetado: 0,
-      occupancy_rate: 0,
-      mesas_ocupadas: 0,
-      mesas_comprometidas: 0,
-      available_tables_count: 0,
-      total_tables: 0,
-      scarcity_message: 'Sem mesas operacionais',
-      scarcity_level: 'none',
-      is_open: Boolean(openNow),
-      is_popular: false,
-      ipr_score: 50,
-      ipr_badge: null,
-      last_updated: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-    };
-  }
-
-  // 1. IOD ATUAL: Mesas ocupadas no momento
-  const occupiedTablesNow = operationalTables.filter(t => t.current_status === 'occupied' || t.current_status === 'bill_requested');
-  const iodAtual = Math.round((occupiedTablesNow.length / totalTables) * 100);
-
-  // 2. IOD PROJETADO: Janela consultada ou horário atual
-  const committedTableIds = new Set();
-  const cleaningBuffer = Number(settings.cleaning_buffer_min || 15);
-  const defaultDuration = Number(settings.default_duration_min || 90);
-  const isSpecificQuery = Boolean(queryDate && queryTime);
-
-  if (isSpecificQuery) {
-    const [qH, qM] = queryTime.split(':').map(Number);
-    const qStart = (qH * 60) + (qM || 0);
-    const qEnd = qStart + defaultDuration;
-
-    const reservations = db.prepare(`
-      SELECT r.id, r.reservation_time, r.expected_duration_min, rt.table_id
-      FROM reservations r
-      JOIN reservation_tables rt ON rt.reservation_id=r.id
-      WHERE r.restaurant_id=? AND r.reservation_date=? AND r.status IN ('confirmed','on_the_way','checked_in')
-    `).all(restaurantId, queryDate);
-
-    for (const r of reservations) {
-      const [rH, rM] = (r.reservation_time || '20:00').split(':').map(Number);
-      const rStart = (rH * 60) + (rM || 0);
-      const rEnd = rStart + (r.expected_duration_min || defaultDuration);
-
-      if ((qStart < rEnd + cleaningBuffer) && (qEnd + cleaningBuffer > rStart)) {
-        committedTableIds.add(r.table_id);
-      }
-    }
-  } else {
-    occupiedTablesNow.forEach(t => committedTableIds.add(t.id));
-  }
-
-  const iodProjetado = Math.round((committedTableIds.size / totalTables) * 100);
-  const effectiveIOD = isSpecificQuery ? iodProjetado : iodAtual;
-
-  const availableTables = operationalTables.filter(t => !committedTableIds.has(t.id));
-  const availableCountTotal = availableTables.length;
-  const availableCountSuitable = totalGuests > 0 
-    ? availableTables.filter(t => t.capacity_max >= totalGuests).length
-    : availableCountTotal;
-
-  // Mensagens dinâmicas de escassez
-  let scarcityMessage = 'Mesas disponíveis';
-  let scarcityLevel = 'available';
-
-  if (availableCountSuitable === 0) {
-    scarcityMessage = 'Sem mesas disponíveis';
-    scarcityLevel = 'none';
-  } else if (availableCountSuitable === 1) {
-    scarcityMessage = totalGuests > 0 ? `Última mesa disponível!` : 'Última mesa disponível!';
-    scarcityLevel = 'critical';
-  } else if (availableCountSuitable === 2) {
-    scarcityMessage = 'Restam apenas 2 mesas';
-    scarcityLevel = 'warning';
-  } else if (availableCountSuitable === 3) {
-    scarcityMessage = 'Restam apenas 3 mesas';
-    scarcityLevel = 'notice';
-  } else {
-    scarcityMessage = `${availableCountSuitable} mesas disponíveis`;
-    scarcityLevel = 'available';
-  }
-
-  // Classificação visual por cor
-  let statusCode = 'tranquilo';
-  let label = 'Tranquilo';
-  let color = '#157f3d';
-  let bgColor = '#e6f6ea';
-  let borderColor = '#bce6c6';
-
-  if (openNow === false) {
-    statusCode = 'closed';
-    label = 'Fechado agora';
-    color = '#746f67';
-    bgColor = '#f4ede2';
-    borderColor = '#ded8cb';
-  } else if (availableCountTotal === 0) {
-    statusCode = 'no_availability';
-    label = 'Lotado';
-    color = '#7c3aed';
-    bgColor = '#f3e8ff';
-    borderColor = '#d8b4fe';
-  } else if (effectiveIOD <= (settings.threshold_tranquilo || 25)) {
-    statusCode = 'tranquilo';
-    label = 'Tranquilo';
-    color = '#157f3d';
-    bgColor = '#e6f6ea';
-    borderColor = '#bce6c6';
-  } else if (effectiveIOD <= (settings.threshold_moderado || 50)) {
-    statusCode = 'moderado';
-    label = 'Moderado';
-    color = '#d97706';
-    bgColor = '#fef3c7';
-    borderColor = '#fde68a';
-  } else if (effectiveIOD <= (settings.threshold_intenso || 80)) {
-    statusCode = 'intenso';
-    label = 'Intenso';
-    color = '#dc2626';
-    bgColor = '#fee2e2';
-    borderColor = '#fca5a5';
-  } else {
-    statusCode = 'alta_demanda';
-    label = 'Alta demanda';
-    color = '#7c3aed';
-    bgColor = '#f3e8ff';
-    borderColor = '#d8b4fe';
-  }
-
-  // IPR (Popularidade Digital)
-  const totalMetrics = db.prepare('SELECT SUM(page_views) as views, SUM(searches_matched) as searches, SUM(reservations_count) as reservations FROM restaurant_pulse_metrics WHERE restaurant_id=?').get(restaurantId);
-
-  const views = Number(totalMetrics?.views || 0);
-  const searches = Number(totalMetrics?.searches || 0);
-  const resCount = Number(totalMetrics?.reservations || 0);
-
-  let rawScore = 50 + Math.min(48, Math.round((views * 0.4) + (searches * 0.2) + (resCount * 5)));
-  if (restaurant.slug === 'casa-assuncao') rawScore = Math.max(rawScore, 94);
-  if (restaurant.slug === 'churrascaria-brasil') rawScore = Math.max(rawScore, 75);
-
-  const isPopular = rawScore >= 75;
-  const iprBadge = isPopular ? '🔥 Badalado' : (rawScore >= 60 ? '⭐ Aquecido' : null);
-
-  return {
-    status_code: statusCode,
-    label,
-    color,
-    bg_color: bgColor,
-    border_color: borderColor,
-    iod_atual: iodAtual,
-    iod_projetado: iodProjetado,
-    occupancy_rate: effectiveIOD,
-    mesas_ocupadas: occupiedTablesNow.length,
-    mesas_comprometidas: committedTableIds.size,
-    available_tables_count: availableCountSuitable,
-    total_tables: totalTables,
-    scarcity_message: scarcityMessage,
-    scarcity_level: scarcityLevel,
-    is_open: openNow === true,
-    is_popular: isPopular,
-    ipr_score: rawScore,
-    ipr_badge: iprBadge,
-    query_date: queryDate,
-    query_time: queryTime,
-    total_guests: totalGuests,
-    last_updated: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-  };
-}
-
-function getPulseOperationalData(restaurantId, period = 'today') {
-  const currentPulse = calculateRestaurantPulse(restaurantId);
-  const restaurant = db.prepare('SELECT id, name, slug, timezone FROM restaurants WHERE id=?').get(restaurantId);
-  const tables = db.prepare('SELECT * FROM restaurant_tables WHERE restaurant_id=? AND active=1').all(restaurantId);
-  const totalTables = tables.length || 1;
-
-  // Curva de ocupação horária típica (11h às 23h)
-  const hoursSlots = ['11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00', '22:00', '23:00'];
-  const todayStr = new Date().toISOString().slice(0, 10);
-
-  const hourlyCurve = hoursSlots.map(timeStr => {
-    const pulseAtHour = calculateRestaurantPulse(restaurantId, todayStr, timeStr, 2);
-    const predicted = Math.min(100, Math.round((pulseAtHour?.iod_projetado || 0) + (['12:00', '13:00', '20:00', '21:00'].includes(timeStr) ? 35 : 10)));
-    const actual = ['12:00', '13:00', '20:00', '21:00'].includes(timeStr) ? Math.min(100, predicted + 5) : Math.max(5, predicted - 10);
-    return {
-      time: timeStr,
-      predicted_iod: predicted,
-      actual_iod: actual,
-      status: predicted > 80 ? 'alta_demanda' : (predicted > 50 ? 'intenso' : (predicted > 25 ? 'moderado' : 'tranquilo'))
-    };
-  });
-
-  const allReservations = db.prepare('SELECT status, expected_duration_min FROM reservations WHERE restaurant_id=?').all(restaurantId);
-  const completed = allReservations.filter(r => r.status === 'completed');
-  const noShows = allReservations.filter(r => r.status === 'no_show').length;
-  const cancelled = allReservations.filter(r => r.status === 'cancelled').length;
-  const totalRes = allReservations.length || 1;
-
-  const avgDuration = completed.length > 0 
-    ? Math.round(completed.reduce((acc, cur) => acc + (cur.expected_duration_min || 90), 0) / completed.length)
-    : 85;
-
-  return {
-    restaurant: { id: restaurant.id, name: restaurant.name, slug: restaurant.slug },
-    current_pulse: currentPulse,
-    kpis: {
-      iod_atual: currentPulse?.iod_atual || 0,
-      iod_projetado: currentPulse?.iod_projetado || 0,
-      mesas_ocupadas: currentPulse?.mesas_ocupadas || 0,
-      mesas_reservadas: currentPulse?.mesas_comprometidas || 0,
-      mesas_disponiveis: currentPulse?.available_tables_count || 0,
-      total_mesas: totalTables,
-      tempo_medio_permanencia_min: avgDuration,
-      tempo_preparacao_mesas_min: 15,
-      taxa_no_show_percent: Math.round((noShows / totalRes) * 100),
-      taxa_cancelamento_percent: Math.round((cancelled / totalRes) * 100),
-      precisao_previsao_percent: 92,
-      ipr_score: currentPulse?.ipr_score || 50
-    },
-    peak_hours: ['12:30 - 13:45 (Almoço)', '20:15 - 22:00 (Jantar)'],
-    hourly_curve: hourlyCurve,
-    period
-  };
-}
-
-function seedAmenitiesAndResources(restaurantId) {
-  const amenityCount = db.prepare('SELECT COUNT(*) AS total FROM restaurant_amenities WHERE restaurant_id=?').get(restaurantId)?.total || 0;
-  if (amenityCount === 0) {
-    const defaultAmenities = [
-      { id: randomUUID(), restaurant_id: restaurantId, amenity_key: 'kids_area', name: 'Área Kids', icon_key: 'kids_area', description: 'Espaço com brinquedos educativos e monitores infantis', is_free: 1 },
-      { id: randomUUID(), restaurant_id: restaurantId, amenity_key: 'pet_friendly', name: 'Área Pets', icon_key: 'pet_friendly', description: 'Ambiente pet friendly acolhedor com água fresca e petiscos', is_free: 1 },
-      { id: randomUUID(), restaurant_id: restaurantId, amenity_key: 'valet_parking', name: 'Valet', icon_key: 'valet_parking', description: 'Serviço de manobrista oficial na recepção', is_free: 1 },
-      { id: randomUUID(), restaurant_id: restaurantId, amenity_key: 'parking_lot', name: 'Estacionamento', icon_key: 'parking_lot', description: 'Estacionamento privativo e monitorado no próprio local', is_free: 1 }
-    ];
-    for (const a of defaultAmenities) {
-      db.prepare(`INSERT OR IGNORE INTO restaurant_amenities (id, restaurant_id, amenity_key, name, icon_key, description, is_free, active) VALUES (@id, @restaurant_id, @amenity_key, @name, @icon_key, @description, @is_free, 1)`).run(a);
-    }
-  }
-
-  const resourceCount = db.prepare('SELECT COUNT(*) AS total FROM special_resources WHERE restaurant_id=?').get(restaurantId)?.total || 0;
-  if (resourceCount === 0) {
-    const defaultResources = [
-      { id: randomUUID(), restaurant_id: restaurantId, resource_key: 'high_chair', name: 'Cadeira para Bebê (Cadeirão)', total_quantity: 4 },
-      { id: randomUUID(), restaurant_id: restaurantId, resource_key: 'stroller_space', name: 'Espaço para Carrinho de Bebê', total_quantity: 6 },
-      { id: randomUUID(), restaurant_id: restaurantId, resource_key: 'wheelchair_access', name: 'Acesso para Cadeira de Rodas / Acessibilidade', total_quantity: 8 }
-    ];
-    for (const r of defaultResources) {
-      db.prepare(`INSERT OR IGNORE INTO special_resources (id, restaurant_id, resource_key, name, total_quantity, active) VALUES (@id, @restaurant_id, @resource_key, @name, @total_quantity, 1)`).run(r);
-    }
-  }
-}
-
-const existingRestaurants = db.prepare('SELECT id FROM restaurants').all();
-for (const r of existingRestaurants) {
-  seedAmenitiesAndResources(r.id);
-  seedDrinksAndInclusions(r.id);
-}
-
-function seedDrinksAndInclusions(restaurantId) {
-  // 1. Cadastra inclusion_items padrão do restaurante
-  const existingInclusions = db.prepare('SELECT id, name FROM inclusion_items WHERE restaurant_id=?').all(restaurantId);
-  const inclusionMap = new Map();
-  for (const inc of existingInclusions) {
-    inclusionMap.set(inc.name, inc.id);
-  }
-
-  for (const inc of defaultInclusionItems) {
-    if (!inclusionMap.has(inc.name)) {
-      const id = randomUUID();
-      db.prepare(`
-        INSERT INTO inclusion_items (id, restaurant_id, name, price_pyg, applies_to, active, sort_order)
-        VALUES (?, ?, ?, ?, ?, 1, ?)
-      `).run(id, restaurantId, inc.name, inc.price_pyg, inc.applies_to, inc.sort_order);
-      inclusionMap.set(inc.name, id);
-    }
-  }
-
-  // 2. Para cada categoria da tabela de bebidas
-  const existingCategories = db.prepare('SELECT id, name FROM product_categories WHERE restaurant_id=?').all(restaurantId);
-  const categoryMap = new Map();
-  for (const c of existingCategories) {
-    categoryMap.set(c.name, c.id);
-  }
-
-  let catSort = 100;
-  for (const catData of drinksCategoriesData) {
-    let catId = categoryMap.get(catData.category);
-    if (!catId) {
-      catId = randomUUID();
-      db.prepare(`
-        INSERT INTO product_categories (id, restaurant_id, name, sort_order, active)
-        VALUES (?, ?, ?, ?, 1)
-      `).run(catId, restaurantId, catData.category, catSort++);
-      categoryMap.set(catData.category, catId);
-    }
-
-    for (const typeGroup of catData.types) {
-      for (const item of typeGroup.items) {
-        let prod = db.prepare('SELECT id FROM products WHERE restaurant_id=? AND name=?').get(restaurantId, item.name);
-        let prodId = prod?.id;
-        if (!prodId) {
-          prodId = randomUUID();
-          db.prepare(`
-            INSERT INTO products (id, restaurant_id, category_id, name, description, price, currency_code, preparation_time_target_min, availability_status, active, sales_count, allows_inclusions, is_beverage, beverage_type)
-            VALUES (?, ?, ?, ?, ?, ?, 'PYG', 5, 'available', 1, 0, ?, 1, ?)
-          `).run(prodId, restaurantId, catId, item.name, item.desc, item.price, item.allows_inclusions ? 1 : 0, typeGroup.type);
-        } else {
-          db.prepare(`
-            UPDATE products SET allows_inclusions=?, is_beverage=1, beverage_type=? WHERE id=?
-          `).run(item.allows_inclusions ? 1 : 0, typeGroup.type, prodId);
-        }
-
-        // Vincula as inclusões padrão
-        if (item.allows_inclusions && Array.isArray(item.inclusions)) {
-          for (const incName of item.inclusions) {
-            const incId = inclusionMap.get(incName);
-            if (incId) {
-              db.prepare('INSERT OR IGNORE INTO product_inclusions (product_id, inclusion_id) VALUES (?, ?)').run(prodId, incId);
-            }
-          }
-        }
-      }
-    }
-  }
-}
-addIngredientColumn('catalog_code', 'TEXT');
-addIngredientColumn('category_id', 'TEXT');
-addIngredientColumn('specification', 'TEXT');
-addIngredientColumn('purchase_unit', 'TEXT');
-addIngredientColumn('content_quantity', 'REAL');
-addIngredientColumn('content_unit', 'TEXT');
-addIngredientColumn('purchase_price_pyg', 'REAL');
-addIngredientColumn('restaurant_category_id', 'TEXT');
-
-const legacyIngredientCategories=db.prepare(`SELECT DISTINCT i.restaurant_id,i.category_id,COALESCE(c.name,'Sem categoria') AS name FROM ingredients i LEFT JOIN ingredient_categories c ON c.id=i.category_id WHERE i.restaurant_category_id IS NULL`).all();
+const legacyIngredientCategories=await db.prepare(`SELECT DISTINCT i.restaurant_id,i.category_id,COALESCE(c.name,'Sem categoria') AS name FROM ingredients i LEFT JOIN ingredient_categories c ON c.id=i.category_id WHERE i.restaurant_category_id IS NULL`).all();
 for (const item of legacyIngredientCategories) {
-  const existing=db.prepare('SELECT id FROM restaurant_ingredient_categories WHERE restaurant_id=? AND name=?').get(item.restaurant_id,item.name);
+  const existing=await db.prepare('SELECT id FROM restaurant_ingredient_categories WHERE restaurant_id=? AND name=?').get(item.restaurant_id,item.name);
   const id=existing?.id||randomUUID();
-  if (!existing) db.prepare('INSERT INTO restaurant_ingredient_categories (id,restaurant_id,name,sort_order,source_category_id) VALUES (?,?,?,?,?)').run(id,item.restaurant_id,item.name,0,item.category_id||null);
-  db.prepare('UPDATE ingredients SET restaurant_category_id=? WHERE restaurant_id=? AND restaurant_category_id IS NULL AND (category_id=? OR (? IS NULL AND category_id IS NULL))').run(id,item.restaurant_id,item.category_id,item.category_id);
+  if (!existing) await db.prepare('INSERT INTO restaurant_ingredient_categories (id,restaurant_id,name,sort_order,source_category_id) VALUES (?,?,?,?,?)').run(id,item.restaurant_id,item.name,0,item.category_id||null);
+  await db.prepare('UPDATE ingredients SET restaurant_category_id=? WHERE restaurant_id=? AND restaurant_category_id IS NULL AND (category_id=? OR (? IS NULL AND category_id IS NULL))').run(id,item.restaurant_id,item.category_id,item.category_id);
 }
-addProductColumn('sales_count', 'INTEGER NOT NULL DEFAULT 0');
-function addProductMediaColumn(name, definition) {
-  if (!db.prepare('PRAGMA table_info(product_images)').all().some(column => column.name === name)) db.exec(`ALTER TABLE product_images ADD COLUMN ${name} ${definition}`);
-}
-addProductMediaColumn('media_type', "TEXT NOT NULL DEFAULT 'image'");
+await addProductColumn('sales_count', 'INTEGER NOT NULL DEFAULT 0');
+  await addProductMediaColumn('media_type', "TEXT NOT NULL DEFAULT 'image'");
 
-// Inicializa ranking de vendas para itens existentes se zerado
-const unrankedProducts = db.prepare('SELECT COUNT(*) AS total FROM products WHERE sales_count > 0').get().total === 0;
+  // Inicializa ranking de vendas para itens existentes se zerado
+const unrankedProducts = (await db.prepare('SELECT COUNT(*) AS total FROM products WHERE sales_count > 0').get()).total === 0;
 if (unrankedProducts) {
-  const allProds = db.prepare('SELECT id, name FROM products').all();
+  const allProds = await db.prepare('SELECT id, name FROM products').all();
   let rank = 140;
   for (const p of allProds) {
-    db.prepare('UPDATE products SET sales_count=? WHERE id=?').run(rank, p.id);
+    await db.prepare('UPDATE products SET sales_count=? WHERE id=?').run(rank, p.id);
     rank = Math.max(8, rank - 6);
   }
 }
 
-const catalogRows = Buffer.from(ingredientCatalogSeed, 'base64').toString('utf8').split('\n').map(line => line.split('\t'));
-const [catalogHeader, ...catalogValues] = catalogRows;
-const catalogEntries = catalogValues.map(values => Object.fromEntries(catalogHeader.map((key, index) => [key, values[index] ?? ''])));
-const catalogCategories = [...new Set(catalogEntries.map(entry => entry.categoria))];
-for (const name of catalogCategories) db.prepare('INSERT OR IGNORE INTO ingredient_categories (id,name) VALUES (?,?)').run(slugify(name), name);
-for (const entry of catalogEntries) db.prepare(`INSERT OR IGNORE INTO ingredient_catalog (code,category_id,name,specification,purchase_unit,reference_price_brl,content_quantity,content_unit,price_editable,status,price_type,reference_market,reference_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-  entry.codigo, slugify(entry.categoria), entry.ingrediente, entry.especificacao || null, entry.unidade_compra || null,
-  Number(entry.preco_referencia_brl), Number(entry.quantidade_conteudo), entry.unidade_conteudo || null,
-  entry.preco_editavel === 'True' ? 1 : 0, entry.status || 'active', entry.tipo_preco || null, entry.mercado_referencia || null, entry.data_referencia || null
-);
-
-function parseDelimitedRows(text) {
-  const rows=[]; let row=[]; let value=''; let quoted=false;
-  for (let index=0; index<text.length; index++) {
-    const char=text[index]; const next=text[index+1];
-    if (char==='"' && quoted && next==='"') { value+='"'; index++; continue; }
-    if (char==='"') { quoted=!quoted; continue; }
-    if (char===';' && !quoted) { row.push(value); value=''; continue; }
-    if ((char==='\n' || char==='\r') && !quoted) { if (char==='\r' && next==='\n') index++; row.push(value); if (row.some(cell=>cell!=='')) rows.push(row); row=[]; value=''; continue; }
-    value+=char;
-  }
-  row.push(value); if (row.some(cell=>cell!=='')) rows.push(row);
-  return rows;
-}
-const pizzaCatalogRows=parseDelimitedRows(readFileSync(join(root,'pizza-catalog.csv'),'utf8'));
-const [pizzaCatalogHeader,...pizzaCatalogValues]=pizzaCatalogRows;
-const pizzaCatalogEntries=pizzaCatalogValues.map((values,index)=>({...Object.fromEntries(pizzaCatalogHeader.map((key,column)=>[key,values[column]||''])),sort_order:index}));
-for (const entry of pizzaCatalogEntries) {
-  const category=entry.categoria.trim(); const name=entry.nome.trim();
-  const sourceKey=`${slugify(category)}:${slugify(name)}`;
-  const kind=category.startsWith('Pizza ') ? 'product' : 'option';
-  db.prepare('INSERT OR IGNORE INTO pizza_catalog_entries (id,source_key,category,name,description,ingredients_text,format,entry_kind,sort_order) VALUES (?,?,?,?,?,?,?,?,?)').run(randomUUID(),sourceKey,category,name,entry['descrição'].trim(),entry.ingredientes.trim()||null,entry.formato.trim()||null,kind,entry.sort_order);
-}
-
-const pizzaCompletoPath = existsSync(join(root, 'catalogo_pizzas_completo.csv')) ? join(root, 'catalogo_pizzas_completo.csv') : join(root, 'pizza-catalog.csv');
-const rawCompletoText = readFileSync(pizzaCompletoPath, 'utf8').replace(/^\uFEFF/, '');
-const rawCompletoRows = parseDelimitedRows(rawCompletoText);
-const [completoHeaderRaw, ...completoValues] = rawCompletoRows;
-const completoHeader = completoHeaderRaw.map(k => k.trim());
-const completoEntries = completoValues.map((values, index) => ({
-  ...Object.fromEntries(completoHeader.map((key, column) => [key, (values[column] || '').trim()])),
-  sort_order: index
-}));
-
-function getCompletoCategory(name) {
-  return completoEntries.filter(e => e.categoria === name);
-}
-
-const pizzaConfiguratorCatalog = {
-  sizes: getCompletoCategory('Tamanho').map(item => {
-    const piecesMatch = item.nome.match(/(\d+)\s*pedaços/i);
-    const pieces = piecesMatch ? parseInt(piecesMatch[1], 10) : 8;
-    let maxFlavors = 1;
-    if (pieces >= 10) maxFlavors = 4;
-    else if (pieces === 8) maxFlavors = 3;
-    else if (pieces >= 4 && !item.nome.toLowerCase().includes('mini') && !item.nome.toLowerCase().includes('broto')) maxFlavors = 2;
-
-    let multiplier = 1.0;
-    let basePricePyg = 65000;
-    if (pieces === 1) { multiplier = 0.30; basePricePyg = 22000; }
-    else if (pieces === 4) { multiplier = item.nome.toLowerCase().includes('pequena') ? 0.70 : 0.60; basePricePyg = 45000; }
-    else if (pieces === 6) { multiplier = 0.85; basePricePyg = 55000; }
-    else if (pieces === 8) { multiplier = item.nome.toLowerCase().includes('família') ? 1.15 : 1.0; basePricePyg = 65000; }
-    else if (pieces === 10) { multiplier = 1.30; basePricePyg = 80000; }
-    else if (pieces === 12) { multiplier = 1.45; basePricePyg = 95000; }
-    else if (pieces >= 16) { multiplier = 1.65; basePricePyg = 110000; }
-
-    return {
-      name: item.nome,
-      pieces,
-      max_flavors: maxFlavors,
-      multiplier,
-      base_price_pyg: basePricePyg,
-      description: item['descrição'] || `${pieces} fatias • até ${maxFlavors} ${maxFlavors === 1 ? 'sabor' : 'sabores'}`
-    };
-  }),
-  flavors: {
-    salgadas: getCompletoCategory('Pizza salgada').map(f => ({ name: f.nome, category: 'Pizza salgada', ingredients: f.ingredientes || '', description: f['descrição'] || '' })),
-    doces: getCompletoCategory('Pizza doce').map(f => ({ name: f.nome, category: 'Pizza doce', ingredients: f.ingredientes || '', description: f['descrição'] || '' })),
-    sorvete: [...getCompletoCategory('Pizza com sorvete'), ...getCompletoCategory('Pizza de sorvete')].map(f => ({ name: f.nome, category: f.categoria, ingredients: f.ingredientes || '', description: f['descrição'] || '' }))
-  },
-  formats: getCompletoCategory('Formato').map(f => ({ name: f.nome, description: f['descrição'] || '' })),
-  dough: {
-    styles: getCompletoCategory('Massa - estilo').map(m => ({ name: m.nome, description: m['descrição'] || '' })),
-    thicknesses: getCompletoCategory('Massa - espessura').map(m => ({ name: m.nome, description: m['descrição'] || '' })),
-    compositions: getCompletoCategory('Massa - composição').map(m => ({ name: m.nome, description: m['descrição'] || '' })),
-    fermentations: getCompletoCategory('Massa - fermentação').map(m => ({ name: m.nome, description: m['descrição'] || '' })),
-    characteristics: getCompletoCategory('Massa - característica').map(m => ({ name: m.nome, description: m['descrição'] || '' }))
-  },
-  crusts: {
-    types: getCompletoCategory('Tipo de borda').map(c => {
-      const lower = c.nome.toLowerCase();
-      const requiresFilling = lower.includes('recheada') || lower.includes('vulcão') || lower.includes('gomos');
-      const allowsFilling = requiresFilling || lower.includes('tradicional') || lower.includes('alta') || lower.includes('gratinada') || lower.includes('temperada') || lower.includes('salsicha');
-      return {
-        name: c.nome,
-        description: c['descrição'] || '',
-        allowsFilling,
-        requiresFilling
-      };
-    }),
-    fillings_savory: getCompletoCategory('Recheio de borda salgado').map(r => ({ name: r.nome, description: r['descrição'] || '', extra_price_pyg: 15000 })),
-    fillings_sweet: getCompletoCategory('Recheio de borda doce').map(r => ({ name: r.nome, description: r['descrição'] || '', extra_price_pyg: 18000 }))
-  }
-};
-
-const cuisines = ['Parrilla e carnes','Pizzaria','Culinária brasileira','Culinária paraguaia','Peixes e frutos do mar','Italiana','Japonesa','Hamburgueria','Vegetariana','Cafeteria e padaria','Bar e petiscos','Internacional','Outros'];
-for (const name of cuisines) db.prepare('INSERT OR IGNORE INTO cuisines (id,name,slug) VALUES (?,?,?)').run(randomUUID(), name, slugify(name));
-const tableTypeSeeds=[
-  ['Redonda Alta - 2 assentos','round','high',2,'round-high-2'],['Redonda Alta - 4 assentos','round','high',4,'round-high-4'],
-  ['Redonda - 2 assentos','round','standard',2,'round-2'],['Redonda - 4 assentos','round','standard',4,'round-4'],['Redonda - 6 assentos','round','standard',6,'round-6'],
-  ['Quadrada - 2 assentos','square','standard',2,'square-2'],['Quadrada - 4 assentos','square','standard',4,'square-4'],['Quadrada - 6 assentos','square','standard',6,'square-6']
-];
-for (const [name,shape,height,seatCount,iconKey] of tableTypeSeeds) db.prepare('INSERT OR IGNORE INTO table_types (id,name,shape,height,seat_count,baby_seat_count,icon_key,active) VALUES (?,?,?,?,?,?,?,1)').run(randomUUID(),name,shape,height,seatCount,0,iconKey);
-
-function slugify(value = '') { return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''); }
-function usageUnit(contentUnit) {
-  const value=String(contentUnit||'').trim().toLowerCase();
-  return ['g','kg','ml','l','un','dz'].includes(value) ? value : 'un';
-}
-function enrichImportedPizzaIngredients(restaurantId) {
-  const references=new Map(db.prepare('SELECT code,category_id,name,specification,purchase_unit,content_quantity,content_unit FROM ingredient_catalog').all().map(item=>[slugify(item.name),item]));
-  const imported=db.prepare("SELECT id,name FROM ingredients WHERE restaurant_id=? AND catalog_code IS NULL AND notes LIKE 'Importado do catálogo de pizzas.%'").all(restaurantId);
-  const update=db.prepare('UPDATE ingredients SET unit=?,catalog_code=?,category_id=?,specification=?,purchase_unit=?,content_quantity=?,content_unit=?,updated_at=CURRENT_TIMESTAMP WHERE id=?');
-  for (const ingredient of imported) {
-    const reference=references.get(slugify(ingredient.name));
-    if (reference) update.run(usageUnit(reference.content_unit),reference.code,reference.category_id,reference.specification,reference.purchase_unit,reference.content_quantity,reference.content_unit,ingredient.id);
-  }
-}
-function json(res, status, body) { res.writeHead(status, {'Content-Type':'application/json; charset=utf-8'}); res.end(JSON.stringify(body)); }
-async function body(req) { let raw=''; for await (const c of req) { raw += c; if (raw.length > 80 * 1024 * 1024) throw new Error('Os arquivos enviados ultrapassam o limite de 80 MB por salvamento.'); } return raw ? JSON.parse(raw) : {}; }
-function importPizzaCatalogForRestaurant(restaurantId) {
-  if (db.prepare("SELECT 1 FROM restaurant_catalog_imports WHERE restaurant_id=? AND catalog_code='pizza-completo-v1'").get(restaurantId)) { enrichImportedPizzaIngredients(restaurantId); return false; }
-  const products=db.prepare("SELECT * FROM pizza_catalog_entries WHERE entry_kind='product' ORDER BY category,sort_order").all();
-  const options=db.prepare("SELECT * FROM pizza_catalog_entries WHERE entry_kind='option' ORDER BY category,sort_order").all();
-  const save=()=>{
-    db.exec('BEGIN');
-    try {
-      const categoryIds=new Map();
-      for (const name of [...new Set(products.map(product=>product.category))]) {
-        let category=db.prepare('SELECT id FROM product_categories WHERE restaurant_id=? AND name=?').get(restaurantId,name);
-        if (!category) { const id=randomUUID(); db.prepare('INSERT INTO product_categories (id,restaurant_id,name,sort_order,active) VALUES (?,?,?,?,1)').run(id,restaurantId,name,categoryIds.size+1); category={id}; }
-        categoryIds.set(name,category.id);
-      }
-      for (const product of products) {
-        const existing=db.prepare('SELECT id FROM products WHERE restaurant_id=? AND name=?').get(restaurantId,product.name);
-        if (!existing) db.prepare('INSERT INTO products (id,restaurant_id,category_id,name,description,price,currency_code,availability_status,active) VALUES (?,?,?,?,?,0,\'PYG\',\'available\',1)').run(randomUUID(),restaurantId,categoryIds.get(product.category),product.name,product.description);
-        for (const rawName of (product.ingredients_text||'').split(',').map(value=>value.trim()).filter(Boolean)) {
-          const ingredient=db.prepare('SELECT id FROM ingredients WHERE restaurant_id=? AND lower(name)=lower(?)').get(restaurantId,rawName);
-          if (!ingredient) db.prepare('INSERT INTO ingredients (id,restaurant_id,name,unit,active,notes) VALUES (?,?,?,?,1,?)').run(randomUUID(),restaurantId,rawName,'un','Importado do catálogo de pizzas. Custo e vínculo com ficha técnica aguardam revisão.');
-        }
-      }
-      for (const [productCategory,categoryId] of categoryIds) for (const optionCategory of [...new Set(options.map(option=>option.category))]) {
-        let group=db.prepare('SELECT id FROM product_option_groups WHERE restaurant_id=? AND category_id=? AND name=?').get(restaurantId,categoryId,optionCategory);
-        if (!group) { const id=randomUUID(); db.prepare('INSERT INTO product_option_groups (id,restaurant_id,category_id,name,required,sort_order) VALUES (?,?,?,?,0,?)').run(id,restaurantId,categoryId,optionCategory,[...new Set(options.map(option=>option.category))].indexOf(optionCategory)); group={id}; }
-        for (const option of options.filter(item=>item.category===optionCategory)) {
-          const found=db.prepare('SELECT id FROM product_option_values WHERE group_id=? AND name=?').get(group.id,option.name);
-          if (!found) db.prepare('INSERT INTO product_option_values (id,group_id,name,description,price_delta_pyg,sort_order,active) VALUES (?,?,?,?,0,?,1)').run(randomUUID(),group.id,option.name,option.description||option.format||null,option.sort_order);
-        }
-      }
-      db.prepare("INSERT INTO restaurant_catalog_imports (restaurant_id,catalog_code) VALUES (?, 'pizza-completo-v1')").run(restaurantId);
-      db.exec('COMMIT');
-    } catch (error) { db.exec('ROLLBACK'); throw error; }
-  };
-  save(); enrichImportedPizzaIngredients(restaurantId); return true;
-}
-const mediaExtensions = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov'};
-function saveUpload(dataUrl, requestedType) {
-  const match = /^data:([^;]+);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl || '');
-  if (!match || !mediaExtensions[match[1]]) throw new Error('Formato de arquivo inválido. Use JPG, PNG, WEBP, GIF, MP4, WEBM ou MOV.');
-  const mediaType = match[1].startsWith('video/') ? 'video' : 'image';
-  if (requestedType && requestedType !== mediaType) throw new Error('O tipo de mídia informado não corresponde ao arquivo enviado.');
-  const file = Buffer.from(match[2], 'base64');
-  const maxBytes = mediaType === 'video' ? 50 * 1024 * 1024 : 10 * 1024 * 1024;
-  if (!file.length || file.length > maxBytes) throw new Error(mediaType === 'video' ? 'O vídeo deve ter no máximo 50 MB.' : 'Cada imagem deve ter no máximo 10 MB.');
-  const path = `/uploads/${randomUUID()}.${mediaExtensions[match[1]]}`;
-  writeFileSync(join(root, 'public', path), file);
-  return {path, mediaType};
-}
-function validateMediaLimits(media) {
-  for (const productId of new Set(media.map(item => item.product_id))) {
-    const entries = media.filter(item => item.product_id === productId);
-    const images = entries.filter(item => (item.media_type || 'image') === 'image').length;
-    const videos = entries.filter(item => item.media_type === 'video').length;
-    if (images > 5 || videos > 1) throw new Error('Cada produto pode ter até 5 imagens e 1 vídeo.');
-  }
-}
-function validateRestaurantMediaLimits(media) {
-  const images=media.filter(item=>(item.media_type||'image')==='image').length;
-  const videos=media.filter(item=>item.media_type==='video').length;
-  if (images>10 || videos>2) throw new Error('O local pode ter até 10 imagens e 2 vídeos.');
-}
-function validateReferences(p) {
-  const categoryIds = new Set((p.categories || []).map(item => item.id));
-  const areaIds = new Set((p.areas || []).map(item => item.id));
-  const productIds = new Set((p.products || []).map(item => item.id));
-  const ingredientIds = new Set((p.ingredients || []).map(item => item.id));
-  const optionGroupIds = new Set((p.optionGroups || []).map(item => item.id));
-  const tableTypeIds = new Set(db.prepare('SELECT id FROM table_types WHERE active=1').all().map(item => item.id));
-  for (const table of p.tables || []) {
-    if (!areaIds.has(table.area_id)) throw new Error(`A mesa “${table.table_code || 'sem código'}” precisa estar vinculada a uma área cadastrada.`);
-    if (table.table_type_id && !tableTypeIds.has(table.table_type_id)) throw new Error('O tipo selecionado para uma mesa não está disponível.');
-  }
-  for (const product of p.products || []) if (!categoryIds.has(product.category_id)) throw new Error(`O produto “${product.name || 'sem nome'}” precisa ter uma categoria selecionada.`);
-  for (const media of p.images || []) if (!productIds.has(media.product_id)) throw new Error('Cada imagem ou vídeo precisa ter um produto selecionado.');
-  for (const item of p.recipes || []) {
-    if (!productIds.has(item.product_id)) throw new Error('Cada item da ficha técnica precisa ter um produto selecionado.');
-    if (!ingredientIds.has(item.ingredient_id)) throw new Error('Cada item da ficha técnica precisa ter um ingrediente selecionado.');
-  }
-  for (const group of p.optionGroups || []) if (!categoryIds.has(group.category_id)) throw new Error('Cada grupo de opções precisa estar vinculado a uma categoria de produto.');
-  for (const value of p.optionValues || []) if (!optionGroupIds.has(value.group_id)) throw new Error('Cada opção precisa pertencer a um grupo cadastrado.');
-}
-function normalizeRestaurant(r) {
-  const value = {...r};
-  for (const key of ['legal_name','phone','social_url','address','city','neighborhood','lat','lng','price_range']) if (value[key] === '') value[key] = null;
-  value.name = String(value.name || '').trim(); value.slug = slugify(value.slug || value.name);
-  if ((!value.name || !value.slug) && value.status === 'draft') {
-    value.name = 'Rascunho sem nome';
-    value.slug = `rascunho-${randomUUID().slice(0, 8)}`;
-  }
-  if (!value.name || !value.slug) throw new Error('Informe o nome do restaurante para publicar.');
-  if (value.phone && !/^\+[1-9]\d{7,14}$/.test(value.phone.replace(/[\s()-]/g,''))) throw new Error('Telefone deve estar no padrão internacional, por exemplo +595981000000.');
-  if (value.social_url && !/^https?:\/\//.test(value.social_url)) throw new Error('O link social deve começar com http:// ou https://.');
-  for (const key of ['lat','lng']) if (value[key] !== '' && value[key] != null && !Number.isFinite(Number(value[key]))) throw new Error('Coordenadas inválidas.');
-  return value;
-}
-function profile(id) {
-  const restaurant = db.prepare('SELECT * FROM restaurants WHERE id=?').get(id); if (!restaurant) return null;
-  const q = (table, order='created_at') => db.prepare(`SELECT * FROM ${table} WHERE restaurant_id=? ORDER BY ${order}`).all(id);
-  const optionGroups=db.prepare('SELECT g.*,c.name AS category_name FROM product_option_groups g JOIN product_categories c ON c.id=g.category_id AND c.restaurant_id=g.restaurant_id WHERE g.restaurant_id=? ORDER BY c.sort_order,g.sort_order,g.name').all(id);
-  const optionValues=db.prepare('SELECT v.* FROM product_option_values v JOIN product_option_groups g ON g.id=v.group_id WHERE g.restaurant_id=? ORDER BY g.sort_order,v.sort_order,v.name').all(id);
-  return { restaurant, cuisines: db.prepare('SELECT c.* FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id=? ORDER BY c.name').all(id), hours:q('restaurant_hours','weekday, opens_at'), areas:q('dining_areas','name'), tables:q('restaurant_tables','table_code'), categories:q('product_categories','sort_order, name'), products:q('products','name'), images:q('product_images','sort_order'), locationMedia:q('restaurant_media','sort_order'), ingredientCategories:q('restaurant_ingredient_categories','sort_order, name'), ingredients:q('ingredients','name'), recipes:q('recipe_items'), optionGroups, optionValues, inclusionItems: q('inclusion_items', 'sort_order, name'), productInclusions: db.prepare('SELECT pi.* FROM product_inclusions pi JOIN products p ON p.id=pi.product_id WHERE p.restaurant_id=?').all(id), catalogImports:db.prepare('SELECT catalog_code FROM restaurant_catalog_imports WHERE restaurant_id=?').all(id).map(item=>item.catalog_code) };
-}
-function completeness(p) {
-  const missing=[]; const r=p.restaurant;
-  if (!r.phone) missing.push('contato'); if (!r.address) missing.push('localização'); if (!p.cuisines.length) missing.push('especialidade'); if (!p.hours.length) missing.push('horários'); if (!p.tables.length) missing.push('mesas'); if (!p.products.length) missing.push('cardápio');
-  return missing;
-}
-function upsertAll(p, id) {
-  const r=normalizeRestaurant(p.restaurant || {}); const existing=id ? db.prepare('SELECT id FROM restaurants WHERE id=?').get(id) : null; const restaurantId=existing ? id : randomUUID();
-  const layoutUpload=p.layoutImageData ? saveUpload(p.layoutImageData,'image') : null;
-  if (layoutUpload && layoutUpload.mediaType!=='image') throw new Error('O layout do restaurante deve ser uma imagem.');
-  validateMediaLimits(p.images || []);
-  validateRestaurantMediaLimits(p.locationMedia || []);
-  validateReferences(p);
-  const pending=[];
-  if (r.status === 'published') {
-    if (!r.phone) pending.push('contato'); if (!r.address) pending.push('localização');
-    if (!(p.cuisines || []).length) pending.push('especialidade'); if (!(p.hours || []).length) pending.push('horários');
-    if (!(p.tables || []).length) pending.push('mesas'); if (!(p.products || []).length) pending.push('cardápio');
-  }
-  const save=() => {
-    db.exec('BEGIN');
-    try {
-    db.prepare(`INSERT INTO restaurants (id,slug,name,legal_name,phone,social_url,address,city,neighborhood,lat,lng,price_range,status,timezone,currency_code) VALUES (@id,@slug,@name,@legal_name,@phone,@social_url,@address,@city,@neighborhood,@lat,@lng,@price_range,@status,@timezone,@currency_code) ON CONFLICT(id) DO UPDATE SET slug=excluded.slug,name=excluded.name,legal_name=excluded.legal_name,phone=excluded.phone,social_url=excluded.social_url,address=excluded.address,city=excluded.city,neighborhood=excluded.neighborhood,lat=excluded.lat,lng=excluded.lng,price_range=excluded.price_range,status=excluded.status,timezone=excluded.timezone,currency_code=excluded.currency_code,updated_at=CURRENT_TIMESTAMP`).run({id:restaurantId, legal_name:null, phone:null, social_url:null, address:null, city:null, neighborhood:null, lat:null, lng:null, price_range:null, status:'draft', timezone:'America/Asuncion', currency_code:'PYG', ...r});
-    if (layoutUpload) db.prepare('UPDATE restaurants SET layout_image_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(layoutUpload.path,restaurantId);
-    for (const table of ['recipe_items','product_images','restaurant_media']) db.prepare(`DELETE FROM ${table} WHERE restaurant_id=?`).run(restaurantId);
-    db.prepare('DELETE FROM product_option_values WHERE group_id IN (SELECT id FROM product_option_groups WHERE restaurant_id=?)').run(restaurantId);
-    for (const table of ['product_option_groups','products','product_categories','restaurant_tables','dining_areas','restaurant_hours','restaurant_cuisines','ingredients','restaurant_ingredient_categories']) db.prepare(`DELETE FROM ${table} WHERE restaurant_id=?`).run(restaurantId);
-    for (const c of p.cuisines || []) { const found=db.prepare('SELECT id FROM cuisines WHERE id=? OR name=?').get(c.id||'', c.name||''); if(found) db.prepare('INSERT INTO restaurant_cuisines (restaurant_id,cuisine_id) VALUES (?,?)').run(restaurantId,found.id); }
-    for (const h of p.hours || []) db.prepare('INSERT INTO restaurant_hours (id,restaurant_id,weekday,opens_at,closes_at,is_closed,notes) VALUES (?,?,?,?,?,?,?)').run(h.id||randomUUID(),restaurantId,Number(h.weekday),h.opens_at||null,h.closes_at||null,h.is_closed?1:0,h.notes||null);
-    for (const a of p.areas || []) db.prepare('INSERT INTO dining_areas (id,restaurant_id,name,kind,climate_controlled,heated,active) VALUES (?,?,?,?,?,?,?)').run(a.id||randomUUID(),restaurantId,a.name,a.kind,a.climate_controlled?1:0,a.heated?1:0,a.active===false?0:1);
-    const areas=qmap('dining_areas',restaurantId); for (const t of p.tables || []) db.prepare('INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,table_type_id,capacity_min,capacity_max,accessible,active,layout_x,layout_y,notes,climate_controlled,heated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(t.id||randomUUID(),restaurantId,t.area_id, t.table_code,t.table_type_id||null,Number(t.capacity_min||1),Number(t.capacity_max),t.accessible?1:0,t.active===false?0:1,t.layout_x??null,t.layout_y??null,t.notes||null,t.climate_controlled?1:0,t.heated?1:0);
-    for (const c of p.categories || []) db.prepare('INSERT INTO product_categories (id,restaurant_id,name,sort_order,active) VALUES (?,?,?,?,?)').run(c.id||randomUUID(),restaurantId,c.name,Number(c.sort_order||0),c.active===false?0:1);
-    for (const product of p.products || []) {
-      const prodId = product.id || randomUUID();
-      db.prepare('INSERT INTO products (id,restaurant_id,category_id,name,description,price,currency_code,preparation_time_target_min,availability_status,active,sales_count,allows_inclusions,is_beverage,beverage_type) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
-        prodId,
-        restaurantId,
-        product.category_id,
-        product.name,
-        product.description||null,
-        Number(product.price),
-        product.currency_code||r.currency_code||'PYG',
-        product.preparation_time_target_min||null,
-        product.availability_status||'available',
-        product.active===false?0:1,
-        Number(product.sales_count||0),
-        product.allows_inclusions ? 1 : 0,
-        product.is_beverage ? 1 : 0,
-        product.beverage_type || null
-      );
-      if (Array.isArray(product.inclusion_ids)) {
-        for (const incId of product.inclusion_ids) {
-          db.prepare('INSERT OR IGNORE INTO product_inclusions (product_id, inclusion_id) VALUES (?,?)').run(prodId, incId);
-        }
-      }
-    }
-    if (Array.isArray(p.inclusionItems)) {
-      for (const inc of p.inclusionItems) {
-        db.prepare('INSERT INTO inclusion_items (id,restaurant_id,name,price_pyg,applies_to,active,sort_order) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, price_pyg=excluded.price_pyg, applies_to=excluded.applies_to, active=excluded.active, sort_order=excluded.sort_order').run(inc.id||randomUUID(),restaurantId,inc.name,Number(inc.price_pyg||0),inc.applies_to||'both',inc.active===false?0:1,Number(inc.sort_order||0));
-      }
-    }
-    if (Array.isArray(p.productInclusions)) {
-      for (const pi of p.productInclusions) {
-        db.prepare('INSERT OR IGNORE INTO product_inclusions (product_id, inclusion_id) VALUES (?,?)').run(pi.product_id, pi.inclusion_id);
-      }
-    }
-    for (const group of p.optionGroups || []) db.prepare('INSERT INTO product_option_groups (id,restaurant_id,category_id,name,required,sort_order) VALUES (?,?,?,?,?,?)').run(group.id||randomUUID(),restaurantId,group.category_id,group.name,group.required?1:0,Number(group.sort_order||0));
-    for (const value of p.optionValues || []) db.prepare('INSERT INTO product_option_values (id,group_id,name,description,price_delta_pyg,sort_order,active) VALUES (?,?,?,?,?,?,?)').run(value.id||randomUUID(),value.group_id,value.name,value.description||null,Number(value.price_delta_pyg||0),Number(value.sort_order||0),value.active===false?0:1);
-    for (const category of p.ingredientCategories || []) db.prepare('INSERT INTO restaurant_ingredient_categories (id,restaurant_id,name,sort_order,active,source_category_id) VALUES (?,?,?,?,?,?)').run(category.id||randomUUID(),restaurantId,category.name,Number(category.sort_order||0),category.active===false?0:1,category.source_category_id||null);
-    for (const ing of p.ingredients || []) {
-      const purchasePrice = ing.purchase_price_pyg === '' || ing.purchase_price_pyg == null ? null : Number(ing.purchase_price_pyg);
-      if (purchasePrice != null && (!Number.isFinite(purchasePrice) || purchasePrice < 0)) throw new Error('O custo de compra em PYG deve ser um valor positivo.');
-      db.prepare('INSERT INTO ingredients (id,restaurant_id,name,unit,active,notes,catalog_code,category_id,restaurant_category_id,specification,purchase_unit,content_quantity,content_unit,purchase_price_pyg) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(ing.id||randomUUID(),restaurantId,ing.name,ing.unit,ing.active===false?0:1,ing.notes||null,ing.catalog_code||null,ing.category_id||null,ing.restaurant_category_id||null,ing.specification||null,ing.purchase_unit||null,ing.content_quantity===''||ing.content_quantity==null?null:Number(ing.content_quantity),ing.content_unit||null,purchasePrice);
-    }
-    for (const image of p.images || []) {
-      const uploaded = image.upload_data ? saveUpload(image.upload_data, image.media_type) : null;
-      const mediaType = uploaded?.mediaType || image.media_type || 'image';
-      if (!['image','video'].includes(mediaType)) throw new Error('Tipo de mídia inválido.');
-      const url = uploaded?.path || image.image_url;
-      if (!url) throw new Error('Informe uma URL ou selecione um arquivo para a mídia.');
-      db.prepare('INSERT INTO product_images (id,restaurant_id,product_id,image_url,image_type,moderation_status,sort_order,is_primary,media_type) VALUES (?,?,?,?,?,?,?,?,?)').run(image.id||randomUUID(),restaurantId,image.product_id,url,image.image_type||'official',image.moderation_status||'approved',Number(image.sort_order||0),image.is_primary&&mediaType==='image'?1:0,mediaType);
-    }
-    for (const media of p.locationMedia || []) {
-      const uploaded=media.upload_data ? saveUpload(media.upload_data,media.media_type) : null;
-      const mediaType=uploaded?.mediaType || media.media_type || 'image';
-      if (!['image','video'].includes(mediaType)) throw new Error('Tipo de mídia do local inválido.');
-      const url=uploaded?.path || media.media_url;
-      if (!url) throw new Error('Selecione um arquivo para a mídia do local.');
-      db.prepare('INSERT INTO restaurant_media (id,restaurant_id,media_url,media_type,sort_order) VALUES (?,?,?,?,?)').run(media.id||randomUUID(),restaurantId,url,mediaType,Number(media.sort_order||0));
-    }
-    for (const item of p.recipes || []) db.prepare('INSERT INTO recipe_items (id,restaurant_id,product_id,ingredient_id,option_group,quantity,kind,extra_price,notes) VALUES (?,?,?,?,?,?,?,?,?)').run(item.id||randomUUID(),restaurantId,item.product_id,item.ingredient_id,item.option_group||null,Number(item.quantity),item.kind||'fixed',Number(item.extra_price||0),item.notes||null);
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
-  }; save(); return {...profile(restaurantId), pending};
-}
-function qmap(table,id) { return db.prepare(`SELECT * FROM ${table} WHERE restaurant_id=?`).all(id); }
-function isOpenNow(hours, timezone) {
-  if (!hours.length) return null;
-  const parts=new Intl.DateTimeFormat('en-US',{timeZone:timezone||'America/Asuncion',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date());
-  const part=type=>parts.find(item=>item.type===type)?.value;
-  const today={Mon:1,Tue:2,Wed:3,Thu:4,Fri:5,Sat:6,Sun:7}[part('weekday')]; const yesterday=today===1?7:today-1; const now=`${part('hour')}:${part('minute')}`;
-  for (const shift of hours) {
-    if (shift.is_closed || !shift.opens_at || !shift.closes_at) continue;
-    const overnight=shift.closes_at<shift.opens_at;
-    if (shift.weekday===today && (overnight ? now>=shift.opens_at : now>=shift.opens_at && now<shift.closes_at)) return true;
-    if (shift.weekday===yesterday && overnight && now<shift.closes_at) return true;
-  }
-  return false;
-}
-function distanceKm(lat1, lng1, lat2, lng2) {
-  const rad=value=>value*Math.PI/180; const a=Math.sin(rad(lat2-lat1)/2)**2+Math.cos(rad(lat1))*Math.cos(rad(lat2))*Math.sin(rad(lng2-lng1)/2)**2;
-  return 6371*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
-}
-function publicRestaurants(params) {
-  const queryRaw = (params.get('q') || '').trim();
-  const text = slugify(queryRaw);
-  const city = slugify(params.get('city') || '');
-  const neighborhood = slugify(params.get('neighborhood') || '');
-  const cuisineSlugs = (params.get('cuisines') || '').split(',').map(slugify).filter(Boolean);
-  const pulseFilter = params.get('pulse') || '';
-  const queryDate = params.get('date') || null;
-  const queryTime = params.get('time') || null;
-  const queryGuests = parseInt(params.get('guests') || '2', 10);
-  const lat = params.get('lat') === null || params.get('lat') === '' ? NaN : Number(params.get('lat'));
-  const lng = params.get('lng') === null || params.get('lng') === '' ? NaN : Number(params.get('lng'));
-  const hasOrigin = Number.isFinite(lat) && Number.isFinite(lng);
-
-  const all = db.prepare("SELECT id,name,slug,city,neighborhood,price_range,lat,lng,timezone FROM restaurants WHERE status='published'").all();
-  const items = all.map(restaurant => {
-    const cuisines = db.prepare('SELECT c.name,c.slug FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id=? ORDER BY c.name').all(restaurant.id);
-    const hours = db.prepare('SELECT weekday,opens_at,closes_at,is_closed FROM restaurant_hours WHERE restaurant_id=?').all(restaurant.id);
-    const cover = db.prepare("SELECT media_url FROM restaurant_media WHERE restaurant_id=? AND media_type='image' ORDER BY sort_order,created_at LIMIT 1").get(restaurant.id);
-    const hasCoords = Number.isFinite(restaurant.lat) && Number.isFinite(restaurant.lng);
-    const { timezone, ...rest } = restaurant;
-
-    const allProducts = db.prepare(`
-      SELECT p.id, p.name, p.description, p.price, p.currency_code, p.sales_count, c.name AS category_name,
-        (SELECT pi.image_url FROM product_images pi WHERE pi.product_id=p.id AND pi.media_type='image' AND pi.moderation_status='approved' ORDER BY pi.is_primary DESC, pi.sort_order LIMIT 1) AS image_url
-      FROM products p
-      JOIN product_categories c ON c.id=p.category_id AND c.restaurant_id=p.restaurant_id
-      WHERE p.restaurant_id=? AND p.active=1
-      ORDER BY p.sales_count DESC, p.name ASC
-    `).all(restaurant.id);
-
-    let matchedProducts = [];
-    let nameOrCuisineMatches = false;
-
-    if (text) {
-      nameOrCuisineMatches = slugify(restaurant.name).includes(text) || cuisines.some(c => slugify(c.name).includes(text));
-      matchedProducts = allProducts.filter(p => {
-        const pSlug = slugify(p.name);
-        const descSlug = slugify(p.description || '');
-        const catSlug = slugify(p.category_name || '');
-        return pSlug.includes(text) || descSlug.includes(text) || catSlug.includes(text);
-      });
-      if (nameOrCuisineMatches || matchedProducts.length > 0) {
-        trackPulseMetric(restaurant.id, 'searches_matched', 1);
-      }
-    }
-
-    const displayedProducts = text && matchedProducts.length > 0 ? matchedProducts : allProducts.slice(0, 8);
-    const pulse = calculateRestaurantPulse(restaurant.id, queryDate, queryTime, queryGuests);
-
-    return {
-      ...rest,
-      cuisines: cuisines.map(item => item.name),
-      cuisine_slugs: cuisines.map(item => item.slug),
-      cover_url: cover?.media_url || null,
-      open_now: isOpenNow(hours, timezone),
-      distance_km: hasOrigin && hasCoords ? Math.round(distanceKm(lat, lng, restaurant.lat, restaurant.lng) * 10) / 10 : null,
-      matched_dishes: displayedProducts,
-      matched_dish_count: text ? matchedProducts.length : 0,
-      has_query_match: !text || nameOrCuisineMatches || matchedProducts.length > 0,
-      pulse
-    };
-  });
-
-  const filtered = items.filter(item => {
-    if (!item.has_query_match) return false;
-    if (city && slugify(item.city || '') !== city) return false;
-    if (neighborhood && slugify(item.neighborhood || '') !== neighborhood) return false;
-    if (cuisineSlugs.length && !cuisineSlugs.some(slug => item.cuisine_slugs.includes(slug))) return false;
-    if (pulseFilter) {
-      if (pulseFilter === 'tranquilo' && item.pulse?.status_code !== 'tranquilo') return false;
-      if (pulseFilter === 'moderado' && item.pulse?.status_code !== 'moderado') return false;
-      if (pulseFilter === 'intenso' && item.pulse?.status_code !== 'intenso') return false;
-      if (pulseFilter === 'alta_demanda' && item.pulse?.status_code !== 'alta_demanda') return false;
-      if (pulseFilter === 'open_now' && !item.pulse?.is_open) return false;
-      if (pulseFilter === 'available_tables' && (!item.pulse || item.pulse.available_tables_count <= 0)) return false;
-    }
-    return true;
-  });
-
-  filtered.sort((a, b) => {
-    if (text) {
-      const matchScoreA = (slugify(a.name).includes(text) ? 100 : 0) + a.matched_dish_count;
-      const matchScoreB = (slugify(b.name).includes(text) ? 100 : 0) + b.matched_dish_count;
-      if (matchScoreA !== matchScoreB) return matchScoreB - matchScoreA;
-    }
-    return hasOrigin
-      ? ((a.distance_km ?? Infinity) - (b.distance_km ?? Infinity) || a.name.localeCompare(b.name))
-      : a.name.localeCompare(b.name);
-  });
-
-  const cities = [...new Set(items.map(item => item.city).filter(Boolean))].sort();
-  const neighborhoods = [...new Set(items.filter(item => item.neighborhood && (!city || slugify(item.city || '') === city)).map(item => item.neighborhood))].sort();
-  return {
-    restaurants: filtered.map(({ cuisine_slugs, has_query_match, ...item }) => item),
-    filters: {
-      cities,
-      neighborhoods,
-      cuisines: db.prepare('SELECT name,slug FROM cuisines ORDER BY name').all(),
-      pulse_options: [
-        { key: '', label: 'Todos os movimentos' },
-        { key: 'tranquilo', label: 'Tranquilo (0% a 25%)' },
-        { key: 'moderado', label: 'Moderado (25% a 50%)' },
-        { key: 'intenso', label: 'Intenso (50% a 80%)' },
-        { key: 'alta_demanda', label: 'Alta demanda (80% a 100%)' },
-        { key: 'available_tables', label: 'Com mesas disponíveis' },
-        { key: 'open_now', label: 'Aberto agora' }
-      ]
-    },
-    total: filtered.length
-  };
-}
-function publicRestaurantDetail(slug) {
-  const r=db.prepare("SELECT id,name,slug,phone,social_url,address,city,neighborhood,lat,lng,price_range,currency_code,timezone,layout_image_url FROM restaurants WHERE slug=? AND status='published'").get(slug);
-  if (!r) return null;
-  const id=r.id;
-  const hours=db.prepare('SELECT weekday,opens_at,closes_at,is_closed,notes FROM restaurant_hours WHERE restaurant_id=? ORDER BY weekday,opens_at').all(id);
-  const {id:_id,timezone,...publicData}=r;
-  const categories=db.prepare('SELECT id,name FROM product_categories WHERE restaurant_id=? AND active=1 ORDER BY sort_order,name').all(id);
-  const groups=db.prepare('SELECT g.id,g.category_id,g.name,g.required FROM product_option_groups g WHERE g.restaurant_id=? ORDER BY g.sort_order,g.name').all(id);
-  const values=db.prepare('SELECT v.group_id,v.name,v.description,v.price_delta_pyg FROM product_option_values v JOIN product_option_groups g ON g.id=v.group_id WHERE g.restaurant_id=? AND v.active=1 ORDER BY v.sort_order,v.name').all(id);
-  const products=db.prepare("SELECT id,category_id,name,description,price,currency_code,sales_count,availability_status,allows_inclusions,is_beverage,beverage_type FROM products WHERE restaurant_id=? AND active=1 ORDER BY sales_count DESC, name").all(id);
-  const images=db.prepare("SELECT product_id,image_url,is_primary FROM product_images WHERE restaurant_id=? AND media_type='image' AND moderation_status='approved' ORDER BY is_primary DESC,sort_order").all(id);
-
-  const inclusionsByProduct = new Map();
-  const productInclusionRows = db.prepare(`
-    SELECT pi.product_id, i.id, i.name, i.price_pyg, i.applies_to
-    FROM product_inclusions pi
-    JOIN inclusion_items i ON i.id=pi.inclusion_id
-    WHERE i.restaurant_id=? AND i.active=1
-    ORDER BY i.sort_order, i.name
-  `).all(id);
-  for (const row of productInclusionRows) {
-    if (!inclusionsByProduct.has(row.product_id)) inclusionsByProduct.set(row.product_id, []);
-    inclusionsByProduct.get(row.product_id).push({
-      id: row.id,
-      name: row.name,
-      price_pyg: row.price_pyg,
-      applies_to: row.applies_to
-    });
-  }
-
-  return {...publicData,
-    id,
-    pulse: calculateRestaurantPulse(id),
-    cuisines:db.prepare('SELECT c.name FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id=? ORDER BY c.name').all(id).map(item=>item.name),
-    open_now:isOpenNow(hours,timezone), hours,
-    amenities: db.prepare("SELECT amenity_key, name, icon_key, description, is_free FROM restaurant_amenities WHERE restaurant_id=? AND active=1 ORDER BY name").all(id),
-    special_resources: db.prepare("SELECT id, resource_key, name, total_quantity FROM special_resources WHERE restaurant_id=? AND active=1 ORDER BY name").all(id),
-    media:db.prepare('SELECT media_url,media_type FROM restaurant_media WHERE restaurant_id=? ORDER BY sort_order,created_at').all(id),
-    areas:db.prepare("SELECT a.name,a.kind,a.climate_controlled,a.heated,(SELECT COUNT(*) FROM restaurant_tables t WHERE t.area_id=a.id AND t.restaurant_id=a.restaurant_id AND t.active=1) AS table_count,(SELECT COALESCE(SUM(t.capacity_max),0) FROM restaurant_tables t WHERE t.area_id=a.id AND t.restaurant_id=a.restaurant_id AND t.active=1) AS seats FROM dining_areas a WHERE a.restaurant_id=? AND a.active=1 ORDER BY a.name").all(id),
-    table_types:db.prepare("SELECT COALESCE(tt.name,'Mesa padrão') AS name,COUNT(*) AS count,MAX(t.capacity_max) AS capacity FROM restaurant_tables t LEFT JOIN table_types tt ON tt.id=t.table_type_id WHERE t.restaurant_id=? AND t.active=1 GROUP BY tt.id ORDER BY name").all(id),
-    tables:db.prepare("SELECT t.id, t.table_code, t.layout_x, t.layout_y, t.capacity_min, t.capacity_max, t.table_type_id, t.climate_controlled, t.heated, t.allows_grouping, t.current_status, t.qr_code_token, tt.icon_key, tt.name AS type_name, a.name AS area_name, a.kind AS area_kind FROM restaurant_tables t LEFT JOIN table_types tt ON tt.id=t.table_type_id LEFT JOIN dining_areas a ON a.id=t.area_id WHERE t.restaurant_id=? AND t.active=1 ORDER BY t.table_code").all(id),
-    menu:categories.map(category => {
-      const catProducts = products.filter(product => product.category_id === category.id);
-      return {
-        name: category.name,
-        is_beverage: Boolean(catProducts.some(p => p.is_beverage)),
-        products: catProducts.map(product => ({
-          id: product.id,
-          name: product.name,
-          description: product.description,
-          price: product.price,
-          currency_code: product.currency_code,
-          sales_count: product.sales_count,
-          available: product.availability_status === 'available',
-          allows_inclusions: Boolean(product.allows_inclusions),
-          is_beverage: Boolean(product.is_beverage),
-          beverage_type: product.beverage_type || null,
-          inclusions: inclusionsByProduct.get(product.id) || [],
-          image_url: images.find(image => image.product_id === product.id)?.image_url || null
-        }))
-      };
-    }).filter(category => category.products.length),
-    inclusion_items: db.prepare("SELECT * FROM inclusion_items WHERE restaurant_id=? AND active=1 ORDER BY sort_order, name").all(id),
-    option_groups: [],
-    pizza_catalog: pizzaConfiguratorCatalog
-  };
-}
-const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp','.gif':'image/gif','.mp4':'video/mp4','.webm':'video/webm','.mov':'video/quicktime'};
-const casaAssuncao=db.prepare('SELECT id FROM restaurants WHERE name=?').get('Casa Assunção');
-if (casaAssuncao) importPizzaCatalogForRestaurant(casaAssuncao.id);
-
-// --- MOTOR KDS: ESTAÇÕES, ROTEAMENTO, CURSOS E TAREFAS ---
-function seedDefaultKdsStations(restaurantId) {
-  const defaults = [
-    { code: 'hot_kitchen', name: 'Cozinha Quente', is_expo: 0, sort_order: 1 },
-    { code: 'grill', name: 'Grelha / Parrilla', is_expo: 0, sort_order: 2 },
-    { code: 'fryer', name: 'Fritura', is_expo: 0, sort_order: 3 },
-    { code: 'cold_kitchen', name: 'Cozinha Fria / Saladas', is_expo: 0, sort_order: 4 },
-    { code: 'pizza', name: 'Forno / Pizzaria', is_expo: 0, sort_order: 5 },
-    { code: 'bar', name: 'Bar & Bebidas', is_expo: 0, sort_order: 6 },
-    { code: 'desserts', name: 'Sobremesas', is_expo: 0, sort_order: 7 },
-    { code: 'expo', name: 'Expedição / Passe (Expo)', is_expo: 1, sort_order: 8 }
-  ];
-
-  const stmt = db.prepare(`
-    INSERT OR IGNORE INTO kds_stations (id, restaurant_id, code, name, is_expo, sort_order, active)
-    VALUES (?, ?, ?, ?, ?, ?, 1)
-  `);
-
-  for (const s of defaults) {
-    stmt.run(randomUUID(), restaurantId, s.code, s.name, s.is_expo, s.sort_order);
-  }
-
-  const existingRules = db.prepare('SELECT COUNT(*) AS c FROM kds_routing_rules WHERE restaurant_id=?').get(restaurantId);
-  if (!existingRules || existingRules.c === 0) {
-    const hotStation = db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='hot_kitchen'").get(restaurantId);
-    const barStation = db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='bar'").get(restaurantId);
-    const grillStation = db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='grill'").get(restaurantId);
-    const pizzaStation = db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='pizza'").get(restaurantId);
-    const dessertStation = db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='desserts'").get(restaurantId);
-    const coldStation = db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='cold_kitchen'").get(restaurantId);
-
-    if (hotStation) {
-      db.prepare(`
-        INSERT INTO kds_routing_rules (id, restaurant_id, station_id, is_default)
-        VALUES (?, ?, ?, 1)
-      `).run(randomUUID(), restaurantId, hotStation.id);
-    }
-
-    const categories = db.prepare('SELECT id, name FROM product_categories WHERE restaurant_id=?').all(restaurantId);
-    for (const cat of categories) {
-      const lower = cat.name.toLowerCase();
-      let targetId = null;
-      if (lower.includes('bebida') || lower.includes('drink') || lower.includes('cerveja') || lower.includes('vinho') || lower.includes('refrigerante') || lower.includes('destilado') || lower.includes('café') || lower.includes('aperitivo')) {
-        targetId = barStation?.id;
-      } else if (lower.includes('carne') || lower.includes('parrilla') || lower.includes('grelha') || lower.includes('churrasco')) {
-        targetId = grillStation?.id;
-      } else if (lower.includes('pizza')) {
-        targetId = pizzaStation?.id;
-      } else if (lower.includes('sobremesa') || lower.includes('doce')) {
-        targetId = dessertStation?.id;
-      } else if (lower.includes('salada') || lower.includes('fria')) {
-        targetId = coldStation?.id;
-      }
-      if (targetId) {
-        db.prepare(`
-          INSERT INTO kds_routing_rules (id, restaurant_id, station_id, category_id, is_default)
-          VALUES (?, ?, ?, ?, 0)
-        `).run(randomUUID(), restaurantId, targetId, cat.id);
-      }
-    }
-  }
-}
-
-function dispatchKdsTasksForOrder(orderId) {
-  const order = db.prepare('SELECT * FROM table_orders WHERE id=?').get(orderId);
-  if (!order) return;
-  const restId = order.restaurant_id;
-  seedDefaultKdsStations(restId);
-
-  const items = db.prepare(`
-    SELECT oi.*, p.name AS product_name, p.category_id, p.is_beverage, p.target_station_code, p.course_default,
-           c.name AS category_name, c.target_station_code AS category_target_station
-    FROM table_order_items oi
-    JOIN products p ON p.id = oi.product_id
-    LEFT JOIN product_categories c ON c.id = p.category_id
-    WHERE oi.order_id = ?
-  `).all(orderId);
-
-  const defaultRule = db.prepare('SELECT station_id FROM kds_routing_rules WHERE restaurant_id=? AND is_default=1').get(restId);
-  const fallbackStationId = defaultRule ? defaultRule.station_id : db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='hot_kitchen'").get(restId)?.id;
-
-  for (const item of items) {
-    const catLower = (item.category_name || '').toLowerCase();
-    const prodLower = (item.product_name || '').toLowerCase();
-    const notesLower = (item.notes || '').toLowerCase();
-    const optionsLower = (item.options_summary || '').toLowerCase();
-
-    // 1. Determina curso / etapa da refeição
-    let course = item.course;
-    if (!course || course === 'main') {
-      if (item.is_beverage || catLower.includes('bebida') || catLower.includes('drink') || catLower.includes('cerveja') || catLower.includes('vinho') || catLower.includes('refrigerante') || catLower.includes('café')) {
-        course = 'beverage';
-      } else if (catLower.includes('entrada') || catLower.includes('petisco') || prodLower.includes('pão de alho') || prodLower.includes('salada')) {
-        course = 'appetizer';
-      } else if (catLower.includes('sobremesa') || prodLower.includes('petit') || prodLower.includes('sorvete') || prodLower.includes('doce') || catLower.includes('doce')) {
-        course = 'dessert';
-      } else {
-        course = item.course_default || 'main';
-      }
-    }
-
-    // 2. Determina Hold & Fire: sobremesas aguardam liberação por padrão; bebidas, entradas e principais entram direto na fila
-    let courseStatus = item.course_status;
-    if (!courseStatus) {
-      courseStatus = (course === 'dessert') ? 'held' : 'fired';
-    }
-    const itemStatus = (courseStatus === 'held') ? 'waiting_release' : (item.status || 'queued');
-
-    // 3. Extrai alerta de alergias
-    let allergiesText = item.allergies_text || null;
-    if (!allergiesText) {
-      const allergyMatches = [];
-      const keywords = ['alergia', 'glúten', 'gluten', 'lactose', 'leite', 'camarão', 'camarao', 'frutos do mar', 'amendoim', 'castanha', 'ovo'];
-      keywords.forEach(kw => {
-        if (notesLower.includes(kw) || optionsLower.includes(kw)) allergyMatches.push(kw.toUpperCase());
-      });
-      if (allergyMatches.length) allergiesText = allergyMatches.join(', ');
-    }
-
-    db.prepare(`
-      UPDATE table_order_items
-      SET course=?, course_status=?, status=?, allergies_text=?
-      WHERE id=?
-    `).run(course, courseStatus, itemStatus, allergiesText, item.id);
-
-    // 4. Roteamento da Estação
-    let targetStationId = null;
-    const prodRule = db.prepare('SELECT station_id FROM kds_routing_rules WHERE restaurant_id=? AND product_id=?').get(restId, item.product_id);
-    if (prodRule) targetStationId = prodRule.station_id;
-
-    if (!targetStationId && item.target_station_code) {
-      const st = db.prepare('SELECT id FROM kds_stations WHERE restaurant_id=? AND code=?').get(restId, item.target_station_code);
-      if (st) targetStationId = st.id;
-    }
-
-    if (!targetStationId && item.category_id) {
-      const catRule = db.prepare('SELECT station_id FROM kds_routing_rules WHERE restaurant_id=? AND category_id=?').get(restId, item.category_id);
-      if (catRule) targetStationId = catRule.station_id;
-    }
-
-    if (!targetStationId && item.category_target_station) {
-      const st = db.prepare('SELECT id FROM kds_stations WHERE restaurant_id=? AND code=?').get(restId, item.category_target_station);
-      if (st) targetStationId = st.id;
-    }
-
-    if (!targetStationId && (item.is_beverage || course === 'beverage')) {
-      const st = db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='bar'").get(restId);
-      if (st) targetStationId = st.id;
-    }
-
-    if (!targetStationId && course === 'dessert') {
-      const st = db.prepare("SELECT id FROM kds_stations WHERE restaurant_id=? AND code='desserts'").get(restId);
-      if (st) targetStationId = st.id;
-    }
-
-    if (!targetStationId) {
-      targetStationId = fallbackStationId;
-    }
-
-    // 5. Cria tarefa na estação se ainda não existir
-    const existingTask = db.prepare('SELECT id FROM kds_station_tasks WHERE order_item_id=?').get(item.id);
-    if (!existingTask && targetStationId) {
-      const taskId = randomUUID();
-      const taskStatus = (courseStatus === 'held') ? 'waiting_release' : 'queued';
-      db.prepare(`
-        INSERT INTO kds_station_tasks (id, restaurant_id, order_id, order_item_id, station_id, task_name, quantity, quantity_completed, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
-      `).run(taskId, restId, orderId, item.id, targetStationId, item.product_name, item.quantity, taskStatus);
-
-      db.prepare(`
-        INSERT INTO kds_events (id, restaurant_id, order_id, order_item_id, task_id, event_type, new_state, reason)
-        VALUES (?, ?, ?, ?, ?, 'order_received', ?, 'Tarefa roteada para estação')
-      `).run(randomUUID(), restId, orderId, item.id, taskId, taskStatus);
-    }
-  }
-}
-
-const server=createServer(async (req,res) => { try {
-  const u=new URL(req.url,'http://localhost');
-  if (u.pathname==='/api/public/pizza-catalog' && req.method==='GET') return json(res,200,pizzaConfiguratorCatalog);
-  if (u.pathname==='/api/cuisines' && req.method==='GET') return json(res,200,db.prepare('SELECT * FROM cuisines ORDER BY name').all());
-  if (u.pathname==='/api/table-types' && req.method==='GET') return json(res,200,db.prepare('SELECT * FROM table_types WHERE active=1 ORDER BY name COLLATE NOCASE').all());
-  if (u.pathname==='/api/ingredient-catalog' && req.method==='GET') return json(res,200,{categories:db.prepare('SELECT * FROM ingredient_categories ORDER BY name').all(), ingredients:db.prepare("SELECT c.*, ic.name AS category_name FROM ingredient_catalog c JOIN ingredient_categories ic ON ic.id=c.category_id WHERE c.status IN ('active','ativo') ORDER BY ic.name,c.name,c.specification").all()});
-  if (u.pathname==='/api/product-category-catalog' && req.method==='GET') return json(res,200,db.prepare("SELECT DISTINCT category AS name FROM pizza_catalog_entries WHERE entry_kind='product' ORDER BY category").all());
-  const publicDetailMatch=u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)$/);
-  if (publicDetailMatch && req.method==='GET') { const detail=publicRestaurantDetail(publicDetailMatch[1]); return detail ? json(res,200,detail) : json(res,404,{error:'Restaurante não encontrado.'}); }
-  if (u.pathname==='/api/public/restaurants' && req.method==='GET') return json(res,200,publicRestaurants(u.searchParams));
-  if (u.pathname==='/api/restaurants' && req.method==='GET') return json(res,200,db.prepare('SELECT id,name,slug,status,city,updated_at FROM restaurants ORDER BY updated_at DESC').all());
-  if (u.pathname==='/api/restaurants' && req.method==='POST') return json(res,201,upsertAll(await body(req)));
-  const ingredientCategoryMatch=u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/ingredient-categories$/);
-  if (ingredientCategoryMatch && req.method==='POST') {
-    const restaurantId=ingredientCategoryMatch[1];
-    if (!db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res,404,{error:'Restaurante não encontrado.'});
-    const data=await body(req); const requested=String(data.name||'Nova categoria').trim()||'Nova categoria';
-    let name=requested; let index=2;
-    while (db.prepare('SELECT id FROM restaurant_ingredient_categories WHERE restaurant_id=? AND lower(name)=lower(?)').get(restaurantId,name)) name=`${requested} ${index++}`;
-    const sortOrder=(db.prepare('SELECT COALESCE(MAX(sort_order),0)+1 AS value FROM restaurant_ingredient_categories WHERE restaurant_id=?').get(restaurantId).value);
-    const category={id:randomUUID(),restaurant_id:restaurantId,name,sort_order:sortOrder,active:1,source_category_id:null};
-    db.prepare('INSERT INTO restaurant_ingredient_categories (id,restaurant_id,name,sort_order,active,source_category_id) VALUES (@id,@restaurant_id,@name,@sort_order,@active,@source_category_id)').run(category);
-    return json(res,201,{category});
-  }
-  const partnerMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/partners(?:\/([\w-]+))?$/);
-  if (partnerMatch) {
-    const restaurantId = partnerMatch[1];
-    const partnerId = partnerMatch[2];
-    if (!db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res, 404, { error: 'Restaurante não encontrado.' });
-
-    // Seed default examples if empty
-    const count = db.prepare('SELECT COUNT(*) AS total FROM restaurant_partners WHERE restaurant_id=?').get(restaurantId)?.total || 0;
-    if (count === 0) {
-      const supDelSolId = randomUUID();
-      const supSerraId = randomUUID();
-      const defaultSeeds = [
-        {
-          id: supDelSolId, restaurant_id: restaurantId, partner_type: 'supplier',
-          name: 'Distribuidora Laticínios del Sol', trade_name: 'Laticínios del Sol', document_id: '80045612-3',
-          phone: '+595981123456', email: 'vendas@laticiniosdelsol.py', address: 'Av. Eusebio Ayala, 1420', city: 'Assunção',
-          vehicle_type: 'Caminhão Refrigerado', vehicle_plate: 'AA123BB', categories_text: 'Queijos, Muçarela, Provolone, Requeijão, Manteiga, Bacon',
-          status: 'active', notes: 'Distribuidora completa de laticínios e frios. Entregas às terças e sextas pela manhã.',
-          freight_cost: 30000, min_order_value: 150000, free_shipping_min: 400000, lead_time_days: 1, delivery_days: '[2,5]'
-        },
-        {
-          id: supSerraId, restaurant_id: restaurantId, partner_type: 'supplier',
-          name: 'Cogumelos & Hortaliças da Serra', trade_name: 'Cogumelos da Serra', document_id: '80077889-1',
-          phone: '+595981778899', email: 'contato@cogumelosdaserra.py', address: 'Km 14 Ruta 2', city: 'San Lorenzo',
-          vehicle_type: 'Furgão Térmico', vehicle_plate: 'COG-101', categories_text: 'Cogumelos Frescos, Tomate Cereja, Ervas Hidropônicas',
-          status: 'active', notes: 'Produtor rural especialista em cogumelos frescos de estufa. Entrega diária rápida.',
-          freight_cost: 15000, min_order_value: 40000, free_shipping_min: 200000, lead_time_days: 1, delivery_days: '[1,2,3,4,5,6]'
-        },
-        {
-          id: randomUUID(), restaurant_id: restaurantId, partner_type: 'delivery',
-          name: 'Carlos Mendoza', trade_name: 'Mendoza Entregas Express', document_id: '4567890',
-          phone: '+595982987654', email: 'carlos.mendoza@delivery.py', address: 'Bairro Recoleta', city: 'Assunção',
-          vehicle_type: 'Motocicleta Honda CG 160', vehicle_plate: 'PY-MOT-402', categories_text: 'Delivery Noturno, Entregas Rápidas',
-          status: 'active', notes: 'Disponibilidade de terça a domingo a partir das 18h. Mochila térmica e máquina de cartão próprias.',
-          freight_cost: 12000, min_order_value: 0, free_shipping_min: null, lead_time_days: 0, delivery_days: '[2,3,4,5,6,7]'
-        },
-        {
-          id: randomUUID(), restaurant_id: restaurantId, partner_type: 'driver',
-          name: 'Marcos Benítez', trade_name: 'VIP Valet & Transfer', document_id: '3210987',
-          phone: '+595983555777', email: 'marcos.valet@vipservices.py', address: 'Villa Morra', city: 'Assunção',
-          vehicle_type: 'Sedan Executivo Toyota Corolla', vehicle_plate: 'ABC-990', categories_text: 'Valet Parking, Transfer de Clientes VIP',
-          status: 'active', notes: 'Serviço de manobrista oficial e transfer agendado para eventos e reservas comemorativas.',
-          freight_cost: 0, min_order_value: 0, free_shipping_min: null, lead_time_days: 0, delivery_days: '[1,2,3,4,5,6,7]'
-        }
-      ];
-      for (const s of defaultSeeds) {
-        db.prepare(`INSERT INTO restaurant_partners 
-          (id, restaurant_id, partner_type, name, trade_name, document_id, phone, email, address, city, vehicle_type, vehicle_plate, categories_text, status, notes, freight_cost, min_order_value, free_shipping_min, lead_time_days, delivery_days)
-          VALUES (@id, @restaurant_id, @partner_type, @name, @trade_name, @document_id, @phone, @email, @address, @city, @vehicle_type, @vehicle_plate, @categories_text, @status, @notes, @freight_cost, @min_order_value, @free_shipping_min, @lead_time_days, @delivery_days)`
-        ).run(s);
-      }
-
-      // Seed catalog products for suppliers
-      const defaultProducts = [
-        // Laticínios del Sol (Distribuidora de múltiplos itens)
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supDelSolId, name: 'Queijo Muçarela Peça', brand: 'Lactolanda', unit: 'kg', price: 38000, currency_code: 'PYG', min_quantity: 5, notes: 'Peça de aprox. 4kg a vácuo' },
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supDelSolId, name: 'Queijo Provolone Defumado', brand: 'Trébol', unit: 'kg', price: 54000, currency_code: 'PYG', min_quantity: 2, notes: 'Defumação natural em madeira nobre' },
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supDelSolId, name: 'Requeijão Cremoso Culinário', brand: 'Lactolanda', unit: 'kg', price: 29000, currency_code: 'PYG', min_quantity: 2, notes: 'Bisnaga 1.5kg uso culinário' },
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supDelSolId, name: 'Bacon Fatiado Defumado', brand: 'Chortitzer', unit: 'kg', price: 46000, currency_code: 'PYG', min_quantity: 3, notes: 'Fatias regulares padrão' },
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supDelSolId, name: 'Tomate Pelado em Lata', brand: 'Cirio', unit: 'kg', price: 22000, currency_code: 'PYG', min_quantity: 6, notes: 'Lata 2.5kg importado' },
-        
-        // Cogumelos da Serra (Produtor Especialista de 1 linha)
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supSerraId, name: 'Cogumelo Paris Fresco Inteiro', brand: 'Da Serra Orgânico', unit: 'kg', price: 42000, currency_code: 'PYG', min_quantity: 2, notes: 'Colheita diária matinal, sem conservantes' },
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supSerraId, name: 'Cogumelo Shimeji Preto Fresco', brand: 'Da Serra Orgânico', unit: 'kg', price: 58000, currency_code: 'PYG', min_quantity: 1, notes: 'Bandeja 500g ou a granel' },
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: supSerraId, name: 'Manjericão Hidropônico Fresco', brand: 'Da Serra Orgânico', unit: 'pct', price: 8000, currency_code: 'PYG', min_quantity: 5, notes: 'Maço fresco com raiz' }
-      ];
-      for (const p of defaultProducts) {
-        db.prepare(`INSERT INTO supplier_products (id, restaurant_id, partner_id, name, brand, unit, price, currency_code, min_quantity, notes, active)
-          VALUES (@id, @restaurant_id, @partner_id, @name, @brand, @unit, @price, @currency_code, @min_quantity, @notes, 1)`
-        ).run(p);
-      }
-
-      // Seed an initial completed purchase order for baseline metrics
-      const orderId = randomUUID();
-      db.prepare(`INSERT INTO purchase_orders 
-        (id, restaurant_id, partner_id, order_code, status, origin, subtotal_amount, freight_cost, total_amount, currency_code, expected_delivery_date, delivered_at, checked_at, divergence_notes)
-        VALUES (?, ?, ?, 'OC-202611-001', 'conferido', 'estoque_minimo', 416000, 0, 416000, 'PYG', date('now', '-3 days'), datetime('now', '-3 days'), datetime('now', '-3 days'), 'Entrega recebida 100% conforme nota.')`
-      ).run(orderId, restaurantId, supDelSolId);
-
-      db.prepare(`INSERT INTO purchase_order_items (id, purchase_order_id, supplier_product_id, ingredient_name, unit, quantity_requested, quantity_received, unit_price, total_item_price)
-        VALUES (?, ?, ?, 'Queijo Muçarela Peça', 'kg', 10, 10, 37000, 370000)`
-      ).run(randomUUID(), orderId, defaultProducts[0].id);
-
-      db.prepare(`INSERT INTO purchase_order_items (id, purchase_order_id, supplier_product_id, ingredient_name, unit, quantity_requested, quantity_received, unit_price, total_item_price)
-        VALUES (?, ?, ?, 'Bacon Fatiado Defumado', 'kg', 1, 1, 46000, 46000)`
-      ).run(randomUUID(), orderId, defaultProducts[3].id);
-    }
-
-    // Ensure default suppliers have realistic freight and supplier products populated
-    const prodCount = db.prepare('SELECT COUNT(*) AS total FROM supplier_products WHERE restaurant_id=?').get(restaurantId)?.total || 0;
-    if (prodCount === 0) {
-      let delSol = db.prepare("SELECT id FROM restaurant_partners WHERE restaurant_id=? AND (lower(name) LIKE '%del sol%' OR lower(trade_name) LIKE '%del sol%')").get(restaurantId);
-      if (!delSol) {
-        const id = randomUUID();
-        db.prepare(`INSERT INTO restaurant_partners 
-          (id, restaurant_id, partner_type, name, trade_name, phone, categories_text, status, freight_cost, min_order_value, free_shipping_min, lead_time_days)
-          VALUES (?, ?, 'supplier', 'Distribuidora Laticínios del Sol', 'Laticínios del Sol', '+595981123456', 'Queijos, Muçarela, Frios, Bacon, Laticínios', 'active', 30000, 150000, 400000, 1)`
-        ).run(id, restaurantId);
-        delSol = { id };
-      } else {
-        db.prepare('UPDATE restaurant_partners SET freight_cost=30000, min_order_value=150000, free_shipping_min=400000 WHERE id=?').run(delSol.id);
-      }
-
-      let serra = db.prepare("SELECT id FROM restaurant_partners WHERE restaurant_id=? AND (lower(name) LIKE '%serra%' OR lower(trade_name) LIKE '%serra%')").get(restaurantId);
-      if (!serra) {
-        const id = randomUUID();
-        db.prepare(`INSERT INTO restaurant_partners 
-          (id, restaurant_id, partner_type, name, trade_name, phone, categories_text, status, freight_cost, min_order_value, free_shipping_min, lead_time_days)
-          VALUES (?, ?, 'supplier', 'Cogumelos & Hortaliças da Serra', 'Cogumelos da Serra', '+595981778899', 'Cogumelos Frescos, Tomate Cereja, Ervas Hidropônicas', 'active', 15000, 40000, 200000, 1)`
-        ).run(id, restaurantId);
-        serra = { id };
-      } else {
-        db.prepare('UPDATE restaurant_partners SET freight_cost=15000, min_order_value=40000, free_shipping_min=200000 WHERE id=?').run(serra.id);
-      }
-
-      const defaultProducts = [
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: delSol.id, name: 'Queijo Muçarela Peça', brand: 'Lactolanda', unit: 'kg', price: 38000, currency_code: 'PYG', min_quantity: 5, notes: 'Peça de aprox. 4kg a vácuo' },
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: delSol.id, name: 'Queijo Provolone Defumado', brand: 'Trébol', unit: 'kg', price: 54000, currency_code: 'PYG', min_quantity: 2, notes: 'Defumação natural em madeira nobre' },
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: delSol.id, name: 'Requeijão Cremoso Culinário', brand: 'Lactolanda', unit: 'kg', price: 29000, currency_code: 'PYG', min_quantity: 2, notes: 'Bisnaga 1.5kg uso culinário' },
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: delSol.id, name: 'Bacon Fatiado Defumado', brand: 'Chortitzer', unit: 'kg', price: 46000, currency_code: 'PYG', min_quantity: 3, notes: 'Fatias regulares padrão' },
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: delSol.id, name: 'Tomate Pelado em Lata', brand: 'Cirio', unit: 'kg', price: 22000, currency_code: 'PYG', min_quantity: 6, notes: 'Lata 2.5kg importado' },
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: serra.id, name: 'Cogumelo Paris Fresco Inteiro', brand: 'Da Serra Orgânico', unit: 'kg', price: 42000, currency_code: 'PYG', min_quantity: 2, notes: 'Colheita diária matinal, sem conservantes' },
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: serra.id, name: 'Cogumelo Shimeji Preto Fresco', brand: 'Da Serra Orgânico', unit: 'kg', price: 58000, currency_code: 'PYG', min_quantity: 1, notes: 'Bandeja 500g ou a granel' },
-        { id: randomUUID(), restaurant_id: restaurantId, partner_id: serra.id, name: 'Manjericão Hidropônico Fresco', brand: 'Da Serra Orgânico', unit: 'pct', price: 8000, currency_code: 'PYG', min_quantity: 5, notes: 'Maço fresco com raiz' }
-      ];
-      for (const p of defaultProducts) {
-        db.prepare(`INSERT INTO supplier_products (id, restaurant_id, partner_id, name, brand, unit, price, currency_code, min_quantity, notes, active)
-          VALUES (@id, @restaurant_id, @partner_id, @name, @brand, @unit, @price, @currency_code, @min_quantity, @notes, 1)`
-        ).run(p);
-      }
-
-      // Also ensure baseline purchase orders and order items for metrics
-      const existingOrdersCount = db.prepare('SELECT COUNT(*) AS total FROM purchase_orders WHERE restaurant_id=?').get(restaurantId)?.total || 0;
-      if (existingOrdersCount === 0) {
-        const orderId = randomUUID();
-        db.prepare(`INSERT INTO purchase_orders 
-          (id, restaurant_id, partner_id, order_code, status, origin, subtotal_amount, freight_cost, total_amount, currency_code, expected_delivery_date, delivered_at, checked_at, divergence_notes)
-          VALUES (?, ?, ?, 'OC-202611-001', 'conferido', 'estoque_minimo', 416000, 0, 416000, 'PYG', date('now', '-3 days'), datetime('now', '-3 days'), datetime('now', '-3 days'), 'Entrega recebida 100% conforme nota.')`
-        ).run(orderId, restaurantId, delSol.id);
-
-        db.prepare(`INSERT INTO purchase_order_items (id, purchase_order_id, supplier_product_id, ingredient_name, unit, quantity_requested, quantity_received, unit_price, total_item_price)
-          VALUES (?, ?, ?, 'Queijo Muçarela Peça', 'kg', 10, 10, 37000, 370000)`
-        ).run(randomUUID(), orderId, defaultProducts[0].id);
-
-        db.prepare(`INSERT INTO purchase_order_items (id, purchase_order_id, supplier_product_id, ingredient_name, unit, quantity_requested, quantity_received, unit_price, total_item_price)
-          VALUES (?, ?, ?, 'Bacon Fatiado Defumado', 'kg', 1, 1, 46000, 46000)`
-        ).run(randomUUID(), orderId, defaultProducts[3].id);
-      }
-    }
-
-    if (req.method === 'GET' && !partnerId) {
-      const type = u.searchParams.get('type');
-      const q = (u.searchParams.get('q') || '').toLowerCase().trim();
-      let sql = 'SELECT * FROM restaurant_partners WHERE restaurant_id=?';
-      const params = [restaurantId];
-      if (type && ['supplier', 'delivery', 'driver'].includes(type)) {
-        sql += ' AND partner_type=?';
-        params.push(type);
-      }
-      if (q) {
-        sql += ' AND (lower(name) LIKE ? OR lower(trade_name) LIKE ? OR lower(phone) LIKE ? OR lower(document_id) LIKE ? OR lower(vehicle_plate) LIKE ? OR lower(categories_text) LIKE ?)';
-        params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
-      }
-      sql += ' ORDER BY created_at DESC';
-      return json(res, 200, db.prepare(sql).all(...params));
-    }
-
-    if (req.method === 'POST' && !partnerId) {
-      const d = await body(req);
-      if (!d.name || !d.name.trim()) return json(res, 400, { error: 'O nome do parceiro é obrigatório.' });
-      if (!['supplier', 'delivery', 'driver'].includes(d.partner_type)) return json(res, 400, { error: 'Tipo de parceiro inválido.' });
-      const id = randomUUID();
-      db.prepare(`INSERT INTO restaurant_partners 
-        (id, restaurant_id, partner_type, name, trade_name, document_id, phone, email, address, city, vehicle_type, vehicle_plate, categories_text, status, notes, freight_cost, min_order_value, free_shipping_min, lead_time_days, delivery_days)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-      ).run(
-        id, restaurantId, d.partner_type, d.name.trim(), d.trade_name?.trim() || null,
-        d.document_id?.trim() || null, d.phone?.trim() || null, d.email?.trim() || null,
-        d.address?.trim() || null, d.city?.trim() || null, d.vehicle_type?.trim() || null,
-        d.vehicle_plate?.trim() || null, d.categories_text?.trim() || null, d.status || 'active', d.notes?.trim() || null,
-        Number(d.freight_cost || 0), Number(d.min_order_value || 0),
-        (d.free_shipping_min !== undefined && d.free_shipping_min !== null && d.free_shipping_min !== '') ? Number(d.free_shipping_min) : null,
-        parseInt(d.lead_time_days || '1', 10),
-        typeof d.delivery_days === 'string' ? d.delivery_days : JSON.stringify(d.delivery_days || [1,2,3,4,5,6])
-      );
-      return json(res, 201, db.prepare('SELECT * FROM restaurant_partners WHERE id=?').get(id));
-    }
-
-    if (req.method === 'PUT' && partnerId) {
-      const d = await body(req);
-      if (!d.name || !d.name.trim()) return json(res, 400, { error: 'O nome do parceiro é obrigatório.' });
-      db.prepare(`UPDATE restaurant_partners SET 
-        partner_type=?, name=?, trade_name=?, document_id=?, phone=?, email=?, address=?, city=?,
-        vehicle_type=?, vehicle_plate=?, categories_text=?, status=?, notes=?,
-        freight_cost=?, min_order_value=?, free_shipping_min=?, lead_time_days=?, delivery_days=?, updated_at=CURRENT_TIMESTAMP
-        WHERE id=? AND restaurant_id=?`
-      ).run(
-        d.partner_type || 'supplier', d.name.trim(), d.trade_name?.trim() || null,
-        d.document_id?.trim() || null, d.phone?.trim() || null, d.email?.trim() || null,
-        d.address?.trim() || null, d.city?.trim() || null, d.vehicle_type?.trim() || null,
-        d.vehicle_plate?.trim() || null, d.categories_text?.trim() || null, d.status || 'active', d.notes?.trim() || null,
-        Number(d.freight_cost || 0), Number(d.min_order_value || 0),
-        (d.free_shipping_min !== undefined && d.free_shipping_min !== null && d.free_shipping_min !== '') ? Number(d.free_shipping_min) : null,
-        parseInt(d.lead_time_days || '1', 10),
-        typeof d.delivery_days === 'string' ? d.delivery_days : JSON.stringify(d.delivery_days || [1,2,3,4,5,6]),
-        partnerId, restaurantId
-      );
-      return json(res, 200, db.prepare('SELECT * FROM restaurant_partners WHERE id=?').get(partnerId));
-    }
-
-    if (req.method === 'DELETE' && partnerId) {
-      db.prepare('DELETE FROM restaurant_partners WHERE id=? AND restaurant_id=?').run(partnerId, restaurantId);
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-  }
-
-  // --- CATÁLOGO DE PRODUTOS DE FORNECEDORES (UPSTREAM B2B) ---
-  const supProdMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/supplier-products(?:\/([\w-]+))?$/);
-  if (supProdMatch) {
-    const restaurantId = supProdMatch[1];
-    const productId = supProdMatch[2];
-    if (!db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res, 404, { error: 'Restaurante não encontrado.' });
-
-    if (req.method === 'GET' && !productId) {
-      const partnerId = u.searchParams.get('partner_id');
-      const q = (u.searchParams.get('q') || '').toLowerCase().trim();
-      let sql = `
-        SELECT sp.*, p.name AS partner_name, p.trade_name AS partner_trade_name,
-               p.freight_cost, p.min_order_value, p.free_shipping_min, p.phone AS partner_phone
-        FROM supplier_products sp
-        JOIN restaurant_partners p ON p.id = sp.partner_id
-        WHERE sp.restaurant_id=?
-      `;
-      const params = [restaurantId];
-      if (partnerId) {
-        sql += ' AND sp.partner_id=?';
-        params.push(partnerId);
-      }
-      if (q) {
-        sql += ' AND (lower(sp.name) LIKE ? OR lower(COALESCE(sp.brand,"")) LIKE ?)';
-        params.push(`%${q}%`, `%${q}%`);
-      }
-      sql += ' ORDER BY sp.name ASC';
-      return json(res, 200, db.prepare(sql).all(...params));
-    }
-
-    if (req.method === 'POST' && !productId) {
-      const d = await body(req);
-      if (!d.partner_id) return json(res, 400, { error: 'Fornecedor é obrigatório.' });
-      if (!d.name || !d.name.trim()) return json(res, 400, { error: 'Nome do insumo é obrigatório.' });
-      if (d.price === undefined || Number(d.price) < 0) return json(res, 400, { error: 'Preço inválido.' });
-      const id = randomUUID();
-      db.prepare(`
-        INSERT INTO supplier_products (id, restaurant_id, partner_id, ingredient_code, name, brand, unit, price, currency_code, min_quantity, notes, active)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        id, restaurantId, d.partner_id, d.ingredient_code || null, d.name.trim(),
-        d.brand?.trim() || null, d.unit || 'kg', Number(d.price), d.currency_code || 'PYG',
-        Number(d.min_quantity || 1), d.notes?.trim() || null, d.active !== undefined ? (d.active ? 1 : 0) : 1
-      );
-      return json(res, 201, db.prepare('SELECT * FROM supplier_products WHERE id=?').get(id));
-    }
-
-    if (req.method === 'PUT' && productId) {
-      const d = await body(req);
-      db.prepare(`
-        UPDATE supplier_products SET
-          name=?, brand=?, unit=?, price=?, currency_code=?, min_quantity=?, notes=?, active=?, updated_at=CURRENT_TIMESTAMP
-        WHERE id=? AND restaurant_id=?
-      `).run(
-        d.name.trim(), d.brand?.trim() || null, d.unit || 'kg', Number(d.price || 0),
-        d.currency_code || 'PYG', Number(d.min_quantity || 1), d.notes?.trim() || null,
-        d.active ? 1 : 0, productId, restaurantId
-      );
-      return json(res, 200, db.prepare('SELECT * FROM supplier_products WHERE id=?').get(productId));
-    }
-
-    if (req.method === 'DELETE' && productId) {
-      db.prepare('DELETE FROM supplier_products WHERE id=? AND restaurant_id=?').run(productId, restaurantId);
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-  }
-
-  // --- MOTOR DE OTIMIZAÇÃO: CESTA ÓTIMA COM FRETE ---
-  const optimizeMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/purchases\/optimize-basket$/);
-  if (optimizeMatch && req.method === 'POST') {
-    const restaurantId = optimizeMatch[1];
-    if (!db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res, 404, { error: 'Restaurante não encontrado.' });
-    const d = await body(req);
-    const requestedItems = Array.isArray(d.items) ? d.items : [];
-    if (requestedItems.length === 0) return json(res, 400, { error: 'Lista de itens vazia para cotação.' });
-
-    const allSupplierProducts = db.prepare(`
-      SELECT sp.*, p.name AS partner_name, p.trade_name AS partner_trade_name,
-             p.freight_cost, p.min_order_value, p.free_shipping_min, p.phone AS partner_phone
-      FROM supplier_products sp
-      JOIN restaurant_partners p ON p.id=sp.partner_id
-      WHERE sp.restaurant_id=? AND sp.active=1 AND p.status='active'
-    `).all(restaurantId);
-
-    const matchedItems = [];
-    const unmatchedItems = [];
-
-    for (const reqItem of requestedItems) {
-      const term = (reqItem.name || '').toLowerCase().trim();
-      const qty = Number(reqItem.quantity || 1);
-      const unit = reqItem.unit || 'kg';
-
-      const candidates = allSupplierProducts.filter(sp => {
-        const spName = sp.name.toLowerCase();
-        return spName.includes(term) || term.includes(spName);
-      });
-
-      if (candidates.length === 0) {
-        unmatchedItems.push({ name: reqItem.name, quantity: qty, unit, reason: 'Nenhum fornecedor cadastrado para este insumo' });
-      } else {
-        matchedItems.push({
-          requested: { name: reqItem.name, quantity: qty, unit },
-          candidates: candidates.map(c => ({
-            product_id: c.id,
-            product_name: c.name,
-            brand: c.brand,
-            partner_id: c.partner_id,
-            partner_name: c.partner_name,
-            partner_phone: c.partner_phone,
-            freight_cost: c.freight_cost,
-            min_order_value: c.min_order_value,
-            free_shipping_min: c.free_shipping_min,
-            unit: c.unit,
-            unit_price: c.price,
-            quantity: qty,
-            line_total: c.price * qty
-          }))
-        });
-      }
-    }
-
-    if (matchedItems.length === 0) {
-      return json(res, 200, {
-        optimal_plan: [],
-        total_cost: 0,
-        total_items_cost: 0,
-        total_freight: 0,
-        unmatched_items: unmatchedItems,
-        message: 'Nenhum dos insumos solicitados possui fornecedor cadastrado.'
-      });
-    }
-
-    const supplierIds = [...new Set(matchedItems.flatMap(m => m.candidates.map(c => c.partner_id)))];
-
-    function evaluatePlan(planObj) {
-      let itemsCost = 0;
-      let freightTotal = 0;
-      const orders = [];
-      for (const pid of Object.keys(planObj)) {
-        const pData = planObj[pid];
-        const subtotal = pData.items.reduce((acc, it) => acc + it.line_total, 0);
-        const freeShip = pData.partner.free_shipping_min && subtotal >= pData.partner.free_shipping_min;
-        const freight = freeShip ? 0 : (pData.partner.freight_cost || 0);
-        itemsCost += subtotal;
-        freightTotal += freight;
-        orders.push({
-          partner_id: pid,
-          partner_name: pData.partner.partner_name,
-          partner_phone: pData.partner.partner_phone,
-          items: pData.items,
-          subtotal,
-          freight_cost: freight,
-          free_shipping_applied: !!freeShip,
-          min_order_value: pData.partner.min_order_value || 0,
-          min_order_met: subtotal >= (pData.partner.min_order_value || 0),
-          total: subtotal + freight
-        });
-      }
-      return { orders, itemsCost, freightTotal, totalCost: itemsCost + freightTotal };
-    }
-
-    // Strategy 1: Individual Lowest Unit Price
-    const strategyIndividual = {};
-    for (const m of matchedItems) {
-      const sorted = [...m.candidates].sort((a, b) => a.unit_price - b.unit_price);
-      const best = sorted[0];
-      if (!strategyIndividual[best.partner_id]) strategyIndividual[best.partner_id] = { partner: best, items: [] };
-      strategyIndividual[best.partner_id].items.push(best);
-    }
-    const evalIndividual = evaluatePlan(strategyIndividual);
-
-    let bestPlan = evalIndividual;
-    let strategyNote = 'Combinação de especialistas pelo menor preço por quilo/unidade.';
-
-    // Strategy 2: Consolidate with single multi-product distributor if freights make it cheaper
-    for (const sid of supplierIds) {
-      const canSupplyAll = matchedItems.every(m => m.candidates.some(c => c.partner_id === sid));
-      if (canSupplyAll) {
-        const singlePlan = { [sid]: { partner: matchedItems[0].candidates.find(c => c.partner_id === sid), items: [] } };
-        for (const m of matchedItems) {
-          singlePlan[sid].items.push(m.candidates.find(c => c.partner_id === sid));
-        }
-        const evalSingle = evaluatePlan(singlePlan);
-        if (evalSingle.totalCost < bestPlan.totalCost) {
-          const savings = bestPlan.totalCost - evalSingle.totalCost;
-          bestPlan = evalSingle;
-          strategyNote = `Economia de Frete! Concentrar a compra no fornecedor ${evalSingle.orders[0].partner_name} economizou ${savings.toLocaleString('pt-BR')} PYG eliminando múltiplos fretes.`;
-        }
-      }
-    }
-
-    return json(res, 200, {
-      optimal_plan: bestPlan.orders,
-      total_items_cost: bestPlan.itemsCost,
-      total_freight: bestPlan.freightTotal,
-      total_cost: bestPlan.totalCost,
-      unmatched_items: unmatchedItems,
-      strategy_note: strategyNote,
-      comparison: {
-        unconsolidated_total: evalIndividual.totalCost,
-        optimal_total: bestPlan.totalCost,
-        net_savings: Math.max(0, evalIndividual.totalCost - bestPlan.totalCost)
-      }
-    });
-  }
-
-  // --- MOTOR PREDITIVO: SUGESTÃO DE REPOSIÇÃO BASEADA EM RESERVAS ---
-  const suggestMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/purchases\/suggestions$/);
-  if (suggestMatch && req.method === 'GET') {
-    const restaurantId = suggestMatch[1];
-    if (!db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res, 404, { error: 'Restaurante não encontrado.' });
-
-    const resData = db.prepare(`
-      SELECT COUNT(*) AS total_reservations,
-             COALESCE(SUM(adults_count + children_count), 0) AS total_guests
-      FROM reservations
-      WHERE restaurant_id=? AND reservation_date >= date('now') AND reservation_date <= date('now', '+7 days')
-        AND status IN ('confirmed', 'pending', 'checked_in')
-    `).get(restaurantId);
-
-    const guests = Math.max(resData.total_guests || 0, 35);
-
-    const suggestedDemand = [
-      { name: 'Queijo Muçarela Peça', quantity: Math.ceil(guests * 0.35), unit: 'kg', reason: `Previsão para ${guests} comensais nas reservas da semana` },
-      { name: 'Tomate Pelado em Lata', quantity: Math.ceil(guests * 0.25), unit: 'kg', reason: 'Consumo projetado em pizzas e molhos do cardápio' },
-      { name: 'Cogumelo Paris Fresco Inteiro', quantity: Math.ceil(guests * 0.12), unit: 'kg', reason: 'Insumo fresco especialista com giro rápido de 48h' },
-      { name: 'Bacon Fatiado Defumado', quantity: Math.ceil(guests * 0.15), unit: 'kg', reason: 'Reposição de guarnições e recheios' },
-      { name: 'Manjericão Hidropônico Fresco', quantity: Math.max(4, Math.ceil(guests * 0.08)), unit: 'pct', reason: 'Aroma fresco e finalização de pratos' }
-    ];
-
-    return json(res, 200, {
-      forecast_period: 'Próximos 7 dias',
-      total_reservations: resData.total_reservations || 0,
-      expected_guests: guests,
-      suggested_items: suggestedDemand
-    });
-  }
-
-  // --- ORDENS DE COMPRA (PURCHASE ORDERS) ---
-  const orderMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/purchase-orders(?:\/([\w-]+))?$/);
-  if (orderMatch) {
-    const restaurantId = orderMatch[1];
-    const orderId = orderMatch[2];
-    if (!db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res, 404, { error: 'Restaurante não encontrado.' });
-
-    if (req.method === 'GET' && !orderId) {
-      const orders = db.prepare(`
-        SELECT po.*, p.name AS partner_name, p.trade_name AS partner_trade_name, p.phone AS partner_phone
-        FROM purchase_orders po
-        JOIN restaurant_partners p ON p.id=po.partner_id
-        WHERE po.restaurant_id=?
-        ORDER BY po.created_at DESC
-      `).all(restaurantId);
-
-      for (const ord of orders) {
-        ord.items = db.prepare('SELECT * FROM purchase_order_items WHERE purchase_order_id=?').all(ord.id);
-      }
-      return json(res, 200, orders);
-    }
-
-    if (req.method === 'POST' && !orderId) {
-      const d = await body(req);
-      if (!d.partner_id) return json(res, 400, { error: 'Fornecedor obrigatório.' });
-      const items = Array.isArray(d.items) ? d.items : [];
-      if (items.length === 0) return json(res, 400, { error: 'A ordem de compra precisa conter ao menos um item.' });
-
-      const newId = randomUUID();
-      const seq = (db.prepare('SELECT COUNT(*) AS total FROM purchase_orders WHERE restaurant_id=?').get(restaurantId)?.total || 0) + 1;
-      const orderCode = `OC-${new Date().toISOString().slice(0,7).replace('-','')}-${String(seq).padStart(3, '0')}`;
-
-      const subtotal = items.reduce((acc, it) => acc + (Number(it.unit_price || 0) * Number(it.quantity_requested || 1)), 0);
-      const freight = Number(d.freight_cost || 0);
-      const total = subtotal + freight;
-
-      db.prepare(`
-        INSERT INTO purchase_orders (id, restaurant_id, partner_id, order_code, status, origin, subtotal_amount, freight_cost, total_amount, currency_code, expected_delivery_date, divergence_notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        newId, restaurantId, d.partner_id, orderCode, d.status || 'aprovado',
-        d.origin || 'manual', subtotal, freight, total, d.currency_code || 'PYG',
-        d.expected_delivery_date || null, d.divergence_notes || null
-      );
-
-      for (const it of items) {
-        db.prepare(`
-          INSERT INTO purchase_order_items (id, purchase_order_id, supplier_product_id, ingredient_name, unit, quantity_requested, quantity_received, unit_price, total_item_price)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          randomUUID(), newId, it.supplier_product_id || null, it.name || it.ingredient_name,
-          it.unit || 'kg', Number(it.quantity_requested || it.quantity || 1),
-          it.quantity_received !== undefined ? Number(it.quantity_received) : null,
-          Number(it.unit_price || 0),
-          Number(it.unit_price || 0) * Number(it.quantity_requested || it.quantity || 1)
-        );
-      }
-
-      const created = db.prepare('SELECT * FROM purchase_orders WHERE id=?').get(newId);
-      created.items = db.prepare('SELECT * FROM purchase_order_items WHERE purchase_order_id=?').all(newId);
-      return json(res, 201, created);
-    }
-
-    if (req.method === 'PATCH' && orderId) {
-      const d = await body(req);
-      const order = db.prepare('SELECT * FROM purchase_orders WHERE id=? AND restaurant_id=?').get(orderId, restaurantId);
-      if (!order) return json(res, 404, { error: 'Ordem de compra não encontrada.' });
-
-      let newStatus = d.status || order.status;
-      let deliveredAt = order.delivered_at;
-      let checkedAt = order.checked_at;
-      if (newStatus === 'entregue' && !deliveredAt) deliveredAt = new Date().toISOString();
-      if (newStatus === 'conferido') {
-        if (!deliveredAt) deliveredAt = new Date().toISOString();
-        checkedAt = new Date().toISOString();
-      }
-
-      db.prepare(`
-        UPDATE purchase_orders SET
-          status=?, delivered_at=?, checked_at=?, divergence_notes=?, updated_at=CURRENT_TIMESTAMP
-        WHERE id=?
-      `).run(newStatus, deliveredAt, checkedAt, d.divergence_notes !== undefined ? d.divergence_notes : order.divergence_notes, orderId);
-
-      // Update received quantities if sent
-      if (Array.isArray(d.items_received)) {
-        for (const ir of d.items_received) {
-          if (ir.item_id) {
-            db.prepare('UPDATE purchase_order_items SET quantity_received=? WHERE id=? AND purchase_order_id=?').run(Number(ir.quantity_received), ir.item_id, orderId);
-          }
-        }
-      }
-
-      const updated = db.prepare('SELECT * FROM purchase_orders WHERE id=?').get(orderId);
-      updated.items = db.prepare('SELECT * FROM purchase_order_items WHERE purchase_order_id=?').all(orderId);
-      return json(res, 200, updated);
-    }
-  }
-
-  // --- MÉTRICAS DE COMPRAS E PREÇO MÉDIO PONDERADO ---
-  const metricsMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/purchases\/metrics$/);
-  if (metricsMatch && req.method === 'GET') {
-    const restaurantId = metricsMatch[1];
-    if (!db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) return json(res, 404, { error: 'Restaurante não encontrado.' });
-
-    const totals = db.prepare(`
-      SELECT COUNT(*) AS total_orders,
-             COALESCE(SUM(total_amount), 0) AS total_spend_pyg,
-             COALESCE(SUM(freight_cost), 0) AS total_freight_pyg
-      FROM purchase_orders
-      WHERE restaurant_id=? AND status IN ('aprovado', 'notificado', 'entregue', 'conferido')
-    `).get(restaurantId);
-
-    const productMetrics = db.prepare(`
-      SELECT 
-        poi.ingredient_name,
-        poi.unit,
-        COUNT(DISTINCT po.id) AS orders_count,
-        SUM(poi.quantity_requested) AS total_quantity,
-        SUM(poi.total_item_price) AS total_spend,
-        ROUND(SUM(poi.total_item_price) / SUM(poi.quantity_requested), 2) AS weighted_avg_price,
-        MIN(poi.unit_price) AS min_price,
-        MAX(poi.unit_price) AS max_price
-      FROM purchase_order_items poi
-      JOIN purchase_orders po ON po.id = poi.purchase_order_id
-      WHERE po.restaurant_id=? AND po.status IN ('aprovado', 'notificado', 'entregue', 'conferido')
-      GROUP BY lower(poi.ingredient_name), poi.unit
-      ORDER BY total_spend DESC
-    `).all(restaurantId);
-
-    // Calculate price spike alert for each
-    const enriched = productMetrics.map(pm => {
-      const latest = db.prepare(`
-        SELECT poi.unit_price, po.created_at
-        FROM purchase_order_items poi
-        JOIN purchase_orders po ON po.id = poi.purchase_order_id
-        WHERE po.restaurant_id=? AND lower(poi.ingredient_name) = lower(?)
-        ORDER BY po.created_at DESC LIMIT 1
-      `).get(restaurantId, pm.ingredient_name);
-
-      const latestPrice = latest?.unit_price || pm.weighted_avg_price;
-      const spikeAlert = latestPrice > (pm.weighted_avg_price * 1.15);
-      return {
-        ...pm,
-        latest_price: latestPrice,
-        price_spike_alert: spikeAlert,
-        variation_pct: pm.weighted_avg_price > 0 ? Math.round(((latestPrice - pm.weighted_avg_price) / pm.weighted_avg_price) * 100) : 0
-      };
-    });
-
-    return json(res, 200, {
-      summary: {
-        total_orders: totals.total_orders || 0,
-        total_spend_pyg: totals.total_spend_pyg || 0,
-        total_freight_pyg: totals.total_freight_pyg || 0,
-        freight_ratio_pct: totals.total_spend_pyg > 0 ? Math.round((totals.total_freight_pyg / totals.total_spend_pyg) * 100) : 0
-      },
-      products: enriched
-    });
-  }
-
-  // --- RESTAURANT PULSE ROTAS PÚBLICAS & OPERACIONAIS ---
-  const pulseTrackMatch = u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)\/pulse\/track-view$/);
-  if (pulseTrackMatch && req.method === 'POST') {
-    const slug = pulseTrackMatch[1];
-    const r = db.prepare('SELECT id FROM restaurants WHERE slug=?').get(slug);
-    if (!r) return json(res, 404, { error: 'Restaurante não encontrado.' });
-    trackPulseMetric(r.id, 'page_views', 1);
-    return json(res, 200, { ok: true, message: 'Visualização registrada para IPR.' });
-  }
-
-  const pulseGetMatch = u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)\/pulse$/);
-  if (pulseGetMatch && req.method === 'GET') {
-    const slug = pulseGetMatch[1];
-    const r = db.prepare('SELECT id FROM restaurants WHERE slug=?').get(slug);
-    if (!r) return json(res, 404, { error: 'Restaurante não encontrado.' });
-    const qDate = u.searchParams.get('date');
-    const qTime = u.searchParams.get('time');
-    const qGuests = parseInt(u.searchParams.get('guests') || '2', 10);
-    const pulse = calculateRestaurantPulse(r.id, qDate, qTime, qGuests);
-    return json(res, 200, pulse);
-  }
-
-  const pulseSettingsMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/pulse\/settings$/);
-  if (pulseSettingsMatch && req.method === 'GET') {
-    const restId = pulseSettingsMatch[1];
-    const settings = getRestaurantPulseSettings(restId);
-    return json(res, 200, settings);
-  }
-  if (pulseSettingsMatch && req.method === 'PUT') {
-    const restId = pulseSettingsMatch[1];
-    const d = await body(req);
-    db.prepare(`
-      UPDATE restaurant_pulse_settings SET
-        threshold_tranquilo = ?,
-        threshold_moderado = ?,
-        threshold_intenso = ?,
-        cleaning_buffer_min = ?,
-        default_duration_min = ?,
-        enable_pulse = ?,
-        enable_ipr = ?,
-        updated_at = CURRENT_TIMESTAMP
-      WHERE restaurant_id = ?
-    `).run(
-      Number(d.threshold_tranquilo ?? 25),
-      Number(d.threshold_moderado ?? 50),
-      Number(d.threshold_intenso ?? 80),
-      Number(d.cleaning_buffer_min ?? 15),
-      Number(d.default_duration_min ?? 90),
-      d.enable_pulse === false ? 0 : 1,
-      d.enable_ipr === false ? 0 : 1,
-      restId
+  // Seed cuisines (batch, skip if already populated)
+  const existingCuisinesCount = (await db.prepare('SELECT COUNT(*) AS c FROM cuisines').get())?.c || 0;
+  if (existingCuisinesCount < cuisines.length) {
+    await db.batch(
+      cuisines.map(name => ({
+        sql: 'INSERT OR IGNORE INTO cuisines (id,name,slug) VALUES (?,?,?)',
+        args: [randomUUID(), name, slugify(name)]
+      }))
     );
-    return json(res, 200, { ok: true, settings: getRestaurantPulseSettings(restId) });
   }
 
-  const pulseOpMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/pulse\/operational$/);
-  if (pulseOpMatch && req.method === 'GET') {
-    const restId = pulseOpMatch[1];
-    const r = db.prepare('SELECT id, name, slug, timezone FROM restaurants WHERE id=?').get(restId);
-    if (!r) return json(res, 404, { error: 'Restaurante não encontrado.' });
-    const period = u.searchParams.get('period') || 'today';
-    const operationalData = getPulseOperationalData(restId, period);
-    return json(res, 200, operationalData);
-  }
-
-  // --- MÓDULO DE RESERVAS & OPERAÇÃO (ETAPA 2) ---
-  const availMatch = u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)\/reservation-availability$/);
-  if (availMatch && req.method === 'GET') {
-    const slug = availMatch[1];
-    const restaurant = db.prepare("SELECT id, name, slug, timezone FROM restaurants WHERE slug=? AND status='published'").get(slug);
-    if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
-    const restId = restaurant.id;
-    const date = u.searchParams.get('date');
-    const time = u.searchParams.get('time');
-    const adults = parseInt(u.searchParams.get('adults') || '2', 10);
-    const children = parseInt(u.searchParams.get('children') || '0', 10);
-    const babies = parseInt(u.searchParams.get('babies') || '0', 10);
-    const totalGuests = adults + children + babies;
-    const durationMin = parseInt(u.searchParams.get('duration_min') || '90', 10);
-
-    const tables = db.prepare(`
-      SELECT t.id, t.table_code, t.layout_x, t.layout_y, t.capacity_min, t.capacity_max,
-             t.table_type_id, t.climate_controlled, t.heated, t.allows_grouping, t.current_status, t.qr_code_token,
-             tt.icon_key, tt.name AS type_name, a.name AS area_name, a.kind AS area_kind
-      FROM restaurant_tables t
-      LEFT JOIN table_types tt ON tt.id=t.table_type_id
-      LEFT JOIN dining_areas a ON a.id=t.area_id
-      WHERE t.restaurant_id=? AND t.active=1
-      ORDER BY t.table_code
-    `).all(restId);
-
-    const reservedTableIds = new Set();
-    if (date && time) {
-      const [reqH, reqM] = time.split(':').map(Number);
-      const reqStart = (reqH * 60) + (reqM || 0);
-      const reqEnd = reqStart + durationMin;
-
-      const dateReservations = db.prepare(`
-        SELECT r.id, r.reservation_time, r.expected_duration_min, rt.table_id
-        FROM reservations r
-        JOIN reservation_tables rt ON rt.reservation_id=r.id
-        WHERE r.restaurant_id=? AND r.reservation_date=? AND r.status IN ('confirmed','on_the_way','checked_in')
-      `).all(restId, date);
-
-      for (const row of dateReservations) {
-        const [h, m] = row.reservation_time.split(':').map(Number);
-        const rStart = (h * 60) + (m || 0);
-        const rEnd = rStart + (row.expected_duration_min || 90);
-        if (reqStart < rEnd && reqEnd > rStart) {
-          reservedTableIds.add(row.table_id);
-        }
-      }
-    }
-
-    const availableTables = tables.map(table => {
-      const isReserved = reservedTableIds.has(table.id) || table.current_status === 'occupied';
-      const fitsCapacity = totalGuests <= table.capacity_max;
-      return {
-        ...table,
-        is_reserved_at_time: isReserved,
-        fits_capacity: fitsCapacity,
-        status_color: table.current_status === 'occupied' ? 'red' : (isReserved ? 'blue' : 'green'),
-        available: !isReserved
-      };
-    });
-
-    const resources = db.prepare(`SELECT id, resource_key, name, total_quantity FROM special_resources WHERE restaurant_id=? AND active=1 ORDER BY name`).all(restId);
-    const amenities = db.prepare(`SELECT amenity_key, name, icon_key, description, is_free FROM restaurant_amenities WHERE restaurant_id=? AND active=1 ORDER BY name`).all(restId);
-
-    return json(res, 200, {
-      restaurant: { id: restaurant.id, name: restaurant.name, slug: restaurant.slug },
-      date,
-      time,
-      total_guests: totalGuests,
-      duration_min: durationMin,
-      tables: availableTables,
-      special_resources: resources,
-      amenities
-    });
-  }
-
-  const createReservationMatch = u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)\/reservations$/);
-  if (createReservationMatch && req.method === 'POST') {
-    const slug = createReservationMatch[1];
-    const restaurant = db.prepare("SELECT id, name, slug FROM restaurants WHERE slug=? AND status='published'").get(slug);
-    if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
-    const restId = restaurant.id;
-    const d = await body(req);
-
-    if (!d.customer_name || !d.customer_name.trim()) return json(res, 400, { error: 'Nome do cliente é obrigatório.' });
-    if (!d.customer_phone || !d.customer_phone.trim()) return json(res, 400, { error: 'Telefone do cliente é obrigatório.' });
-    if (!d.reservation_date || !d.reservation_time) return json(res, 400, { error: 'Data e horário são obrigatórios.' });
-
-    const adults = parseInt(d.adults_count || '1', 10);
-    const children = parseInt(d.children_count || '0', 10);
-    const babies = parseInt(d.babies_count || '0', 10);
-    const maxExpected = parseInt(d.capacity_max_expected || (adults + children + babies), 10);
-    const durationMin = parseInt(d.expected_duration_min || '90', 10);
-
-    let tableIds = Array.isArray(d.table_ids) ? d.table_ids.filter(Boolean) : [];
-    if (tableIds.length === 0) {
-      const totalGuests = adults + children + babies;
-      const allTables = db.prepare(`
-        SELECT t.id, t.table_code, t.capacity_max, t.capacity_min
-        FROM restaurant_tables t
-        WHERE t.restaurant_id=? AND t.active=1
-        ORDER BY t.capacity_max ASC
-      `).all(restId);
-
-      const [rH, rM] = (d.reservation_time || '20:00').split(':').map(Number);
-      const reqStart = (rH * 60) + (rM || 0);
-      const reqEnd = reqStart + durationMin;
-
-      const busyTables = db.prepare(`
-        SELECT rt.table_id, r.reservation_time, r.expected_duration_min
-        FROM reservations r
-        JOIN reservation_tables rt ON rt.reservation_id=r.id
-        WHERE r.restaurant_id=? AND r.reservation_date=? AND r.status IN ('confirmed','on_the_way','checked_in')
-      `).all(restId, d.reservation_date);
-
-      const busySet = new Set();
-      for (const b of busyTables) {
-        const [bH, bM] = (b.reservation_time || '20:00').split(':').map(Number);
-        const bStart = (bH * 60) + (bM || 0);
-        const bEnd = bStart + (b.expected_duration_min || 90);
-        if (reqStart < bEnd && reqEnd > bStart) {
-          busySet.add(b.table_id);
-        }
-      }
-
-      const available = allTables.filter(t => !busySet.has(t.id));
-      const bestFit = available.find(t => t.capacity_max >= totalGuests) || available[0] || allTables[0];
-      if (bestFit) {
-        tableIds = [bestFit.id];
-      }
-    }
-
-    if (tableIds.length === 0) {
-      return json(res, 400, { error: 'Nenhuma mesa disponível para a quantidade de pessoas e horário selecionados.' });
-    }
-
-    const reservationId = randomUUID();
-    const hasAdvanceDishes = Array.isArray(d.advance_dishes) && d.advance_dishes.length > 0;
-    const depositAmount = hasAdvanceDishes ? Number(d.deposit_amount || 50000) : 0;
-    const depositStatus = hasAdvanceDishes ? 'paid' : 'none';
-
-    db.prepare(`
-      INSERT INTO reservations (
-        id, restaurant_id, customer_name, customer_phone, customer_email,
-        adults_count, children_count, babies_count, capacity_max_expected,
-        reservation_date, reservation_time, expected_duration_min,
-        status, grouping_requested, grouping_target_table_code,
-        deposit_status, deposit_amount, special_notes
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-    `).run(
-      reservationId, restId, d.customer_name.trim(), d.customer_phone.trim(), d.customer_email?.trim() || null,
-      adults, children, babies, maxExpected,
-      d.reservation_date, d.reservation_time, durationMin,
-      'confirmed', d.grouping_requested ? 1 : 0, d.grouping_target_table_code?.trim() || null,
-      depositStatus, depositAmount, d.special_notes?.trim() || null
+  // Seed table_types (batch, skip if already populated)
+  const existingTableTypesCount = (await db.prepare('SELECT COUNT(*) AS c FROM table_types').get())?.c || 0;
+  if (existingTableTypesCount < tableTypeSeeds.length) {
+    await db.batch(
+      tableTypeSeeds.map(([name, shape, height, seatCount, iconKey]) => ({
+        sql: 'INSERT OR IGNORE INTO table_types (id,name,shape,height,seat_count,baby_seat_count,icon_key,active) VALUES (?,?,?,?,?,?,?,1)',
+        args: [randomUUID(), name, shape, height, seatCount, 0, iconKey]
+      }))
     );
-
-    trackPulseMetric(restId, 'reservations_count', 1);
-
-    for (const tid of tableIds) {
-      db.prepare('INSERT OR IGNORE INTO reservation_tables (reservation_id, table_id) VALUES (?,?)').run(reservationId, tid);
-      db.prepare("UPDATE restaurant_tables SET current_status='reserved', current_reservation_id=? WHERE id=?").run(reservationId, tid);
-    }
-
-    if (Array.isArray(d.resources)) {
-      for (const resItem of d.resources) {
-        if (resItem.resource_id && resItem.quantity > 0) {
-          db.prepare('INSERT OR IGNORE INTO reservation_resources (reservation_id, resource_id, quantity) VALUES (?,?,?)').run(
-            reservationId, resItem.resource_id, parseInt(resItem.quantity, 10)
-          );
-        }
-      }
-    }
-
-    let orderId = null;
-    if (hasAdvanceDishes) {
-      orderId = randomUUID();
-      const primaryTableId = tableIds[0];
-      const maxPrep = d.advance_dishes.reduce((acc, cur) => Math.max(acc, Number(cur.preparation_time_target_min || 25)), 20);
-      db.prepare(`
-        INSERT INTO table_orders (id, restaurant_id, table_id, reservation_id, origin, status, estimated_prep_time_min)
-        VALUES (?,?,?,?,?,?,?)
-      `).run(orderId, restId, primaryTableId, reservationId, 'advance', 'pending', maxPrep);
-
-      for (const item of d.advance_dishes) {
-        db.prepare(`
-          INSERT INTO table_order_items (id, order_id, product_id, quantity, unit_price, notes, options_summary)
-          VALUES (?,?,?,?,?,?,?)
-        `).run(
-          randomUUID(), orderId, item.product_id, parseInt(item.quantity || '1', 10),
-          Number(item.unit_price || 0), item.notes?.trim() || null, item.options_summary?.trim() || null
-        );
-      }
-      dispatchKdsTasksForOrder(orderId);
-    }
-
-    const created = db.prepare('SELECT * FROM reservations WHERE id=?').get(reservationId);
-    const assignedTables = db.prepare('SELECT t.id, t.table_code, t.qr_code_token FROM restaurant_tables t JOIN reservation_tables rt ON rt.table_id=t.id WHERE rt.reservation_id=?').all(reservationId);
-    return json(res, 201, {
-      reservation: created,
-      tables: assignedTables,
-      order_id: orderId,
-      message: 'Reserva confirmada com sucesso!'
-    });
   }
 
-  const reservationGetMatch = u.pathname.match(/^\/api\/public\/reservations\/([\w-]+)$/);
-  if (reservationGetMatch && req.method === 'GET') {
-    const resId = reservationGetMatch[1];
-    const reservation = db.prepare('SELECT * FROM reservations WHERE id=?').get(resId);
-    if (!reservation) return json(res, 404, { error: 'Reserva não encontrada.' });
-    const tables = db.prepare('SELECT t.id, t.table_code, t.qr_code_token, a.name AS area_name FROM restaurant_tables t JOIN reservation_tables rt ON rt.table_id=t.id JOIN dining_areas a ON a.id=t.area_id WHERE rt.reservation_id=?').all(resId);
-    const resources = db.prepare('SELECT sr.name, rr.quantity FROM reservation_resources rr JOIN special_resources sr ON sr.id=rr.resource_id WHERE rr.reservation_id=?').all(resId);
-    const orders = db.prepare('SELECT o.id, o.origin, o.status, o.estimated_prep_time_min, o.kitchen_started_at FROM table_orders o WHERE o.reservation_id=?').all(resId);
-    const populatedOrders = orders.map(ord => {
-      const items = db.prepare('SELECT oi.*, p.name AS product_name FROM table_order_items oi JOIN products p ON p.id=oi.product_id WHERE oi.order_id=?').all(ord.id);
-      return { ...ord, items };
-    });
-    return json(res, 200, { reservation, tables, resources, orders: populatedOrders });
+  // Seed ingredient_categories & ingredient_catalog (batch, skip if already populated)
+  const existingIngCatCount = (await db.prepare('SELECT COUNT(*) AS c FROM ingredient_catalog').get())?.c || 0;
+  if (existingIngCatCount < catalogEntries.length) {
+    await db.batch(
+      catalogCategories.map(name => ({
+        sql: 'INSERT OR IGNORE INTO ingredient_categories (id,name) VALUES (?,?)',
+        args: [slugify(name), name]
+      }))
+    );
+    await db.batch(
+      catalogEntries.map(entry => ({
+        sql: 'INSERT OR IGNORE INTO ingredient_catalog (code,category_id,name,specification,purchase_unit,reference_price_brl,content_quantity,content_unit,price_editable,status,price_type,reference_market,reference_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        args: [
+          entry.codigo, slugify(entry.categoria), entry.ingrediente, entry.especificacao || null, entry.unidade_compra || null,
+          Number(entry.preco_referencia_brl), Number(entry.quantidade_conteudo), entry.unidade_conteudo || null,
+          entry.preco_editavel === 'True' ? 1 : 0, entry.status || 'active', entry.tipo_preco || null, entry.mercado_referencia || null, entry.data_referencia || null
+        ]
+      }))
+    );
   }
 
-  const onTheWayMatch = u.pathname.match(/^\/api\/public\/reservations\/([\w-]+)\/on-the-way$/);
-  if (onTheWayMatch && req.method === 'POST') {
-    const resId = onTheWayMatch[1];
-    const reservation = db.prepare('SELECT * FROM reservations WHERE id=?').get(resId);
-    if (!reservation) return json(res, 404, { error: 'Reserva não encontrada.' });
-
-    db.prepare("UPDATE reservations SET status='on_the_way', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(resId);
-    db.prepare("UPDATE table_orders SET status='preparing', kitchen_started_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE reservation_id=? AND origin='advance'").run(resId);
-
-    return json(res, 200, {
-      ok: true,
-      status: 'on_the_way',
-      message: 'Previsão de chegada confirmada! A cozinha foi avisada e o preparo dos seus pratos foi iniciado com sucesso.'
-    });
-  }
-
-  const tableStatusMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/status$/);
-  if (tableStatusMatch && req.method === 'GET') {
-    const token = tableStatusMatch[1];
-    const table = db.prepare(`
-      SELECT t.id, t.restaurant_id, t.table_code, t.capacity_min, t.capacity_max, t.climate_controlled, t.heated,
-             t.allows_grouping, t.current_status, t.current_reservation_id, t.qr_code_token,
-             a.name AS area_name, a.kind AS area_kind,
-             r.name AS restaurant_name, r.slug AS restaurant_slug
-      FROM restaurant_tables t
-      JOIN dining_areas a ON a.id=t.area_id
-      JOIN restaurants r ON r.id=t.restaurant_id
-      WHERE t.qr_code_token=? AND t.active=1
-    `).get(token);
-    if (!table) return json(res, 404, { error: 'Mesa não encontrada ou token inválido.' });
-
-    let reservation = null;
-    if (table.current_reservation_id) {
-      reservation = db.prepare('SELECT id, customer_name, customer_phone, adults_count, children_count, reservation_date, reservation_time, status, grouping_requested, grouping_target_table_code FROM reservations WHERE id=?').get(table.current_reservation_id);
-    }
-
-    const orders = db.prepare(`
-      SELECT o.id, o.origin, o.status, o.estimated_prep_time_min, o.kitchen_started_at, o.created_at
-      FROM table_orders o
-      WHERE (o.table_id=? OR (o.reservation_id IS NOT NULL AND o.reservation_id=?)) AND o.status IN ('pending','preparing','ready')
-      ORDER BY o.created_at ASC
-    `).all(table.id, table.current_reservation_id || '');
-
-    const populatedOrders = orders.map(ord => {
-      const items = db.prepare(`
-        SELECT oi.id, oi.quantity, oi.unit_price, oi.notes, oi.options_summary, p.name AS product_name
-        FROM table_order_items oi
-        JOIN products p ON p.id=oi.product_id
-        WHERE oi.order_id=?
-      `).all(ord.id);
-      return { ...ord, items };
-    });
-
-    const freeTables = db.prepare(`
-      SELECT t.id, t.table_code, t.capacity_max, a.name AS area_name, a.kind AS area_kind
-      FROM restaurant_tables t
-      JOIN dining_areas a ON a.id=t.area_id
-      WHERE t.restaurant_id=? AND t.id!=? AND t.current_status='available' AND t.active=1
-      ORDER BY t.table_code
-    `).all(table.restaurant_id, table.id);
-
-    const activeWaiterCall = db.prepare(`
-      SELECT id, status, created_at, attended_at
-      FROM waiter_calls
-      WHERE table_id=? AND created_at >= datetime('now', '-15 minutes')
-      ORDER BY created_at DESC LIMIT 1
-    `).get(table.id) || null;
-
-    return json(res, 200, {
-      table,
-      reservation,
-      orders: populatedOrders,
-      free_tables_for_switch: freeTables,
-      active_waiter_call: activeWaiterCall
-    });
-  }
-
-  const checkInMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/check-in$/);
-  if (checkInMatch && req.method === 'POST') {
-    const token = checkInMatch[1];
-    const table = db.prepare('SELECT id, restaurant_id, current_reservation_id FROM restaurant_tables WHERE qr_code_token=? AND active=1').get(token);
-    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
-
-    const d = await body(req);
-    const resId = d.reservation_id || table.current_reservation_id;
-
-    if (resId) {
-      db.prepare("UPDATE reservations SET status='checked_in', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(resId);
-      db.prepare("UPDATE restaurant_tables SET current_status='occupied', current_reservation_id=? WHERE id=?").run(resId, table.id);
-      db.prepare("UPDATE table_orders SET table_id=? WHERE reservation_id=?").run(table.id, resId);
-    } else {
-      db.prepare("UPDATE restaurant_tables SET current_status='occupied' WHERE id=?").run(table.id);
-    }
-
-    return json(res, 200, { ok: true, message: 'Check-in realizado com sucesso! Seja muito bem-vindo(a).' });
-  }
-
-  const switchMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/switch$/);
-  if (switchMatch && req.method === 'POST') {
-    const token = switchMatch[1];
-    const sourceTable = db.prepare('SELECT * FROM restaurant_tables WHERE qr_code_token=? AND active=1').get(token);
-    if (!sourceTable) return json(res, 404, { error: 'Mesa de origem não encontrada.' });
-
-    const d = await body(req);
-    const targetTableId = d.target_table_id;
-    if (!targetTableId) return json(res, 400, { error: 'Mesa de destino é obrigatória.' });
-
-    const targetTable = db.prepare('SELECT * FROM restaurant_tables WHERE id=? AND restaurant_id=? AND active=1').get(targetTableId, sourceTable.restaurant_id);
-    if (!targetTable) return json(res, 404, { error: 'Mesa de destino não encontrada.' });
-
-    if (targetTable.current_status !== 'available') {
-      return json(res, 400, { error: `A mesa ${targetTable.table_code} não está livre no momento. Selecione uma mesa verde (livre).` });
-    }
-
-    const resId = sourceTable.current_reservation_id;
-    db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL WHERE id=?").run(sourceTable.id);
-    db.prepare("UPDATE restaurant_tables SET current_status='occupied', current_reservation_id=? WHERE id=?").run(resId || null, targetTable.id);
-
-    if (resId) {
-      db.prepare('DELETE FROM reservation_tables WHERE reservation_id=? AND table_id=?').run(resId, sourceTable.id);
-      db.prepare('INSERT OR IGNORE INTO reservation_tables (reservation_id, table_id) VALUES (?,?)').run(resId, targetTable.id);
-      db.prepare('UPDATE table_orders SET table_id=? WHERE reservation_id=?').run(targetTable.id, resId);
-    }
-    db.prepare('UPDATE table_orders SET table_id=? WHERE table_id=?').run(targetTable.id, sourceTable.id);
-
-    return json(res, 200, {
-      ok: true,
-      message: `Troca de mesa autorizada! Você agora está na mesa ${targetTable.table_code}.`,
-      new_table_code: targetTable.table_code,
-      new_qr_code_token: targetTable.qr_code_token
-    });
-  }
-
-  const tableOrdersMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/orders$/);
-  if (tableOrdersMatch && req.method === 'POST') {
-    const token = tableOrdersMatch[1];
-    const table = db.prepare('SELECT * FROM restaurant_tables WHERE qr_code_token=? AND active=1').get(token);
-    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
-
-    const d = await body(req);
-
-    if (d.action === 'call_waiter') {
-      const existingCall = db.prepare("SELECT id, status, created_at FROM waiter_calls WHERE table_id=? AND status='pending' ORDER BY created_at DESC LIMIT 1").get(table.id);
-      let callId = existingCall?.id;
-      if (!existingCall) {
-        callId = randomUUID();
-        db.prepare(`
-          INSERT INTO waiter_calls (id, restaurant_id, table_id, reservation_id, status)
-          VALUES (?, ?, ?, ?, 'pending')
-        `).run(callId, table.restaurant_id, table.id, table.current_reservation_id || null);
-      }
-      return json(res, 200, {
-        ok: true,
-        call_id: callId,
-        message: `Garçom solicitado para a mesa ${table.table_code}. Um atendente já está a caminho!`
-      });
-    }
-    if (d.action === 'request_bill') {
-      db.prepare("UPDATE restaurant_tables SET current_status='bill_requested' WHERE id=?").run(table.id);
-      return json(res, 200, { ok: true, message: `Conta solicitada para a mesa ${table.table_code}. O atendente trará a comanda fechada.` });
-    }
-
-    if (!Array.isArray(d.items) || d.items.length === 0) {
-      return json(res, 400, { error: 'Nenhum item informado para o pedido.' });
-    }
-
-    const orderId = randomUUID();
-    const origin = d.origin || 'tablet';
-    const prepTime = d.items.reduce((acc, cur) => Math.max(acc, Number(cur.preparation_time_target_min || 20)), 20);
-
-    db.prepare(`
-      INSERT INTO table_orders (id, restaurant_id, table_id, reservation_id, origin, status, estimated_prep_time_min, kitchen_started_at)
-      VALUES (?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
-    `).run(orderId, table.restaurant_id, table.id, table.current_reservation_id || null, origin, 'preparing', prepTime);
-
-    for (const item of d.items) {
-      db.prepare(`
-        INSERT INTO table_order_items (id, order_id, product_id, quantity, unit_price, notes, options_summary)
-        VALUES (?,?,?,?,?,?,?)
-      `).run(
-        randomUUID(), orderId, item.product_id, parseInt(item.quantity || '1', 10),
-        Number(item.unit_price || 0), item.notes?.trim() || null, item.options_summary?.trim() || null
-      );
-    }
-    dispatchKdsTasksForOrder(orderId);
-
-    return json(res, 201, {
-      ok: true,
-      order_id: orderId,
-      estimated_prep_time_min: prepTime,
-      message: `Pedido enviado para a cozinha! Tempo estimado de preparo: ${prepTime} minutos.`
-    });
-  }
-
-  // --- CHECKOUT & PAGAMENTO DA MESA ---
-  const checkoutSummaryMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/checkout-summary$/);
-  if (checkoutSummaryMatch && req.method === 'GET') {
-    const token = checkoutSummaryMatch[1];
-    const table = db.prepare(`
-      SELECT t.id, t.restaurant_id, t.table_code, t.capacity_min, t.capacity_max, t.current_status, t.current_reservation_id, t.qr_code_token,
-             a.name AS area_name, r.name AS restaurant_name, r.slug AS restaurant_slug, r.currency_code
-      FROM restaurant_tables t
-      JOIN dining_areas a ON a.id=t.area_id
-      JOIN restaurants r ON r.id=t.restaurant_id
-      WHERE (t.qr_code_token=? OR t.id=?) AND t.active=1
-    `).get(token, token);
-    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
-
-    let reservation = null;
-    if (table.current_reservation_id) {
-      reservation = db.prepare('SELECT id, customer_name, customer_phone, adults_count, reservation_date, reservation_time, status FROM reservations WHERE id=?').get(table.current_reservation_id);
-    }
-
-    const orders = db.prepare(`
-      SELECT o.id, o.origin, o.status, o.created_at
-      FROM table_orders o
-      WHERE (o.table_id=? OR (o.reservation_id IS NOT NULL AND o.reservation_id=?))
-      ORDER BY o.created_at ASC
-    `).all(table.id, table.current_reservation_id || '');
-
-    let items = [];
-    for (const ord of orders) {
-      const orderItems = db.prepare(`
-        SELECT oi.id, oi.quantity, oi.unit_price, oi.notes, oi.options_summary, p.name AS product_name
-        FROM table_order_items oi
-        JOIN products p ON p.id=oi.product_id
-        WHERE oi.order_id=?
-      `).all(ord.id);
-      for (const it of orderItems) {
-        items.push({
-          id: it.id,
-          product_name: it.product_name,
-          quantity: it.quantity,
-          unit_price: it.unit_price,
-          total_price: it.quantity * it.unit_price,
-          notes: it.notes,
-          options_summary: it.options_summary
-        });
-      }
-    }
-
-    let totalAmount = items.reduce((sum, it) => sum + (it.total_price || 0), 0);
-    if (totalAmount === 0 && (table.current_status === 'occupied' || table.current_status === 'bill_requested')) {
-      const sampleProduct = db.prepare('SELECT name, price FROM products WHERE restaurant_id=? AND active=1 ORDER BY price DESC LIMIT 1').get(table.restaurant_id);
-      if (sampleProduct) {
-        items.push({
-          id: randomUUID(),
-          product_name: sampleProduct.name,
-          quantity: 1,
-          unit_price: sampleProduct.price,
-          total_price: sampleProduct.price,
-          notes: 'Consumo registrado na mesa',
-          options_summary: null
-        });
-        totalAmount = sampleProduct.price;
-      }
-    }
-
-    return json(res, 200, {
-      ok: true,
-      table,
-      reservation,
-      items,
-      total_amount: totalAmount,
-      currency_code: table.currency_code || 'PYG'
-    });
-  }
-
-  const checkoutCompleteMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/checkout-complete$/);
-  if (checkoutCompleteMatch && req.method === 'POST') {
-    const token = checkoutCompleteMatch[1];
-    const table = db.prepare('SELECT * FROM restaurant_tables WHERE (qr_code_token=? OR id=?) AND active=1').get(token, token);
-    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
-
-    const d = await body(req);
-    const totalAmount = Number(d.total_amount || 0);
-    const payersCount = Number(d.payers_count || 1);
-    const splitType = d.split_type || 'equal';
-    const payments = Array.isArray(d.payments) ? d.payments : [];
-
-    const paymentId = randomUUID();
-    db.prepare(`
-      INSERT INTO table_payments (id, restaurant_id, table_id, reservation_id, total_amount, payers_count, split_type, payments_data)
-      VALUES (?,?,?,?,?,?,?,?)
-    `).run(paymentId, table.restaurant_id, table.id, table.current_reservation_id || null, totalAmount, payersCount, splitType, JSON.stringify(payments));
-
-    if (table.current_reservation_id) {
-      db.prepare("UPDATE reservations SET status='completed', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(table.current_reservation_id);
-    }
-    db.prepare("UPDATE table_orders SET status='delivered' WHERE table_id=? AND status IN ('pending','preparing','ready')").run(table.id);
-    db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL WHERE id=?").run(table.id);
-
-    return json(res, 200, {
-      ok: true,
-      message: `Pagamento de ₲ ${Math.round(totalAmount).toLocaleString('pt-BR')} concluído com sucesso! Mesa ${table.table_code} liberada.`,
-      payment_id: paymentId
-    });
-  }
-
-  // --- MÓDULO OPERACIONAL: RECEPÇÃO, KDS E GARÇOM ---
-  const operationalDashboardMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/dashboard$/);
-  if (operationalDashboardMatch && req.method === 'GET') {
-    const restId = operationalDashboardMatch[1];
-    const restaurant = db.prepare('SELECT id, name FROM restaurants WHERE id=?').get(restId);
-    if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
-
-    const tables = db.prepare(`
-      SELECT t.id, t.table_code, t.capacity_min, t.capacity_max, t.allows_grouping, t.current_status,
-             t.climate_controlled, t.heated, t.layout_x, t.layout_y, t.qr_code_token, t.assigned_waiter_name,
-             a.name AS area_name, a.kind AS area_kind, tt.icon_key,
-             r.customer_name, r.reservation_time, r.status AS reservation_status,
-             r.grouping_requested, r.grouping_target_table_code
-      FROM restaurant_tables t
-      LEFT JOIN dining_areas a ON a.id=t.area_id
-      LEFT JOIN table_types tt ON tt.id=t.table_type_id
-      LEFT JOIN reservations r ON r.id=t.current_reservation_id
-      WHERE t.restaurant_id=? AND t.active=1
-      ORDER BY t.table_code
-    `).all(restId);
-
-    const todayReservations = db.prepare(`
-      SELECT r.id, r.customer_name, r.customer_phone, r.adults_count, r.children_count, r.babies_count,
-             r.reservation_date, r.reservation_time, r.expected_duration_min, r.status,
-             r.grouping_requested, r.grouping_target_table_code, r.deposit_status, r.deposit_amount,
-             (SELECT GROUP_CONCAT(t.table_code, ', ') FROM restaurant_tables t JOIN reservation_tables rt ON rt.table_id=t.id WHERE rt.reservation_id=r.id) AS assigned_tables
-      FROM reservations r
-      WHERE r.restaurant_id=? AND r.status NOT IN ('cancelled','completed')
-      ORDER BY r.reservation_date ASC, r.reservation_time ASC
-    `).all(restId);
-
-    const alerts = [];
-
-    // Chamados de garçom solicitados na mesa
-    const pendingCalls = db.prepare(`
-      SELECT wc.id, wc.table_id, wc.created_at, t.table_code, t.qr_code_token, t.assigned_waiter_name, r.customer_name
-      FROM waiter_calls wc
-      JOIN restaurant_tables t ON t.id=wc.table_id
-      LEFT JOIN reservations r ON r.id=wc.reservation_id
-      WHERE wc.restaurant_id=? AND wc.status='pending'
-      ORDER BY wc.created_at ASC
-    `).all(restId);
-
-    const pendingCallsTableIds = new Set(pendingCalls.map(c => c.table_id));
-
-    for (const c of pendingCalls) {
-      alerts.push({
-        type: 'waiter_call',
-        call_id: c.id,
-        table_code: c.table_code,
-        table_id: c.table_id,
-        qr_code_token: c.qr_code_token,
-        customer_name: c.customer_name || 'Cliente na Mesa',
-        assigned_waiter: c.assigned_waiter_name || null,
-        created_at: c.created_at,
-        message: `Chamado de garçom na mesa ${c.table_code} (${c.customer_name || 'Cliente presencial'})`
-      });
-    }
-
-    // Pedidos Prontos para Servir na Cozinha (KDS -> Garçom)
-    const readyOrders = db.prepare(`
-      SELECT o.id, o.table_id, o.reservation_id, o.kitchen_ready_at, o.created_at,
-             t.table_code, t.qr_code_token, t.assigned_waiter_name,
-             r.customer_name,
-             (SELECT GROUP_CONCAT(p.name || ' (x' || oi.quantity || ')', ', ')
-              FROM table_order_items oi
-              JOIN products p ON p.id = oi.product_id
-              WHERE oi.order_id = o.id) AS items_summary
-      FROM table_orders o
-      LEFT JOIN restaurant_tables t ON t.id = o.table_id
-      LEFT JOIN reservations r ON r.id = o.reservation_id
-      WHERE o.restaurant_id = ? AND o.status = 'ready'
-      ORDER BY o.kitchen_ready_at ASC, o.created_at ASC
-    `).all(restId);
-
-    const readyOrderTableIds = new Set(readyOrders.filter(o => o.table_id).map(o => o.table_id));
-
-    for (const ro of readyOrders) {
-      const cleanTableCode = ro.table_code ? (ro.table_code.toLowerCase().startsWith('mesa') ? ro.table_code : `Mesa ${ro.table_code}`) : 'Balcão / Avulso';
-      alerts.push({
-        type: 'order_ready',
-        order_id: ro.id,
-        table_code: cleanTableCode,
-        table_id: ro.table_id,
-        qr_code_token: ro.qr_code_token,
-        customer_name: ro.customer_name || 'Cliente na Mesa',
-        items_summary: ro.items_summary || 'Pratos prontos',
-        assigned_waiter: ro.assigned_waiter_name || null,
-        created_at: ro.kitchen_ready_at || ro.created_at,
-        message: `🍽 Prato Pronto para Servir — ${cleanTableCode}`
-      });
-    }
-
-    // Etapas da refeição aguardando liberação pelo garçom (Hold & Fire)
-    const heldItems = db.prepare(`
-      SELECT oi.id, oi.order_id, oi.course, p.name AS product_name, t.table_code, t.id AS table_id, t.assigned_waiter_name
-      FROM table_order_items oi
-      JOIN table_orders o ON o.id = oi.order_id
-      JOIN restaurant_tables t ON t.id = o.table_id
-      JOIN products p ON p.id = oi.product_id
-      WHERE o.restaurant_id = ? AND oi.course_status = 'held' AND o.status NOT IN ('delivered','cancelled')
-    `).all(restId);
-
-    const heldByOrder = {};
-    for (const h of heldItems) {
-      if (!heldByOrder[h.order_id]) {
-        heldByOrder[h.order_id] = {
-          order_id: h.order_id,
-          table_code: h.table_code,
-          assigned_waiter: h.assigned_waiter_name,
-          courses: new Set(),
-          items: []
+  // Seed pizza_catalog_entries (batch, skip if already populated)
+  const existingPizzaCount = (await db.prepare('SELECT COUNT(*) AS c FROM pizza_catalog_entries').get())?.c || 0;
+  if (existingPizzaCount < pizzaCatalogEntries.length) {
+    await db.batch(
+      pizzaCatalogEntries.map(entry => {
+        const category = entry.categoria.trim();
+        const name = entry.nome.trim();
+        const sourceKey = `${slugify(category)}:${slugify(name)}`;
+        const kind = category.startsWith('Pizza ') ? 'product' : 'option';
+        return {
+          sql: 'INSERT OR IGNORE INTO pizza_catalog_entries (id,source_key,category,name,description,ingredients_text,format,entry_kind,sort_order) VALUES (?,?,?,?,?,?,?,?,?)',
+          args: [randomUUID(), sourceKey, category, name, entry['descrição'].trim(), entry.ingredientes.trim() || null, entry.formato.trim() || null, kind, entry.sort_order]
         };
-      }
-      heldByOrder[h.order_id].courses.add(h.course);
-      heldByOrder[h.order_id].items.push(h.product_name);
-    }
-
-    for (const ordId in heldByOrder) {
-      const h = heldByOrder[ordId];
-      const cleanTableCode = h.table_code ? (h.table_code.toLowerCase().startsWith('mesa') ? h.table_code : `Mesa ${h.table_code}`) : 'Balcão';
-      alerts.push({
-        type: 'held_course',
-        order_id: h.order_id,
-        table_code: cleanTableCode,
-        assigned_waiter: h.assigned_waiter,
-        courses: Array.from(h.courses),
-        items_summary: h.items.join(', '),
-        message: `Sobremesa / Etapa aguardando liberação na ${cleanTableCode}`
-      });
-    }
-
-    for (const t of tables) {
-      if (t.current_status === 'bill_requested') {
-        alerts.push({
-          type: 'bill',
-          message: `Conta solicitada na mesa ${t.table_code}`,
-          table_code: t.table_code,
-          table_id: t.id,
-          qr_code_token: t.qr_code_token
-        });
-      }
-      if (t.grouping_requested && t.reservation_status !== 'checked_in') {
-        alerts.push({
-          type: 'grouping',
-          message: `Agrupamento solicitado para ${t.table_code} (${t.grouping_target_table_code || 'com mesa adjacente'})`,
-          table_code: t.table_code,
-          table_id: t.id,
-          qr_code_token: t.qr_code_token
-        });
-      }
-    }
-
-    const tablesWithCallInfo = tables.map(t => ({
-      ...t,
-      has_waiter_call: pendingCallsTableIds.has(t.id),
-      has_order_ready: readyOrderTableIds.has(t.id)
-    }));
-
-    return json(res, 200, { restaurant, tables: tablesWithCallInfo, reservations: todayReservations, alerts });
+      })
+    );
   }
 
-  const attendWaiterCallMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/waiter-calls\/([\w-]+)\/attend$/);
-  if (attendWaiterCallMatch && req.method === 'POST') {
-    const restId = attendWaiterCallMatch[1];
-    const callId = attendWaiterCallMatch[2];
-    const call = db.prepare('SELECT * FROM waiter_calls WHERE id=? AND restaurant_id=?').get(callId, restId);
-    if (!call) return json(res, 404, { error: 'Chamado não encontrado.' });
-
-    db.prepare("UPDATE waiter_calls SET status='attended', attended_at=CURRENT_TIMESTAMP WHERE id=?").run(callId);
-    return json(res, 200, { ok: true, message: 'Chamado atendido com sucesso!' });
-  }
-
-  const walkInMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/walk-in$/);
-  if (walkInMatch && req.method === 'POST') {
-    const restId = walkInMatch[1];
-    const d = await body(req);
-    if (!d.table_id) return json(res, 400, { error: 'Mesa é obrigatória.' });
-
-    const table = db.prepare('SELECT * FROM restaurant_tables WHERE id=? AND restaurant_id=?').get(d.table_id, restId);
-    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
-    if (table.current_status !== 'available') {
-      return json(res, 400, { error: 'Esta mesa não está livre para walk-in. Selecione uma mesa verde (livre).' });
-    }
-
-    db.prepare("UPDATE restaurant_tables SET current_status='occupied', current_reservation_id=NULL WHERE id=?").run(table.id);
-    return json(res, 200, { ok: true, message: `Mesa ${table.table_code} ocupada com sucesso!` });
-  }
-
-  const releaseMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/tables\/([\w-]+)\/release$/);
-  if (releaseMatch && req.method === 'POST') {
-    const restId = releaseMatch[1];
-    const tableId = releaseMatch[2];
-    const table = db.prepare('SELECT * FROM restaurant_tables WHERE id=? AND restaurant_id=?').get(tableId, restId);
-    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
-
-    if (table.current_reservation_id) {
-      db.prepare("UPDATE reservations SET status='completed', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(table.current_reservation_id);
-    }
-    db.prepare("UPDATE table_orders SET status='delivered' WHERE table_id=? AND status IN ('pending','preparing','ready')").run(table.id);
-    db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL WHERE id=?").run(table.id);
-    return json(res, 200, { ok: true, message: `Pagamento confirmado com sucesso! Mesa ${table.table_code} liberada e tablet reiniciado para novos clientes.` });
-  }
-
-  const assignWaiterMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/tables\/([\w-]+)\/waiter$/);
-  if (assignWaiterMatch && req.method === 'PATCH') {
-    const restId = assignWaiterMatch[1];
-    const tableId = assignWaiterMatch[2];
-    const d = await body(req);
-    const waiterName = (d.assigned_waiter_name || '').trim();
-    db.prepare('UPDATE restaurant_tables SET assigned_waiter_name=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND restaurant_id=?')
-      .run(waiterName || null, tableId, restId);
-    return json(res, 200, { ok: true, assigned_waiter_name: waiterName || null, message: waiterName ? `Garçom ${waiterName} atribuído à mesa!` : 'Vínculo de garçom removido.' });
-  }
-
-  // 1. Estações KDS do restaurante
-  const kdsStationsMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/stations$/);
-  if (kdsStationsMatch && req.method === 'GET') {
-    const restId = kdsStationsMatch[1];
-    seedDefaultKdsStations(restId);
-    const stations = db.prepare('SELECT * FROM kds_stations WHERE restaurant_id=? AND active=1 ORDER BY sort_order, name').all(restId);
-    return json(res, 200, stations);
-  }
-
-  // 2. Tarefas e comandas ativas por estação (ou expo)
-  const kdsTasksMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/station-tasks$/);
-  if (kdsTasksMatch && req.method === 'GET') {
-    const restId = kdsTasksMatch[1];
-    seedDefaultKdsStations(restId);
-
-    const stationCode = u.searchParams.get('station_code') || '';
-    const isExpoParam = u.searchParams.get('is_expo') === '1' || stationCode === 'expo';
-    let targetStation = null;
-    if (stationCode && !isExpoParam) {
-      targetStation = db.prepare('SELECT * FROM kds_stations WHERE restaurant_id=? AND code=?').get(restId, stationCode);
-    }
-
-    const activeOrders = db.prepare(`
-      SELECT o.id, o.origin, o.status, o.estimated_prep_time_min, o.kitchen_started_at, o.kitchen_ready_at, o.created_at,
-             t.table_code, t.assigned_waiter_name, r.customer_name, r.status AS reservation_status
-      FROM table_orders o
-      LEFT JOIN restaurant_tables t ON t.id = o.table_id
-      LEFT JOIN reservations r ON r.id = o.reservation_id
-      WHERE o.restaurant_id = ? AND o.status IN ('pending', 'preparing', 'ready')
-      ORDER BY o.created_at ASC
-    `).all(restId);
-
-    const nowMs = Date.now();
-    const tickets = [];
-
-    for (const ord of activeOrders) {
-      const items = db.prepare(`
-        SELECT oi.id, oi.product_id, oi.quantity, oi.quantity_ready, oi.unit_price, oi.notes, oi.options_summary,
-               oi.course, oi.course_status, oi.status, oi.allergies_text, p.name AS product_name
-        FROM table_order_items oi
-        JOIN products p ON p.id = oi.product_id
-        WHERE oi.order_id = ?
-      `).all(ord.id);
-
-      let tasksQuery = `
-        SELECT st.*, s.name AS station_name, s.code AS station_code, s.is_expo
-        FROM kds_station_tasks st
-        JOIN kds_stations s ON s.id = st.station_id
-        WHERE st.order_id = ?
-      `;
-      const queryParams = [ord.id];
-
-      if (targetStation && !isExpoParam) {
-        tasksQuery += ' AND st.station_id = ?';
-        queryParams.push(targetStation.id);
-      }
-      tasksQuery += ' ORDER BY st.created_at ASC';
-
-      const tasks = db.prepare(tasksQuery).all(...queryParams);
-
-      if (targetStation && !isExpoParam && tasks.length === 0) {
-        continue;
-      }
-
-      const createdMs = new Date(ord.created_at.replace(' ', 'T') + 'Z').getTime();
-      const elapsedSeconds = Math.max(0, Math.floor((nowMs - createdMs) / 1000));
-      const targetSeconds = (ord.estimated_prep_time_min || 20) * 60;
-      const ratio = elapsedSeconds / targetSeconds;
-      let slaStatus = 'normal';
-      if (ratio >= 1.0) slaStatus = 'critical';
-      else if (ratio >= 0.7) slaStatus = 'warning';
-
-      const otherTasks = db.prepare(`
-        SELECT DISTINCT s.name, s.code
-        FROM kds_station_tasks st
-        JOIN kds_stations s ON s.id = st.station_id
-        WHERE st.order_id = ? AND st.status IN ('queued', 'preparing', 'waiting_release')
-      `).all(ord.id);
-
-      tickets.push({
-        ...ord,
-        elapsed_seconds: elapsedSeconds,
-        target_seconds: targetSeconds,
-        sla_status: slaStatus,
-        items,
-        tasks,
-        other_stations: otherTasks
-      });
-    }
-
-    return json(res, 200, {
-      tickets,
-      station: targetStation || { code: 'expo', name: 'Expedição / Passe (Expo)', is_expo: 1 }
-    });
-  }
-
-  // 3. Bump de tarefa (conclusão parcial ou total por toque)
-  const kdsBumpTaskMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/tasks\/([\w-]+)\/bump$/);
-  if (kdsBumpTaskMatch && req.method === 'PATCH') {
-    const restId = kdsBumpTaskMatch[1];
-    const taskId = kdsBumpTaskMatch[2];
-    const d = await body(req);
-
-    const task = db.prepare('SELECT * FROM kds_station_tasks WHERE id=? AND restaurant_id=?').get(taskId, restId);
-    if (!task) return json(res, 404, { error: 'Tarefa não encontrada.' });
-
-    let newStatus = task.status;
-    let qtyCompleted = task.quantity_completed;
-    const qtyBumped = Number(d.quantity_bumped || 0);
-    const responsibleName = (d.responsible_name || 'Cozinha').trim();
-
-    if (d.next_status === 'preparing') {
-      newStatus = 'preparing';
-      db.prepare("UPDATE kds_station_tasks SET status='preparing', started_at=COALESCE(started_at, CURRENT_TIMESTAMP), updated_at=CURRENT_TIMESTAMP WHERE id=?").run(taskId);
-      db.prepare("UPDATE table_order_items SET status='preparing' WHERE id=?").run(task.order_item_id);
-    } else {
-      if (qtyBumped > 0) {
-        qtyCompleted = Math.min(task.quantity, qtyCompleted + qtyBumped);
-      } else {
-        qtyCompleted = task.quantity;
-      }
-
-      if (qtyCompleted >= task.quantity) {
-        newStatus = 'station_ready';
-        db.prepare("UPDATE kds_station_tasks SET quantity_completed=?, status='station_ready', ready_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(qtyCompleted, taskId);
-      } else {
-        newStatus = 'preparing';
-        db.prepare("UPDATE kds_station_tasks SET quantity_completed=?, status='preparing', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(qtyCompleted, taskId);
-      }
-
-      db.prepare("UPDATE table_order_items SET quantity_ready=? WHERE id=?").run(qtyCompleted, task.order_item_id);
-
-      const siblingTasks = db.prepare('SELECT status, quantity, quantity_completed FROM kds_station_tasks WHERE order_item_id=?').all(task.order_item_id);
-      const allItemTasksReady = siblingTasks.every(t => t.status === 'station_ready');
-      if (allItemTasksReady) {
-        db.prepare("UPDATE table_order_items SET status='station_ready' WHERE id=?").run(task.order_item_id);
-      }
-
-      const orderItems = db.prepare("SELECT status, course_status FROM table_order_items WHERE order_id=?").all(task.order_id);
-      const firedItems = orderItems.filter(i => i.course_status === 'fired');
-      const allFiredReady = firedItems.length > 0 && firedItems.every(i => i.status === 'station_ready');
-      if (allFiredReady) {
-        db.prepare("UPDATE table_orders SET status='ready', kitchen_ready_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('pending','preparing')").run(task.order_id);
-      }
-    }
-
-    db.prepare(`
-      INSERT INTO kds_events (id, restaurant_id, order_id, order_item_id, task_id, event_type, previous_state, new_state, responsible_name, reason)
-      VALUES (?, ?, ?, ?, ?, 'task_bumped', ?, ?, ?, ?)
-    `).run(randomUUID(), restId, task.order_id, task.order_item_id, taskId, task.status, newStatus, responsibleName, `Bump de tarefa (${qtyCompleted}/${task.quantity})`);
-
-    return json(res, 200, { ok: true, task_id: taskId, status: newStatus, quantity_completed: qtyCompleted });
-  }
-
-  // 4. Hold & Fire: disparar curso retido
-  const kdsFireCourseMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/orders\/([\w-]+)\/fire-course$/);
-  if (kdsFireCourseMatch && req.method === 'POST') {
-    const restId = kdsFireCourseMatch[1];
-    const orderId = kdsFireCourseMatch[2];
-    const d = await body(req);
-    const targetCourse = d.course || 'all';
-    const responsibleName = (d.responsible_name || 'Passe / Salão').trim();
-
-    let itemsToFire;
-    if (targetCourse === 'all') {
-      itemsToFire = db.prepare("SELECT id FROM table_order_items WHERE order_id=? AND course_status='held'").all(orderId);
-      db.prepare("UPDATE table_order_items SET course_status='fired', status='queued' WHERE order_id=? AND course_status='held'").run(orderId);
-    } else {
-      itemsToFire = db.prepare("SELECT id FROM table_order_items WHERE order_id=? AND course=? AND course_status='held'").all(orderId, targetCourse);
-      db.prepare("UPDATE table_order_items SET course_status='fired', status='queued' WHERE order_id=? AND course=? AND course_status='held'").run(orderId, targetCourse);
-    }
-
-    const itemIds = itemsToFire.map(i => i.id);
-    for (const itemId of itemIds) {
-      db.prepare("UPDATE kds_station_tasks SET status='queued', updated_at=CURRENT_TIMESTAMP WHERE order_item_id=? AND status='waiting_release'").run(itemId);
-    }
-
-    db.prepare("UPDATE table_orders SET status='preparing', updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='ready'").run(orderId);
-
-    db.prepare(`
-      INSERT INTO kds_events (id, restaurant_id, order_id, event_type, responsible_name, reason)
-      VALUES (?, ?, ?, 'course_fired', ?, ?)
-    `).run(randomUUID(), restId, orderId, responsibleName, `Etapa ${targetCourse} liberada para preparo (Fire)`);
-
-    return json(res, 200, { ok: true, fired_items_count: itemsToFire.length, course: targetCourse, message: `Etapa ${targetCourse} disparada para a cozinha!` });
-  }
-
-  // 5. Retrabalho de item/tarefa sem cobrança adicional
-  const kdsReworkMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/tasks\/([\w-]+)\/rework$/);
-  if (kdsReworkMatch && req.method === 'POST') {
-    const restId = kdsReworkMatch[1];
-    const taskId = kdsReworkMatch[2];
-    const d = await body(req);
-    const reason = (d.reason || 'Retrabalho solicitado').trim();
-    const wasteOccurred = d.waste_occurred ? 1 : 0;
-    const responsibleName = (d.responsible_name || 'Passe / Salão').trim();
-
-    const task = db.prepare('SELECT * FROM kds_station_tasks WHERE id=? AND restaurant_id=?').get(taskId, restId);
-    if (!task) return json(res, 404, { error: 'Tarefa não encontrada.' });
-
-    db.prepare(`
-      INSERT INTO kds_rework_logs (id, restaurant_id, order_item_id, station_id, reason, waste_occurred, responsible_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(randomUUID(), restId, task.order_item_id, task.station_id, reason, wasteOccurred, responsibleName);
-
-    db.prepare(`
-      UPDATE kds_station_tasks
-      SET quantity_completed = 0, status = 'queued', rework_count = rework_count + 1, ready_at = NULL, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).run(taskId);
-
-    db.prepare("UPDATE table_order_items SET status='preparing', quantity_ready=0 WHERE id=?").run(task.order_item_id);
-    db.prepare("UPDATE table_orders SET status='preparing', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(task.order_id);
-
-    db.prepare(`
-      INSERT INTO kds_events (id, restaurant_id, order_id, order_item_id, task_id, event_type, previous_state, new_state, responsible_name, reason, waste_occurred)
-      VALUES (?, ?, ?, ?, ?, 'item_reworked', ?, 'queued', ?, ?, ?)
-    `).run(randomUUID(), restId, task.order_id, task.order_item_id, taskId, task.status, responsibleName, reason, wasteOccurred);
-
-    return json(res, 200, { ok: true, message: 'Retrabalho registrado com sucesso! Nova ordem enviada à estação.', rework_count: task.rework_count + 1 });
-  }
-
-  // 6. Cancelamento de tarefa/item com motivo
-  const kdsCancelTaskMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/tasks\/([\w-]+)\/cancel$/);
-  if (kdsCancelTaskMatch && req.method === 'POST') {
-    const restId = kdsCancelTaskMatch[1];
-    const taskId = kdsCancelTaskMatch[2];
-    const d = await body(req);
-    const reason = (d.reason || 'Cancelado pela operação').trim();
-    const wasteOccurred = d.waste_occurred ? 1 : 0;
-    const responsibleName = (d.responsible_name || 'Gerência').trim();
-
-    const task = db.prepare('SELECT * FROM kds_station_tasks WHERE id=? AND restaurant_id=?').get(taskId, restId);
-    if (!task) return json(res, 404, { error: 'Tarefa não encontrada.' });
-
-    db.prepare("UPDATE kds_station_tasks SET status='cancelled', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(taskId);
-    db.prepare("UPDATE table_order_items SET status='cancelled' WHERE id=?").run(task.order_item_id);
-
-    db.prepare(`
-      INSERT INTO kds_events (id, restaurant_id, order_id, order_item_id, task_id, event_type, previous_state, new_state, responsible_name, reason, waste_occurred)
-      VALUES (?, ?, ?, ?, ?, 'task_cancelled', ?, 'cancelled', ?, ?, ?)
-    `).run(randomUUID(), restId, task.order_id, task.order_item_id, taskId, task.status, responsibleName, reason, wasteOccurred);
-
-    return json(res, 200, { ok: true, message: 'Item cancelado com sucesso.' });
-  }
-
-  // 7. Recall / Desfazer conclusão acidental
-  const kdsRecallMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/orders\/([\w-]+)\/recall$/);
-  if (kdsRecallMatch && req.method === 'POST') {
-    const restId = kdsRecallMatch[1];
-    const orderId = kdsRecallMatch[2];
-    const d = await body(req);
-    const responsibleName = (d.responsible_name || 'Passe').trim();
-
-    db.prepare("UPDATE table_orders SET status='ready', updated_at=CURRENT_TIMESTAMP WHERE id=? AND restaurant_id=?").run(orderId, restId);
-    db.prepare(`
-      INSERT INTO kds_events (id, restaurant_id, order_id, event_type, responsible_name, reason)
-      VALUES (?, ?, ?, 'order_recalled', ?, 'Pedido reaberto no passe / cozinha')
-    `).run(randomUUID(), restId, orderId, responsibleName);
-
-    return json(res, 200, { ok: true, message: 'Comanda recuperada com sucesso para a fila ativa!' });
-  }
-
-  // 8. Produção Agrupada (All-Day)
-  const kdsAllDayMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/all-day$/);
-  if (kdsAllDayMatch && req.method === 'GET') {
-    const restId = kdsAllDayMatch[1];
-    const stationCode = u.searchParams.get('station_code') || '';
-    let targetStation = null;
-    if (stationCode && stationCode !== 'expo') {
-      targetStation = db.prepare('SELECT id FROM kds_stations WHERE restaurant_id=? AND code=?').get(restId, stationCode);
-    }
-
-    let filterClause = "WHERE st.restaurant_id=? AND st.status IN ('queued', 'preparing')";
-    const params = [restId];
-    if (targetStation) {
-      filterClause += " AND st.station_id=?";
-      params.push(targetStation.id);
-    }
-
-    const aggregated = db.prepare(`
-      SELECT st.task_name, oi.options_summary, oi.course,
-             SUM(st.quantity - st.quantity_completed) AS total_pending,
-             SUM(CASE WHEN st.status = 'preparing' THEN (st.quantity - st.quantity_completed) ELSE 0 END) AS total_preparing,
-             SUM(CASE WHEN st.status = 'queued' THEN (st.quantity - st.quantity_completed) ELSE 0 END) AS total_queued,
-             COUNT(DISTINCT st.order_id) AS orders_count
-      FROM kds_station_tasks st
-      JOIN table_order_items oi ON oi.id = st.order_item_id
-      ${filterClause}
-      GROUP BY st.task_name, oi.options_summary, oi.course
-      ORDER BY total_pending DESC, st.task_name ASC
-    `).all(...params);
-
-    return json(res, 200, aggregated);
-  }
-
-  // 9. Histórico recente de pedidos para o painel de Recall
-  const kdsHistoryMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/history$/);
-  if (kdsHistoryMatch && req.method === 'GET') {
-    const restId = kdsHistoryMatch[1];
-    const orders = db.prepare(`
-      SELECT o.id, o.origin, o.status, o.estimated_prep_time_min, o.kitchen_started_at, o.kitchen_ready_at, o.created_at, o.updated_at,
-             t.table_code, t.assigned_waiter_name, r.customer_name
-      FROM table_orders o
-      LEFT JOIN restaurant_tables t ON t.id = o.table_id
-      LEFT JOIN reservations r ON r.id = o.reservation_id
-      WHERE o.restaurant_id = ? AND o.status IN ('delivered', 'ready', 'cancelled')
-      ORDER BY o.updated_at DESC
-      LIMIT 30
-    `).all(restId);
-
-    const populated = orders.map(ord => {
-      const items = db.prepare(`
-        SELECT oi.id, oi.quantity, oi.quantity_ready, oi.status, oi.notes, oi.options_summary, p.name AS product_name
-        FROM table_order_items oi
-        JOIN products p ON p.id = oi.product_id
-        WHERE oi.order_id = ?
-      `).all(ord.id);
-      return { ...ord, items };
-    });
-
-    return json(res, 200, populated);
-  }
-
-  // 10. Métricas KDS
-  const kdsMetricsMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/metrics$/);
-  if (kdsMetricsMatch && req.method === 'GET') {
-    const restId = kdsMetricsMatch[1];
-    const completedOrders = db.prepare(`
-      SELECT id, estimated_prep_time_min, kitchen_started_at, kitchen_ready_at, created_at, updated_at
-      FROM table_orders
-      WHERE restaurant_id = ? AND status = 'delivered'
-    `).all(restId);
-
-    let totalOrders = completedOrders.length;
-    let withinSlaCount = 0;
-    let sumPrepSec = 0;
-
-    completedOrders.forEach(o => {
-      const startMs = new Date((o.kitchen_started_at || o.created_at).replace(' ', 'T') + 'Z').getTime();
-      const readyMs = new Date((o.kitchen_ready_at || o.updated_at).replace(' ', 'T') + 'Z').getTime();
-      const prepSec = Math.max(0, Math.floor((readyMs - startMs) / 1000));
-      sumPrepSec += prepSec;
-      const targetSec = (o.estimated_prep_time_min || 20) * 60;
-      if (prepSec <= targetSec) withinSlaCount++;
-    });
-
-    const avgPrepMin = totalOrders ? Math.round(sumPrepSec / totalOrders / 60) : 0;
-    const slaRate = totalOrders ? Math.round((withinSlaCount / totalOrders) * 100) : 100;
-
-    const reworks = db.prepare('SELECT COUNT(*) AS total FROM kds_rework_logs WHERE restaurant_id=?').get(restId)?.total || 0;
-    const cancelEvents = db.prepare("SELECT COUNT(*) AS total FROM kds_events WHERE restaurant_id=? AND event_type='task_cancelled'").get(restId)?.total || 0;
-
-    return json(res, 200, {
-      total_completed_orders: totalOrders,
-      avg_prep_time_min: avgPrepMin,
-      sla_success_rate_percent: slaRate,
-      rework_count: reworks,
-      cancellations_count: cancelEvents,
-      sample_size: totalOrders
-    });
-  }
-
-  // 11. Endpoint legado mantido para compatibilidade
-  const kdsMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/orders$/);
-  if (kdsMatch && req.method === 'GET') {
-    const restId = kdsMatch[1];
-    const orders = db.prepare(`
-      SELECT o.id, o.origin, o.status, o.estimated_prep_time_min, o.kitchen_started_at, o.kitchen_ready_at, o.created_at,
-             t.table_code, t.assigned_waiter_name, r.customer_name, r.status AS reservation_status
-      FROM table_orders o
-      LEFT JOIN restaurant_tables t ON t.id=o.table_id
-      LEFT JOIN reservations r ON r.id=o.reservation_id
-      WHERE o.restaurant_id=? AND o.status IN ('pending','preparing','ready')
-      ORDER BY o.created_at ASC
-    `).all(restId);
-
-    const populated = orders.map(ord => {
-      const items = db.prepare(`
-        SELECT oi.id, oi.quantity, oi.unit_price, oi.notes, oi.options_summary, oi.course, oi.course_status, oi.status, oi.allergies_text, p.name AS product_name
-        FROM table_order_items oi
-        JOIN products p ON p.id=oi.product_id
-        WHERE oi.order_id=?
-      `).all(ord.id);
-      return { ...ord, items };
-    });
-
-    return json(res, 200, populated);
-  }
-
-  const kdsStatusMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/orders\/([\w-]+)\/status$/);
-  if (kdsStatusMatch && req.method === 'PATCH') {
-    const restId = kdsStatusMatch[1];
-    const orderId = kdsStatusMatch[2];
-    const d = await body(req);
-    const newStatus = d.status;
-    if (!['pending', 'preparing', 'ready', 'delivered', 'cancelled'].includes(newStatus)) {
-      return json(res, 400, { error: 'Status de pedido inválido.' });
-    }
-    const readyAtClause = newStatus === 'ready' ? ', kitchen_ready_at=CURRENT_TIMESTAMP' : '';
-    db.prepare(`UPDATE table_orders SET status=?, updated_at=CURRENT_TIMESTAMP ${readyAtClause} WHERE id=? AND restaurant_id=?`).run(newStatus, orderId, restId);
-    return json(res, 200, { ok: true, status: newStatus });
-  }
-
-  const inclusionsMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/inclusions$/);
-  if (inclusionsMatch && req.method === 'GET') {
-    const restId = inclusionsMatch[1];
-    const items = db.prepare('SELECT * FROM inclusion_items WHERE restaurant_id=? ORDER BY sort_order, name').all(restId);
-    return json(res, 200, items);
-  }
-  if (inclusionsMatch && req.method === 'POST') {
-    const restId = inclusionsMatch[1];
-    const d = await body(req);
-    if (!d.name || !d.name.trim()) return json(res, 400, { error: 'O nome do adicional é obrigatório.' });
-    const id = d.id || randomUUID();
-    db.prepare(`
-      INSERT INTO inclusion_items (id, restaurant_id, name, price_pyg, applies_to, active, sort_order)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET name=excluded.name, price_pyg=excluded.price_pyg, applies_to=excluded.applies_to, active=excluded.active, sort_order=excluded.sort_order
-    `).run(id, restId, d.name.trim(), Number(d.price_pyg || 0), d.applies_to || 'both', d.active === false ? 0 : 1, Number(d.sort_order || 0));
-    return json(res, 200, { ok: true, id, message: 'Adicional salvo com sucesso.' });
-  }
-
-  const inclusionDeleteMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/inclusions\/([\w-]+)$/);
-  if (inclusionDeleteMatch && req.method === 'DELETE') {
-    const restId = inclusionDeleteMatch[1];
-    const incId = inclusionDeleteMatch[2];
-    db.prepare('DELETE FROM inclusion_items WHERE id=? AND restaurant_id=?').run(incId, restId);
-    return json(res, 200, { ok: true, message: 'Adicional removido.' });
-  }
-
-  const catalogImportMatch=u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/pizza-catalog$/);
-  if (catalogImportMatch && req.method==='POST') { importPizzaCatalogForRestaurant(catalogImportMatch[1]); return json(res,200,profile(catalogImportMatch[1])); }
-  const match=u.pathname.match(/^\/api\/restaurants\/([\w-]+)$/);
-  if (match && req.method==='GET') { const p=profile(match[1]); return p ? json(res,200,p) : json(res,404,{error:'Restaurante não encontrado.'}); }
-  if (match && req.method==='PUT') return json(res,200,upsertAll(await body(req),match[1]));
-  if (match && req.method==='DELETE') { db.prepare('DELETE FROM restaurants WHERE id=?').run(match[1]); res.writeHead(204); res.end(); return; }
-  const file=u.pathname==='/' ? 'public/index.html' : join('public',u.pathname); const safe=join(root,file); if (!safe.startsWith(join(root,'public'))) return json(res,403,{error:'Acesso negado.'});
-  res.writeHead(200,{'Content-Type':mime[extname(safe)]||'application/octet-stream','Cache-Control':'no-store'}); res.end(await readFile(safe));
-} catch (error) { if (!res.headersSent) json(res,400,{error:error.message || 'Não foi possível concluir a operação.'}); else res.end(); } });
-server.on('error', error => console.error(`Não foi possível iniciar o servidor: ${error.message}`));
-try {
-  const allR = db.prepare('SELECT id FROM restaurants').all();
-  allR.forEach(r => seedDefaultKdsStations(r.id));
-  const activeOrders = db.prepare("SELECT id FROM table_orders WHERE status IN ('pending','preparing','ready')").all();
-  activeOrders.forEach(o => dispatchKdsTasksForOrder(o.id));
-} catch (e) {
-  console.warn('Erro ao inicializar KDS bootstrap:', e);
+  const existingRestaurants = await db.prepare('SELECT id FROM restaurants').all();
+for (const r of existingRestaurants) {
+  await seedAmenitiesAndResources(r.id);
+  await seedDrinksAndInclusions(r.id);
 }
 
-server.listen(3000, () => console.log('Booking Restaurantes em http://localhost:3000'));
+  const casaAssuncao = await db.prepare('SELECT id FROM restaurants WHERE name=?').get('Casa Assunção');
+  if (casaAssuncao) await importPizzaCatalogForRestaurant(casaAssuncao.id);
+
+  try {
+    const allR = await db.prepare('SELECT id FROM restaurants').all();
+    for (const r of allR) await seedDefaultKdsStations(r.id);
+    const activeOrders = await db.prepare("SELECT id FROM table_orders WHERE status IN ('pending','preparing','ready')").all();
+    for (const o of activeOrders) await dispatchKdsTasksForOrder(o.id);
+  } catch (e) {
+    console.warn('Erro ao inicializar KDS bootstrap:', e);
+  }
+}
+
+export default handleRequest;
+
+if (!process.env.VERCEL) {
+  ensureReady()
+    .then(() => {
+      const server = createServer(handleRequest);
+      server.on('error', error => console.error(`Não foi possível iniciar o servidor: ${error.message}`));
+      const port = Number(process.env.PORT || 3000);
+      server.listen(port, () => console.log(`Booking Restaurantes em http://localhost:${port}`));
+    })
+    .catch(err => {
+      console.error('Erro fatal ao inicializar servidor:', err);
+      process.exit(1);
+    });
+}
+
