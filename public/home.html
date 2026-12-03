@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Booking Restaurantes — Portal Inicial</title>
+  <meta name="description" content="Portal de acesso rápido a todas as telas do ecossistema Booking Restaurantes.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/home.css">
+</head>
+<body class="portal-page">
+  <header class="topbar">
+    <a class="brand" href="/">
+      <span class="brand-mark">⌖</span>
+      <span>Booking <small>RESTAURANTES</small></span>
+    </a>
+    <div class="topbar-meta">
+      <span class="portal-pill">Portal Inicial · 12 telas</span>
+    </div>
+  </header>
+
+  <main class="portal-main">
+    <section class="portal-hero" aria-labelledby="portalTitle">
+      <div class="portal-hero-copy">
+        <p class="eyebrow">ECOSSISTEMA COMPLETO</p>
+        <h1 id="portalTitle">Central de Telas — Booking Restaurantes</h1>
+        <p class="portal-lead">Acesse diretamente cada módulo da plataforma, da descoberta e reserva pelo cliente até a operação em salão, cozinha e gestão.</p>
+      </div>
+
+      <div class="context-bar" id="contextBar">
+        <div class="context-control" id="contextControl" hidden>
+          <label for="contextRestaurant">
+            <span class="context-label">Restaurante de contexto</span>
+            <select id="contextRestaurant" aria-label="Selecionar restaurante para preencher links contextuais"></select>
+          </label>
+          <span class="context-hint">Preenche automaticamente Detalhes, Reserva, Mesa, Recepção, KDS e Pulse.</span>
+        </div>
+        <div class="context-status" id="contextStatus">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="contextStatusText">Verificando restaurantes disponíveis…</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 1. JORNADA DO CLIENTE -->
+    <section class="portal-section" aria-labelledby="sec-cliente">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">EXPERIÊNCIA DO CONSUMIDOR</p>
+          <h2 id="sec-cliente">Jornada do Cliente</h2>
+        </div>
+        <span class="section-count">5 telas</span>
+      </div>
+
+      <div class="cards-grid">
+        <a class="screen-card" href="/principal.html">
+          <div class="card-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Buscar Restaurantes</h3>
+            <p>Descoberta por nome, prato, especialidade, movimento (Pulse) e mapa interativo.</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge">/principal.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+
+        <a class="screen-card" href="/detalhe.html" data-base="/detalhe.html" data-param="slug">
+          <div class="card-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M3 10h18"/><path d="M5 10V7l2-3h10l2 3v3"/><path d="M6 10v10h12V10"/><path d="M10 20v-5h4v5"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Detalhes &amp; Cardápio</h3>
+            <p>Vitrine do estabelecimento, galeria de mídia, horários, cardápio completo e montador de pizzas.</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge" data-route-label>/detalhe.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+
+        <a class="screen-card" href="/reserva.html" data-base="/reserva.html" data-param="slug">
+          <div class="card-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/><path d="m9 15 2 2 4-4"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Reserva de Mesa</h3>
+            <p>Escolha de data, horário, número de pessoas, seleção de mesas no mapa e pré-pedido.</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge" data-route-label>/reserva.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+
+        <a class="screen-card" href="/mesa.html" data-base="/mesa.html" data-param="restaurant">
+          <div class="card-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M12 17h.01"/><path d="M8 7h8M8 11h6"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Mesa Interativa (Tablet)</h3>
+            <p>Autoatendimento na mesa com cardápio digital, envio de pedidos e chamada de garçom.</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge" data-route-label>/mesa.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+
+        <a class="screen-card" href="/checkout.html">
+          <div class="card-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4M15 15h3"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Checkout &amp; Pagamento</h3>
+            <p>Conferência da conta da mesa, divisão igualitária ou personalizada e formas de pagamento.</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge">/checkout.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+      </div>
+    </section>
+
+    <!-- 2. OPERAÇÃO DE SALÃO & COZINHA -->
+    <section class="portal-section" aria-labelledby="sec-operacao">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">ATENDIMENTO EM TEMPO REAL</p>
+          <h2 id="sec-operacao">Operação de Salão &amp; Cozinha</h2>
+        </div>
+        <span class="section-count">3 telas</span>
+      </div>
+
+      <div class="cards-grid">
+        <a class="screen-card" href="/recepcao.html" data-base="/recepcao.html" data-param="restaurant_id">
+          <div class="card-icon icon-forest" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M4 18h16"/><path d="M6 18a6 6 0 0 1 12 0"/><path d="M12 12V9"/><path d="M10 9h4"/><path d="M3 21h18"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Painel da Recepção / Hostess</h3>
+            <p>Gestão de chegadas, check-in de reservas, fila de espera e ocupação das mesas.</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge" data-route-label>/recepcao.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+
+        <a class="screen-card" href="/garcom.html">
+          <div class="card-icon icon-forest" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 6a4 4 0 0 1 4 4H8a4 4 0 0 1 4-4Z"/><path d="M4 10h16"/><path d="M6 14h12l-1 6H7l-1-6Z"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Terminal do Garçom</h3>
+            <p>Acompanhamento de mesas, atendimento a chamados em tempo real e lançamento de pedidos.</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge">/garcom.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+
+        <a class="screen-card" href="/kds.html" data-base="/kds.html" data-param="restaurant_id">
+          <div class="card-icon icon-forest" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M7 9h4M7 13h6M15 9h2"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>KDS — Cozinha &amp; Passe</h3>
+            <p>Kitchen Display System com fila por praça de produção, alertas de SLA e expedição.</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge" data-route-label>/kds.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+      </div>
+    </section>
+
+    <!-- 3. GESTÃO & BACKOFFICE -->
+    <section class="portal-section" aria-labelledby="sec-gestao">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">ADMINISTRAÇÃO &amp; INTELIGÊNCIA</p>
+          <h2 id="sec-gestao">Gestão &amp; Backoffice</h2>
+        </div>
+        <span class="section-count">3 telas</span>
+      </div>
+
+      <div class="cards-grid">
+        <a class="screen-card" href="/index.html">
+          <div class="card-icon icon-copper" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6"/><path d="M8 13h8M8 17h5"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Cadastro do Estabelecimento</h3>
+            <p>Dados gerais, localização no mapa, horários, layout de mesas, cardápio e ficha técnica.</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge">/index.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+
+        <a class="screen-card" href="/pulse-operacao.html" data-base="/pulse-operacao.html" data-param="restaurant_id">
+          <div class="card-icon icon-copper" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Restaurant Pulse — Operação</h3>
+            <p>Dashboard operacional em tempo real com índice de movimento, lotação e telemetria.</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge" data-route-label>/pulse-operacao.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+
+        <a class="screen-card" href="/fornecedores.html">
+          <div class="card-icon icon-copper" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M1 4h14v12H1z"/><path d="M15 8h4l4 4v4h-8V8z"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Fornecedores &amp; Logística</h3>
+            <p>Cadastro e gestão de fornecedores, entregadores e cadeia de suprimentos do restaurante.</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge">/fornecedores.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+      </div>
+    </section>
+
+    <!-- 4. UTILITÁRIOS & DESIGN SYSTEM -->
+    <section class="portal-section" aria-labelledby="sec-utilitarios">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">REFERÊNCIA VISUAL</p>
+          <h2 id="sec-utilitarios">Utilitários &amp; Design System</h2>
+        </div>
+        <span class="section-count">1 tela</span>
+      </div>
+
+      <div class="cards-grid">
+        <a class="screen-card" href="/table-type-icons-preview.html">
+          <div class="card-icon icon-neutral" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><circle cx="7" cy="17" r="3"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Ícones de Tipos de Mesa</h3>
+            <p>Prévia técnica do conjunto de ícones SVG usados no layout de salão e mapa de mesas.</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge">/table-type-icons-preview.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="portal-footer">
+    <span>Booking Restaurantes · Portal de Navegação</span>
+  </footer>
+
+  <script src="/home.js" type="module"></script>
+</body>
+</html>

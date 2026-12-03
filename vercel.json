@@ -1,0 +1,12 @@
+{
+  "outputDirectory": "public",
+  "routes": [
+    {
+      "src": "^/$",
+      "dest": "/home.html"
+    },
+    {
+      "handle": "filesystem"
+    }
+  ]
+}
