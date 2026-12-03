@@ -140,6 +140,10 @@ export async function createDatabase() {
     return adapter;
   }
 
+  if (process.env.VERCEL) {
+    throw new Error('TURSO_DATABASE_URL não configurada nas Environment Variables da Vercel.');
+  }
+
   // Fallback local: node:sqlite (DatabaseSync)
   const { DatabaseSync } = await import('node:sqlite');
   mkdirSync(join(root, 'data'), { recursive: true });

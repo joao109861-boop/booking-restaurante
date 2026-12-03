@@ -466,15 +466,21 @@ function parseDelimitedRows(text) {
   row.push(value); if (row.some(cell=>cell!=='')) rows.push(row);
   return rows;
 }
-const pizzaCatalogRows=parseDelimitedRows(readFileSync(join(root,'pizza-catalog.csv'),'utf8'));
-const [pizzaCatalogHeader,...pizzaCatalogValues]=pizzaCatalogRows;
-const pizzaCatalogEntries=pizzaCatalogValues.map((values,index)=>({...Object.fromEntries(pizzaCatalogHeader.map((key,column)=>[key,values[column]||''])),sort_order:index}));
+function readCsvSafe(filename) {
+  const candidates = [join(root, filename), join(process.cwd(), filename)];
+  for (const filePath of candidates) {
+    if (existsSync(filePath)) return readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+  }
+  return '';
+}
+const pizzaCatalogRaw = readCsvSafe('pizza-catalog.csv');
+const pizzaCatalogRows = pizzaCatalogRaw ? parseDelimitedRows(pizzaCatalogRaw) : [];
+const [pizzaCatalogHeader = [], ...pizzaCatalogValues] = pizzaCatalogRows;
+const pizzaCatalogEntries = pizzaCatalogValues.map((values, index) => ({ ...Object.fromEntries(pizzaCatalogHeader.map((key, column) => [key, values[column] || ''])), sort_order: index }));
 
-
-const pizzaCompletoPath = existsSync(join(root, 'catalogo_pizzas_completo.csv')) ? join(root, 'catalogo_pizzas_completo.csv') : join(root, 'pizza-catalog.csv');
-const rawCompletoText = readFileSync(pizzaCompletoPath, 'utf8').replace(/^\uFEFF/, '');
-const rawCompletoRows = parseDelimitedRows(rawCompletoText);
-const [completoHeaderRaw, ...completoValues] = rawCompletoRows;
+const rawCompletoText = readCsvSafe('catalogo_pizzas_completo.csv') || pizzaCatalogRaw;
+const rawCompletoRows = rawCompletoText ? parseDelimitedRows(rawCompletoText) : [];
+const [completoHeaderRaw = [], ...completoValues] = rawCompletoRows;
 const completoHeader = completoHeaderRaw.map(k => k.trim());
 const completoEntries = completoValues.map((values, index) => ({
   ...Object.fromEntries(completoHeader.map((key, column) => [key, (values[column] || '').trim()])),
