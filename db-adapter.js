@@ -140,7 +140,8 @@ export async function createDatabase() {
     return adapter;
   }
 
-  if (process.env.VERCEL) {
+  const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
+  if (isServerless) {
     throw new Error('TURSO_DATABASE_URL não configurada nas Environment Variables da Vercel.');
   }
 

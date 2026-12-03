@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
-import { join, extname } from 'node:path';
+import { join, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { createDatabase } from './db-adapter.js';
@@ -3539,7 +3539,17 @@ for (const r of existingRestaurants) {
 
 export default handleRequest;
 
-if (!process.env.VERCEL) {
+// Só inicia o servidor HTTP local quando executado diretamente (`node server.js`).
+// Quando importado pela função Serverless da Vercel (api/index.js), apenas exporta o handler.
+const isMainModule = (() => {
+  try {
+    return Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+})();
+
+if (isMainModule) {
   ensureReady()
     .then(() => {
       const server = createServer(handleRequest);
