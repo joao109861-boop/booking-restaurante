@@ -12,6 +12,9 @@ import { calculateDistanceKm, getBoundingBox, isValidCoordinatePair, parseNumeri
 import { parseLocationInput } from './lib/geolocation/location-parser.js';
 import { GeoapifyProvider } from './lib/geolocation/geoapify-provider.js';
 import { checkRateLimit, reverseGeocodeWithCache, validateAndPrepareLocation } from './lib/geolocation/service.js';
+import { DEPOSIT_PAYMENT_METHODS } from './lib/payments/provider.js';
+import { MockPaymentProvider } from './lib/payments/mock-provider.js';
+import { WhatsAppCloudProvider, extractWhatsAppButtonDecisions } from './lib/notifications/whatsapp-provider.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 let db = null;
@@ -1206,6 +1209,73 @@ function getClientIp(req) {
   return req.socket?.remoteAddress || 'anonymous';
 }
 
+async function expireSingleReservationDeposit(paymentId, reservationId) {
+  await db.prepare("UPDATE reservation_deposit_payments SET status='expired', updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('pending','failed')").run(paymentId);
+  await db.prepare("UPDATE reservations SET status='cancelled', updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'").run(reservationId);
+  await db.prepare("UPDATE table_orders SET status='cancelled', updated_at=CURRENT_TIMESTAMP WHERE reservation_id=? AND origin='advance' AND status='pending'").run(reservationId);
+  await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL WHERE current_reservation_id=? AND current_status='reserved'").run(reservationId);
+}
+
+async function expirePendingReservationDeposits() {
+  const nowIso = new Date().toISOString();
+  const expiredRows = await db.prepare("SELECT id, reservation_id FROM reservation_deposit_payments WHERE status IN ('pending','failed') AND expires_at <= ?").all(nowIso);
+  for (const row of expiredRows) {
+    await expireSingleReservationDeposit(row.id, row.reservation_id);
+  }
+}
+
+async function approveReservationDeposit(reservationId, { approvedBy = 'sandbox_simulator', payerName = null, paidAt = new Date().toISOString() } = {}) {
+  const payment = await db.prepare('SELECT id, payer_name FROM reservation_deposit_payments WHERE reservation_id=? ORDER BY created_at DESC LIMIT 1').get(reservationId);
+  if (payment) {
+    await db.prepare("UPDATE reservation_deposit_payments SET status='paid', paid_at=?, approved_by=?, payer_name=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(
+      paidAt, approvedBy, payerName ?? payment.payer_name ?? null, payment.id
+    );
+  }
+  await db.prepare("UPDATE reservations SET status='confirmed', deposit_status='paid', updated_at=CURRENT_TIMESTAMP WHERE id=? AND status != 'cancelled'").run(reservationId);
+  const advanceOrders = await db.prepare("SELECT id FROM table_orders WHERE reservation_id=? AND origin='advance'").all(reservationId);
+  for (const ord of advanceOrders) {
+    await dispatchKdsTasksForOrder(ord.id);
+  }
+}
+
+async function expirePendingCheckinRequests() {
+  const nowIso = new Date().toISOString();
+  await db.prepare("UPDATE reservation_checkin_requests SET status='expired', resolved_at=CURRENT_TIMESTAMP WHERE status='pending' AND expires_at <= ?").run(nowIso);
+}
+
+async function resolveGuestCheckinRequest(approvalToken, decision, resolvedBy = 'owner') {
+  await expirePendingCheckinRequests();
+  const requestRow = await db.prepare('SELECT * FROM reservation_checkin_requests WHERE approval_token=?').get(approvalToken);
+  if (!requestRow) throw new Error('Solicitação de check-in não encontrada.');
+  if (requestRow.status === 'expired') throw new Error('Esta solicitação de check-in expirou.');
+  if (requestRow.status !== 'pending') {
+    return { request: requestRow, alreadyResolved: true, waiterCallCreated: false };
+  }
+
+  if (decision === 'approve') {
+    await db.prepare("UPDATE reservation_checkin_requests SET status='approved', resolved_by=?, resolved_at=CURRENT_TIMESTAMP WHERE id=?").run(resolvedBy, requestRow.id);
+    await db.prepare("UPDATE reservations SET status='checked_in', updated_at=CURRENT_TIMESTAMP WHERE id=? AND status != 'cancelled'").run(requestRow.reservation_id);
+    await db.prepare("UPDATE restaurant_tables SET current_status='occupied', current_reservation_id=? WHERE id=?").run(requestRow.reservation_id, requestRow.table_id);
+    await db.prepare("UPDATE table_orders SET table_id=? WHERE reservation_id=?").run(requestRow.table_id, requestRow.reservation_id);
+    const updated = await db.prepare('SELECT * FROM reservation_checkin_requests WHERE id=?').get(requestRow.id);
+    return { request: updated, alreadyResolved: false, waiterCallCreated: false };
+  }
+
+  if (decision === 'deny') {
+    await db.prepare("UPDATE reservation_checkin_requests SET status='denied', resolved_by=?, resolved_at=CURRENT_TIMESTAMP WHERE id=?").run(resolvedBy, requestRow.id);
+    const existingCall = await db.prepare("SELECT id FROM waiter_calls WHERE table_id=? AND status='pending' LIMIT 1").get(requestRow.table_id);
+    if (!existingCall) {
+      await db.prepare("INSERT INTO waiter_calls (id, restaurant_id, table_id, reservation_id, status) VALUES (?,?,?,?,'pending')").run(
+        randomUUID(), requestRow.restaurant_id, requestRow.table_id, requestRow.reservation_id
+      );
+    }
+    const updated = await db.prepare('SELECT * FROM reservation_checkin_requests WHERE id=?').get(requestRow.id);
+    return { request: updated, alreadyResolved: false, waiterCallCreated: true };
+  }
+
+  throw new Error('Decisão inválida. Utilize approve ou deny.');
+}
+
 export async function handleRequest(req, res) { try {
   await ensureReady();
   const u=new URL(req.url,'http://localhost');
@@ -2000,6 +2070,7 @@ export async function handleRequest(req, res) { try {
   // --- MÓDULO DE RESERVAS & OPERAÇÃO (ETAPA 2) ---
   const availMatch = u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)\/reservation-availability$/);
   if (availMatch && req.method === 'GET') {
+    await expirePendingReservationDeposits();
     const slug = availMatch[1];
     const restaurant = await db.prepare("SELECT id, name, slug, timezone FROM restaurants WHERE slug=? AND status='published'").get(slug);
     if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
@@ -2033,7 +2104,7 @@ export async function handleRequest(req, res) { try {
         SELECT r.id, r.reservation_time, r.expected_duration_min, rt.table_id
         FROM reservations r
         JOIN reservation_tables rt ON rt.reservation_id=r.id
-        WHERE r.restaurant_id=? AND r.reservation_date=? AND r.status IN ('confirmed','on_the_way','checked_in')
+        WHERE r.restaurant_id=? AND r.reservation_date=? AND r.status IN ('pending','confirmed','on_the_way','checked_in')
       `).all(restId, date);
 
       for (const row of dateReservations) {
@@ -2075,8 +2146,9 @@ export async function handleRequest(req, res) { try {
 
   const createReservationMatch = u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)\/reservations$/);
   if (createReservationMatch && req.method === 'POST') {
+    await expirePendingReservationDeposits();
     const slug = createReservationMatch[1];
-    const restaurant = await db.prepare("SELECT id, name, slug FROM restaurants WHERE slug=? AND status='published'").get(slug);
+    const restaurant = await db.prepare("SELECT id, name, slug, currency_code FROM restaurants WHERE slug=? AND status='published'").get(slug);
     if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
     const restId = restaurant.id;
     const d = await body(req);
@@ -2109,7 +2181,7 @@ export async function handleRequest(req, res) { try {
         SELECT rt.table_id, r.reservation_time, r.expected_duration_min
         FROM reservations r
         JOIN reservation_tables rt ON rt.reservation_id=r.id
-        WHERE r.restaurant_id=? AND r.reservation_date=? AND r.status IN ('confirmed','on_the_way','checked_in')
+        WHERE r.restaurant_id=? AND r.reservation_date=? AND r.status IN ('pending','confirmed','on_the_way','checked_in')
       `).all(restId, d.reservation_date);
 
       const busySet = new Set();
@@ -2135,8 +2207,13 @@ export async function handleRequest(req, res) { try {
 
     const reservationId = randomUUID();
     const hasAdvanceDishes = Array.isArray(d.advance_dishes) && d.advance_dishes.length > 0;
-    const depositAmount = hasAdvanceDishes ? Number(d.deposit_amount || 50000) : 0;
-    const depositStatus = hasAdvanceDishes ? 'paid' : 'none';
+    const subtotalAdvance = hasAdvanceDishes
+      ? d.advance_dishes.reduce((sum, item) => sum + (Number(item.unit_price || 0) * parseInt(item.quantity || '1', 10)), 0)
+      : 0;
+    const computedDeposit = subtotalAdvance > 0 ? Math.round(subtotalAdvance * 0.30) : Number(d.deposit_amount || 0);
+    const depositAmount = hasAdvanceDishes ? (computedDeposit > 0 ? computedDeposit : 50000) : 0;
+    const initialStatus = hasAdvanceDishes ? 'pending' : 'confirmed';
+    const depositStatus = hasAdvanceDishes ? 'pending' : 'none';
 
     await db.prepare(`
       INSERT INTO reservations (
@@ -2150,7 +2227,7 @@ export async function handleRequest(req, res) { try {
       reservationId, restId, d.customer_name.trim(), d.customer_phone.trim(), d.customer_email?.trim() || null,
       adults, children, babies, maxExpected,
       d.reservation_date, d.reservation_time, durationMin,
-      'confirmed', d.grouping_requested ? 1 : 0, d.grouping_target_table_code?.trim() || null,
+      initialStatus, d.grouping_requested ? 1 : 0, d.grouping_target_table_code?.trim() || null,
       depositStatus, depositAmount, d.special_notes?.trim() || null
     );
 
@@ -2172,6 +2249,7 @@ export async function handleRequest(req, res) { try {
     }
 
     let orderId = null;
+    let paymentRecord = null;
     if (hasAdvanceDishes) {
       orderId = randomUUID();
       const primaryTableId = tableIds[0];
@@ -2190,7 +2268,27 @@ export async function handleRequest(req, res) { try {
           Number(item.unit_price || 0), item.notes?.trim() || null, item.options_summary?.trim() || null
         );
       }
-      await dispatchKdsTasksForOrder(orderId);
+
+      const paymentProvider = new MockPaymentProvider();
+      const intent = await paymentProvider.createDepositIntent({
+        reservationId,
+        amount: depositAmount,
+        currencyCode: restaurant.currency_code || 'PYG',
+        method: d.payment_method || 'pix_qr',
+        restaurantName: restaurant.name
+      });
+
+      await db.prepare(`
+        INSERT INTO reservation_deposit_payments (
+          id, reservation_id, provider, method, amount, currency_code, status,
+          share_token, qr_payload, payer_name, expires_at, paid_at, approved_by
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+      `).run(
+        intent.id, intent.reservation_id, intent.provider, intent.method,
+        intent.amount, intent.currency_code, intent.status, intent.share_token,
+        intent.qr_payload, intent.payer_name, intent.expires_at, intent.paid_at, intent.approved_by
+      );
+      paymentRecord = await db.prepare('SELECT * FROM reservation_deposit_payments WHERE id=?').get(intent.id);
     }
 
     const created = await db.prepare('SELECT * FROM reservations WHERE id=?').get(reservationId);
@@ -2199,12 +2297,16 @@ export async function handleRequest(req, res) { try {
       reservation: created,
       tables: assignedTables,
       order_id: orderId,
-      message: 'Reserva confirmada com sucesso!'
+      payment: paymentRecord,
+      message: hasAdvanceDishes
+        ? 'Pré-reserva registrada! Conclua o pagamento do sinal para confirmar.'
+        : 'Reserva confirmada com sucesso!'
     });
   }
 
   const reservationGetMatch = u.pathname.match(/^\/api\/public\/reservations\/([\w-]+)$/);
   if (reservationGetMatch && req.method === 'GET') {
+    await expirePendingReservationDeposits();
     const resId = reservationGetMatch[1];
     const reservation = await db.prepare('SELECT * FROM reservations WHERE id=?').get(resId);
     if (!reservation) return json(res, 404, { error: 'Reserva não encontrada.' });
@@ -2215,16 +2317,115 @@ export async function handleRequest(req, res) { try {
       const items = await db.prepare('SELECT oi.*, p.name AS product_name FROM table_order_items oi JOIN products p ON p.id=oi.product_id WHERE oi.order_id=?').all(ord.id);
       return { ...ord, items };
     }));
-    return json(res, 200, { reservation, tables, resources, orders: populatedOrders });
+    const payment = await db.prepare('SELECT * FROM reservation_deposit_payments WHERE reservation_id=? ORDER BY created_at DESC LIMIT 1').get(resId);
+    return json(res, 200, { reservation, tables, resources, orders: populatedOrders, payment: payment || null });
+  }
+
+  const depositGetMatch = u.pathname.match(/^\/api\/public\/deposit-payments\/([\w-]+)$/);
+  if (depositGetMatch && req.method === 'GET') {
+    await expirePendingReservationDeposits();
+    const token = depositGetMatch[1];
+    const payment = await db.prepare('SELECT * FROM reservation_deposit_payments WHERE share_token=? OR reservation_id=? ORDER BY created_at DESC LIMIT 1').get(token, token);
+    if (!payment) return json(res, 404, { error: 'Cobrança de sinal não encontrada.' });
+    const reservation = await db.prepare('SELECT * FROM reservations WHERE id=?').get(payment.reservation_id);
+    const restaurant = reservation ? await db.prepare('SELECT id, name, slug, phone, address, city, currency_code FROM restaurants WHERE id=?').get(reservation.restaurant_id) : null;
+    const tables = reservation ? await db.prepare('SELECT t.id, t.table_code FROM restaurant_tables t JOIN reservation_tables rt ON rt.table_id=t.id WHERE rt.reservation_id=?').all(reservation.id) : [];
+    return json(res, 200, { payment, reservation, restaurant, tables });
+  }
+
+  const depositMethodMatch = u.pathname.match(/^\/api\/public\/deposit-payments\/([\w-]+)\/method$/);
+  if (depositMethodMatch && req.method === 'POST') {
+    await expirePendingReservationDeposits();
+    const token = depositMethodMatch[1];
+    const payment = await db.prepare('SELECT * FROM reservation_deposit_payments WHERE share_token=? OR reservation_id=? ORDER BY created_at DESC LIMIT 1').get(token, token);
+    if (!payment) return json(res, 404, { error: 'Cobrança de sinal não encontrada.' });
+    if (payment.status === 'paid') return json(res, 400, { error: 'Este sinal já foi pago.' });
+    if (payment.status === 'expired') return json(res, 400, { error: 'O prazo para pagamento deste sinal expirou.' });
+
+    const d = await body(req);
+    const method = String(d?.method || '').trim();
+    if (!DEPOSIT_PAYMENT_METHODS.includes(method)) {
+      return json(res, 400, { error: 'Forma de pagamento inválida.' });
+    }
+    const payerName = d?.payer_name !== undefined ? String(d.payer_name || '').trim().slice(0, 120) || null : payment.payer_name;
+    await db.prepare("UPDATE reservation_deposit_payments SET method=?, payer_name=?, status='pending', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(method, payerName, payment.id);
+    const updated = await db.prepare('SELECT * FROM reservation_deposit_payments WHERE id=?').get(payment.id);
+    return json(res, 200, { ok: true, payment: updated });
+  }
+
+  const depositSimulateMatch = u.pathname.match(/^\/api\/public\/deposit-payments\/([\w-]+)\/simulate$/);
+  if (depositSimulateMatch && req.method === 'POST') {
+    await expirePendingReservationDeposits();
+    const token = depositSimulateMatch[1];
+    const payment = await db.prepare('SELECT * FROM reservation_deposit_payments WHERE share_token=? OR reservation_id=? ORDER BY created_at DESC LIMIT 1').get(token, token);
+    if (!payment) return json(res, 404, { error: 'Cobrança de sinal não encontrada.' });
+
+    const d = await body(req);
+    const action = String(d?.action || '').trim();
+    const paymentProvider = new MockPaymentProvider();
+    const outcome = await paymentProvider.simulateAction(payment, action, { payerName: d?.payer_name });
+
+    if (outcome.paymentStatus === 'paid') {
+      await approveReservationDeposit(payment.reservation_id, {
+        approvedBy: outcome.approvedBy || 'sandbox_simulator',
+        payerName: outcome.payerName,
+        paidAt: outcome.paidAt
+      });
+    } else if (outcome.paymentStatus === 'failed') {
+      await db.prepare("UPDATE reservation_deposit_payments SET status='failed', payer_name=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(outcome.payerName ?? payment.payer_name, payment.id);
+    } else if (outcome.paymentStatus === 'expired') {
+      await expireSingleReservationDeposit(payment.id, payment.reservation_id);
+    }
+
+    const updatedPayment = await db.prepare('SELECT * FROM reservation_deposit_payments WHERE id=?').get(payment.id);
+    const updatedReservation = await db.prepare('SELECT * FROM reservations WHERE id=?').get(payment.reservation_id);
+    return json(res, 200, {
+      ok: true,
+      payment: updatedPayment,
+      reservation: updatedReservation
+    });
+  }
+
+  const receptionConfirmDepositMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/reservations\/([\w-]+)\/confirm-deposit$/);
+  if (receptionConfirmDepositMatch && req.method === 'POST') {
+    await expirePendingReservationDeposits();
+    const restId = receptionConfirmDepositMatch[1];
+    const resId = receptionConfirmDepositMatch[2];
+    const reservation = await db.prepare('SELECT * FROM reservations WHERE id=? AND restaurant_id=?').get(resId, restId);
+    if (!reservation) return json(res, 404, { error: 'Reserva não encontrada para este restaurante.' });
+    if (reservation.status === 'cancelled') return json(res, 400, { error: 'Esta reserva foi cancelada por expiração ou desistência.' });
+
+    await approveReservationDeposit(resId, { approvedBy: 'reception' });
+    const updatedReservation = await db.prepare('SELECT * FROM reservations WHERE id=?').get(resId);
+    const updatedPayment = await db.prepare('SELECT * FROM reservation_deposit_payments WHERE reservation_id=? ORDER BY created_at DESC LIMIT 1').get(resId);
+    return json(res, 200, {
+      ok: true,
+      reservation: updatedReservation,
+      payment: updatedPayment,
+      message: 'Sinal confirmado manualmente pela Recepção! Reserva confirmada.'
+    });
   }
 
   const onTheWayMatch = u.pathname.match(/^\/api\/public\/reservations\/([\w-]+)\/on-the-way$/);
   if (onTheWayMatch && req.method === 'POST') {
+    await expirePendingReservationDeposits();
     const resId = onTheWayMatch[1];
     const reservation = await db.prepare('SELECT * FROM reservations WHERE id=?').get(resId);
     if (!reservation) return json(res, 404, { error: 'Reserva não encontrada.' });
+    if (reservation.status === 'cancelled') {
+      return json(res, 400, { error: 'Esta reserva foi cancelada e não pode iniciar o preparo.' });
+    }
+    if (Number(reservation.deposit_amount || 0) > 0 && reservation.deposit_status !== 'paid') {
+      return json(res, 402, {
+        error: 'O sinal de confirmação ainda não foi pago. Conclua o pagamento antes de acionar a cozinha.'
+      });
+    }
 
     await db.prepare("UPDATE reservations SET status='on_the_way', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(resId);
+    const advanceOrders = await db.prepare("SELECT id FROM table_orders WHERE reservation_id=? AND origin='advance'").all(resId);
+    for (const ord of advanceOrders) {
+      await dispatchKdsTasksForOrder(ord.id);
+    }
     await db.prepare("UPDATE table_orders SET status='preparing', kitchen_started_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE reservation_id=? AND origin='advance'").run(resId);
 
     return json(res, 200, {
@@ -2313,6 +2514,182 @@ export async function handleRequest(req, res) { try {
     }
 
     return json(res, 200, { ok: true, message: 'Check-in realizado com sucesso! Seja muito bem-vindo(a).' });
+  }
+
+  const reservationGuestsMatch = u.pathname.match(/^\/api\/public\/reservations\/([\w-]+)\/guests$/);
+  if (reservationGuestsMatch && req.method === 'GET') {
+    const resId = reservationGuestsMatch[1];
+    const reservation = await db.prepare('SELECT id, customer_name, reservation_date, reservation_time, restaurant_id FROM reservations WHERE id=?').get(resId);
+    if (!reservation) return json(res, 404, { error: 'Reserva não encontrada.' });
+    const restaurant = await db.prepare('SELECT id, name, slug FROM restaurants WHERE id=?').get(reservation.restaurant_id);
+    const guests = await db.prepare('SELECT id, guest_name, pre_authorized, created_at FROM reservation_guests WHERE reservation_id=? ORDER BY created_at ASC').all(resId);
+    return json(res, 200, { reservation, restaurant, guests });
+  }
+  if (reservationGuestsMatch && req.method === 'POST') {
+    const resId = reservationGuestsMatch[1];
+    const reservation = await db.prepare('SELECT id, status FROM reservations WHERE id=?').get(resId);
+    if (!reservation) return json(res, 404, { error: 'Reserva não encontrada.' });
+    if (reservation.status === 'cancelled') return json(res, 400, { error: 'Esta reserva foi cancelada.' });
+
+    const d = await body(req);
+    const guestName = String(d?.guest_name || '').trim().slice(0, 100);
+    if (!guestName) return json(res, 400, { error: 'Informe o nome do convidado.' });
+
+    const existingGuests = await db.prepare('SELECT * FROM reservation_guests WHERE reservation_id=?').all(resId);
+    const existing = existingGuests.find(g => slugify(g.guest_name) === slugify(guestName));
+    if (existing) {
+      return json(res, 200, { ok: true, guest: existing, already_exists: true });
+    }
+
+    const guestId = randomUUID();
+    await db.prepare('INSERT INTO reservation_guests (id, reservation_id, guest_name, pre_authorized) VALUES (?,?,?,1)').run(guestId, resId, guestName);
+    const created = await db.prepare('SELECT * FROM reservation_guests WHERE id=?').get(guestId);
+    return json(res, 201, { ok: true, guest: created });
+  }
+
+  const guestCheckinReqMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/guest-checkin-request$/);
+  if (guestCheckinReqMatch && req.method === 'POST') {
+    await expirePendingCheckinRequests();
+    const token = guestCheckinReqMatch[1];
+    const table = await db.prepare(`
+      SELECT t.id, t.restaurant_id, t.table_code, t.current_status, t.current_reservation_id,
+             r.name AS restaurant_name
+      FROM restaurant_tables t
+      JOIN restaurants r ON r.id=t.restaurant_id
+      WHERE t.qr_code_token=? AND t.active=1
+    `).get(token);
+    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
+    if (!table.current_reservation_id) {
+      return json(res, 400, { error: 'Esta mesa não possui reserva ativa aguardando check-in.' });
+    }
+
+    const reservation = await db.prepare('SELECT * FROM reservations WHERE id=?').get(table.current_reservation_id);
+    if (!reservation || reservation.status === 'cancelled') {
+      return json(res, 400, { error: 'A reserva vinculada a esta mesa não está mais ativa.' });
+    }
+
+    const d = await body(req);
+    const guestName = String(d?.guest_name || '').trim().slice(0, 100);
+    if (!guestName) return json(res, 400, { error: 'Informe o seu nome para solicitar o check-in.' });
+
+    const preGuests = await db.prepare('SELECT * FROM reservation_guests WHERE reservation_id=? AND pre_authorized=1').all(reservation.id);
+    const isPreAuthorized = preGuests.some(g => slugify(g.guest_name) === slugify(guestName));
+
+    if (isPreAuthorized) {
+      await db.prepare("UPDATE reservations SET status='checked_in', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(reservation.id);
+      await db.prepare("UPDATE restaurant_tables SET current_status='occupied', current_reservation_id=? WHERE id=?").run(reservation.id, table.id);
+      await db.prepare("UPDATE table_orders SET table_id=? WHERE reservation_id=?").run(table.id, reservation.id);
+      return json(res, 200, {
+        ok: true,
+        auto_checked_in: true,
+        status: 'approved',
+        message: `Bem-vindo(a), ${guestName}! Seu nome já estava pré-autorizado e o check-in na ${table.table_code} foi liberado.`
+      });
+    }
+
+    const rate = await checkRateLimit(db, `guest_checkin:${getClientIp(req)}`, { maxRequests: 10 });
+    if (!rate.allowed) {
+      return json(res, 429, { error: 'Muitas solicitações em sequência. Aguarde um instante ou fale com a Recepção.' });
+    }
+
+    const approvalToken = `chk_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+    const reqId = randomUUID();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+    const baseOrigin = (process.env.PUBLIC_APP_URL || '').trim().replace(/\/$/, '') ||
+      (req.headers?.host ? `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}` : 'http://localhost:3000');
+    const approvalUrl = `${baseOrigin}/reserva.html?approve_checkin=${encodeURIComponent(approvalToken)}`;
+
+    const waProvider = new WhatsAppCloudProvider();
+    const notification = await waProvider.sendCheckinApprovalPrompt({
+      toPhone: reservation.customer_phone,
+      guestName,
+      tableCode: table.table_code,
+      restaurantName: table.restaurant_name,
+      approvalToken,
+      approvalUrl
+    });
+
+    await db.prepare(`
+      INSERT INTO reservation_checkin_requests (
+        id, reservation_id, restaurant_id, table_id, guest_name, approval_token,
+        status, notification_channel, expires_at
+      ) VALUES (?,?,?,?,?,?,'pending',?,?)
+    `).run(reqId, reservation.id, table.restaurant_id, table.id, guestName, approvalToken, notification.channel, expiresAt);
+
+    const requestRow = await db.prepare('SELECT * FROM reservation_checkin_requests WHERE id=?').get(reqId);
+    const waShareText = `Usuário "${guestName}" deseja realizar check-in na ${table.table_code} — ${table.restaurant_name}. Permitir? Responda Sim ou Não aqui: ${approvalUrl}`;
+    const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(waShareText)}`;
+
+    return json(res, 201, {
+      ok: true,
+      auto_checked_in: false,
+      request: requestRow,
+      approval_url: approvalUrl,
+      whatsapp_share_url: whatsappShareUrl,
+      notification
+    });
+  }
+
+  const checkinReqGetMatch = u.pathname.match(/^\/api\/public\/checkin-requests\/([\w-]+)$/);
+  if (checkinReqGetMatch && req.method === 'GET') {
+    await expirePendingCheckinRequests();
+    const approvalToken = checkinReqGetMatch[1];
+    const reqRow = await db.prepare('SELECT * FROM reservation_checkin_requests WHERE approval_token=?').get(approvalToken);
+    if (!reqRow) return json(res, 404, { error: 'Solicitação de check-in não encontrada.' });
+    const table = await db.prepare('SELECT id, table_code, qr_code_token FROM restaurant_tables WHERE id=?').get(reqRow.table_id);
+    const restaurant = await db.prepare('SELECT id, name, slug FROM restaurants WHERE id=?').get(reqRow.restaurant_id);
+    const resRow = await db.prepare('SELECT id, customer_name, reservation_date, reservation_time, status FROM reservations WHERE id=?').get(reqRow.reservation_id);
+    return json(res, 200, {
+      request: reqRow,
+      table,
+      restaurant,
+      reservation_summary: resRow
+    });
+  }
+
+  const checkinReqRespondMatch = u.pathname.match(/^\/api\/public\/checkin-requests\/([\w-]+)\/respond$/);
+  if (checkinReqRespondMatch && req.method === 'POST') {
+    const approvalToken = checkinReqRespondMatch[1];
+    const d = await body(req);
+    const decision = String(d?.decision || '').trim();
+    const resolvedBy = String(d?.resolved_by || 'owner').trim().slice(0, 40) || 'owner';
+    const result = await resolveGuestCheckinRequest(approvalToken, decision, resolvedBy);
+    return json(res, 200, {
+      ok: true,
+      ...result,
+      message: decision === 'approve'
+        ? 'Check-in autorizado! A mesa foi liberada para o convidado.'
+        : 'Check-in recusado. Um garçom foi acionado para verificar a mesa.'
+    });
+  }
+
+  if (u.pathname === '/api/webhooks/whatsapp' && req.method === 'GET') {
+    const mode = u.searchParams.get('hub.mode');
+    const verifyToken = u.searchParams.get('hub.verify_token');
+    const challenge = u.searchParams.get('hub.challenge') || '';
+    const expectedToken = (process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim();
+    if (mode === 'subscribe' && expectedToken && verifyToken === expectedToken) {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(challenge);
+      return;
+    }
+    return json(res, 403, { error: 'Token de verificação inválido.' });
+  }
+
+  if (u.pathname === '/api/webhooks/whatsapp' && req.method === 'POST') {
+    const webhookBody = await body(req);
+    const decisions = extractWhatsAppButtonDecisions(webhookBody);
+    const processed = [];
+    for (const item of decisions) {
+      try {
+        const result = await resolveGuestCheckinRequest(item.token, item.decision, 'whatsapp_webhook');
+        processed.push({ token: item.token, decision: item.decision, status: result.request.status });
+      } catch (err) {
+        processed.push({ token: item.token, decision: item.decision, error: err.message });
+      }
+    }
+    return json(res, 200, { ok: true, processed });
   }
 
   const switchMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/switch$/);
@@ -2428,7 +2805,7 @@ export async function handleRequest(req, res) { try {
 
     let reservation = null;
     if (table.current_reservation_id) {
-      reservation = await db.prepare('SELECT id, customer_name, customer_phone, adults_count, reservation_date, reservation_time, status FROM reservations WHERE id=?').get(table.current_reservation_id);
+      reservation = await db.prepare('SELECT id, customer_name, customer_phone, adults_count, reservation_date, reservation_time, status, deposit_status, deposit_amount FROM reservations WHERE id=?').get(table.current_reservation_id);
     }
 
     const orders = await db.prepare(`
@@ -2476,12 +2853,19 @@ export async function handleRequest(req, res) { try {
       }
     }
 
+    const depositPaidAmount = reservation?.deposit_status === 'paid'
+      ? Math.max(0, Number(reservation.deposit_amount || 0))
+      : 0;
+    const netTotalAmount = Math.max(0, totalAmount - depositPaidAmount);
+
     return json(res, 200, {
       ok: true,
       table,
       reservation,
       items,
       total_amount: totalAmount,
+      deposit_paid_amount: depositPaidAmount,
+      net_total_amount: netTotalAmount,
       currency_code: table.currency_code || 'PYG'
     });
   }
@@ -2520,6 +2904,8 @@ export async function handleRequest(req, res) { try {
   // --- MÓDULO OPERACIONAL: RECEPÇÃO, KDS E GARÇOM ---
   const operationalDashboardMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/dashboard$/);
   if (operationalDashboardMatch && req.method === 'GET') {
+    await expirePendingReservationDeposits();
+    await expirePendingCheckinRequests();
     const restId = operationalDashboardMatch[1];
     const restaurant = await db.prepare('SELECT id, name FROM restaurants WHERE id=?').get(restId);
     if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
@@ -2542,7 +2928,11 @@ export async function handleRequest(req, res) { try {
       SELECT r.id, r.customer_name, r.customer_phone, r.adults_count, r.children_count, r.babies_count,
              r.reservation_date, r.reservation_time, r.expected_duration_min, r.status,
              r.grouping_requested, r.grouping_target_table_code, r.deposit_status, r.deposit_amount,
-             (SELECT GROUP_CONCAT(t.table_code, ', ') FROM restaurant_tables t JOIN reservation_tables rt ON rt.table_id=t.id WHERE rt.reservation_id=r.id) AS assigned_tables
+             (SELECT GROUP_CONCAT(t.table_code, ', ') FROM restaurant_tables t JOIN reservation_tables rt ON rt.table_id=t.id WHERE rt.reservation_id=r.id) AS assigned_tables,
+             (SELECT p.method FROM reservation_deposit_payments p WHERE p.reservation_id=r.id ORDER BY p.created_at DESC LIMIT 1) AS payment_method,
+             (SELECT p.status FROM reservation_deposit_payments p WHERE p.reservation_id=r.id ORDER BY p.created_at DESC LIMIT 1) AS payment_status,
+             (SELECT p.share_token FROM reservation_deposit_payments p WHERE p.reservation_id=r.id ORDER BY p.created_at DESC LIMIT 1) AS payment_share_token,
+             (SELECT p.expires_at FROM reservation_deposit_payments p WHERE p.reservation_id=r.id ORDER BY p.created_at DESC LIMIT 1) AS payment_expires_at
       FROM reservations r
       WHERE r.restaurant_id=? AND r.status NOT IN ('cancelled','completed')
       ORDER BY r.reservation_date ASC, r.reservation_time ASC
@@ -2670,13 +3060,40 @@ export async function handleRequest(req, res) { try {
       }
     }
 
+    const pendingCheckinRequests = await db.prepare(`
+      SELECT cr.*, t.table_code, r.customer_name AS owner_name
+      FROM reservation_checkin_requests cr
+      JOIN restaurant_tables t ON t.id=cr.table_id
+      JOIN reservations r ON r.id=cr.reservation_id
+      WHERE cr.restaurant_id=? AND cr.status='pending'
+      ORDER BY cr.created_at ASC
+    `).all(restId);
+
+    for (const cr of pendingCheckinRequests) {
+      alerts.push({
+        type: 'guest_checkin_request',
+        approval_token: cr.approval_token,
+        guest_name: cr.guest_name,
+        owner_name: cr.owner_name,
+        table_code: cr.table_code,
+        created_at: cr.created_at,
+        message: `Convidado "${cr.guest_name}" solicita check-in na ${cr.table_code} (reserva de ${cr.owner_name})`
+      });
+    }
+
     const tablesWithCallInfo = tables.map(t => ({
       ...t,
       has_waiter_call: pendingCallsTableIds.has(t.id),
       has_order_ready: readyOrderTableIds.has(t.id)
     }));
 
-    return json(res, 200, { restaurant, tables: tablesWithCallInfo, reservations: todayReservations, alerts });
+    return json(res, 200, {
+      restaurant,
+      tables: tablesWithCallInfo,
+      reservations: todayReservations,
+      pending_checkin_requests: pendingCheckinRequests,
+      alerts
+    });
   }
 
   const attendWaiterCallMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/waiter-calls\/([\w-]+)\/attend$/);
@@ -3284,6 +3701,47 @@ CREATE TABLE IF NOT EXISTS reservation_resources (
   quantity INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY(reservation_id, resource_id)
 );
+CREATE TABLE IF NOT EXISTS reservation_deposit_payments (
+  id TEXT PRIMARY KEY,
+  reservation_id TEXT NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL,
+  method TEXT NOT NULL DEFAULT 'pix_qr',
+  amount REAL NOT NULL,
+  currency_code TEXT NOT NULL DEFAULT 'PYG',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','paid','failed','expired')),
+  share_token TEXT NOT NULL UNIQUE,
+  qr_payload TEXT,
+  payer_name TEXT,
+  expires_at TEXT NOT NULL,
+  paid_at TEXT,
+  approved_by TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_deposit_payments_res ON reservation_deposit_payments(reservation_id);
+CREATE TABLE IF NOT EXISTS reservation_guests (
+  id TEXT PRIMARY KEY,
+  reservation_id TEXT NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
+  guest_name TEXT NOT NULL,
+  pre_authorized INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS reservation_checkin_requests (
+  id TEXT PRIMARY KEY,
+  reservation_id TEXT NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
+  restaurant_id TEXT NOT NULL REFERENCES restaurants(id) ON DELETE CASCADE,
+  table_id TEXT NOT NULL REFERENCES restaurant_tables(id) ON DELETE CASCADE,
+  guest_name TEXT NOT NULL,
+  approval_token TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','denied','expired')),
+  notification_channel TEXT NOT NULL DEFAULT 'fallback_link',
+  resolved_by TEXT,
+  expires_at TEXT NOT NULL,
+  resolved_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_checkin_req_token ON reservation_checkin_requests(approval_token);
+CREATE INDEX IF NOT EXISTS idx_res_guests_res ON reservation_guests(reservation_id);
 CREATE TABLE IF NOT EXISTS table_orders (
   id TEXT PRIMARY KEY,
   restaurant_id TEXT NOT NULL REFERENCES restaurants(id) ON DELETE CASCADE,
