@@ -1,0 +1,256 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import { handleRequest } from '../server.js';
+
+function createMockReq(method, url, bodyObj = null, headers = {}) {
+  const payload = bodyObj !== null ? JSON.stringify(bodyObj) : '';
+  const stream = Readable.from(payload ? [Buffer.from(payload)] : []);
+  stream.method = method;
+  stream.url = url;
+  stream.headers = { host: 'localhost:3000', ...headers };
+  return stream;
+}
+
+function createMockRes() {
+  const out = { status: 200, headers: {}, body: Buffer.alloc(0) };
+  const chunks = [];
+  return {
+    writeHead(status, headers = {}) {
+      out.status = status;
+      out.headers = { ...out.headers, ...headers };
+    },
+    end(data = '') {
+      if (data) chunks.push(Buffer.isBuffer(data) ? data : Buffer.from(String(data)));
+      out.body = Buffer.concat(chunks);
+      out.text = out.body.toString('utf8');
+      try { out.json = JSON.parse(out.text); } catch { out.json = null; }
+    },
+    out
+  };
+}
+
+async function callApi(method, url, bodyObj = null, headers = {}) {
+  const req = createMockReq(method, url, bodyObj, headers);
+  const res = createMockRes();
+  await handleRequest(req, res);
+  return res.out;
+}
+
+test('Booking BI Integração: RBAC, Multi-Tenant e Cenários Críticos', async () => {
+  // Garante inicialização do schema
+  await callApi('GET', '/api/health');
+
+  const dbPath = fileURLToPath(new URL('../data/booking-restaurantes.sqlite', import.meta.url));
+  const db = new DatabaseSync(dbPath);
+
+  const restAId = randomUUID();
+  const restBId = randomUUID();
+  const slugA = `bi-test-a-${restAId.slice(0, 6)}`;
+  const slugB = `bi-test-b-${restBId.slice(0, 6)}`;
+  const areaA = randomUUID();
+  const tableA1 = randomUUID();
+  const tableA2 = randomUUID();
+  const tableA3 = randomUUID();
+  const qr1 = `qr-${tableA1.slice(0, 8)}`;
+  const qr2 = `qr-${tableA2.slice(0, 8)}`;
+  const qr3 = `qr-${tableA3.slice(0, 8)}`;
+  const catA = randomUUID();
+  const prodPizza = randomUUID();
+  const prodNew = randomUUID();
+  const prodNoStock = randomUUID();
+  const ownerEmail = `owner-${restAId.slice(0, 6)}@test.local`;
+  const waiterEmail = `waiter-${restAId.slice(0, 6)}@test.local`;
+
+  try {
+    db.prepare("INSERT INTO restaurants (id,slug,name,status,timezone,currency_code,phone,city) VALUES (?,?,?,?,?,?,?,?)")
+      .run(restAId, slugA, 'BI Test A', 'published', 'America/Asuncion', 'PYG', '595981000001', 'Asuncion');
+    db.prepare("INSERT INTO restaurants (id,slug,name,status,timezone,currency_code,phone,city) VALUES (?,?,?,?,?,?,?,?)")
+      .run(restBId, slugB, 'BI Test B', 'published', 'America/Asuncion', 'PYG', '595981000002', 'Asuncion');
+
+    db.prepare("INSERT INTO restaurant_hours (id,restaurant_id,weekday,opens_at,closes_at,is_closed) VALUES (?,?,?,?,?,0)")
+      .run(randomUUID(), restAId, 1, '18:00', '02:00');
+    db.prepare("INSERT INTO dining_areas (id,restaurant_id,name,kind) VALUES (?,?,?,?)")
+      .run(areaA, restAId, 'Salão Principal', 'indoor');
+
+    db.prepare("INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,capacity_min,capacity_max,qr_code_token,current_status,active) VALUES (?,?,?,?,?,?,?,'available',1)")
+      .run(tableA1, restAId, areaA, 'M1', 2, 4, qr1);
+    db.prepare("INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,capacity_min,capacity_max,qr_code_token,current_status,active) VALUES (?,?,?,?,?,?,?,'available',1)")
+      .run(tableA2, restAId, areaA, 'M2', 2, 4, qr2);
+    db.prepare("INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,capacity_min,capacity_max,qr_code_token,current_status,active) VALUES (?,?,?,?,?,?,?,'available',1)")
+      .run(tableA3, restAId, areaA, 'M3', 2, 4, qr3);
+
+    db.prepare("INSERT INTO product_categories (id,restaurant_id,name,sort_order,active) VALUES (?,?,?,?,1)")
+      .run(catA, restAId, 'Pizzas', 1);
+    db.prepare("INSERT INTO products (id,restaurant_id,category_id,name,price,currency_code,availability_status,active) VALUES (?,?,?,?,?,?,?,1)")
+      .run(prodPizza, restAId, catA, 'Pizza Margherita BI', 80000, 'PYG', 'available');
+    db.prepare("INSERT INTO products (id,restaurant_id,category_id,name,price,currency_code,availability_status,active) VALUES (?,?,?,?,?,?,?,1)")
+      .run(prodNew, restAId, catA, 'Pizza Nova BI', 90000, 'PYG', 'available');
+    db.prepare("INSERT INTO products (id,restaurant_id,category_id,name,price,currency_code,availability_status,active) VALUES (?,?,?,?,?,?,?,1)")
+      .run(prodNoStock, restAId, catA, 'Pizza Esgotada BI', 95000, 'PYG', 'unavailable');
+
+    // 1. Login como platform_admin
+    const loginAdmin = await callApi('POST', '/api/analytics/auth/login', {
+      email: process.env.BI_ADMIN_EMAIL || 'admin@bookingrestaurantes.local',
+      password: process.env.BI_ADMIN_PASSWORD || 'BookingBI@2026'
+    });
+    assert.equal(loginAdmin.status, 200);
+    const adminAuth = { Authorization: `Bearer ${loginAdmin.json.token}` };
+
+    // Cria owner do Restaurante A e garçons
+    const regOwner = await callApi('POST', '/api/analytics/auth/users', {
+      restaurant_id: restAId,
+      name: 'Owner A',
+      email: ownerEmail,
+      password: 'Secret123!',
+      role: 'owner'
+    }, adminAuth);
+    assert.equal(regOwner.status, 201);
+
+    const waiter1Rec = await callApi('POST', '/api/analytics/waiters-manage', { restaurant_id: restAId, name: 'Garçom João' }, adminAuth);
+    const waiter1Id = waiter1Rec.json.waiter.id;
+
+    await callApi('POST', '/api/analytics/auth/users', {
+      restaurant_id: restAId,
+      name: 'Garçom João',
+      email: waiterEmail,
+      password: 'Secret123!',
+      role: 'waiter',
+      waiter_id: waiter1Id
+    }, adminAuth);
+
+    const loginOwner = await callApi('POST', '/api/analytics/auth/login', { email: ownerEmail, password: 'Secret123!' });
+    const ownerAuth = { Authorization: `Bearer ${loginOwner.json.token}` };
+    const loginWaiter = await callApi('POST', '/api/analytics/auth/login', { email: waiterEmail, password: 'Secret123!' });
+    const waiterAuth = { Authorization: `Bearer ${loginWaiter.json.token}` };
+
+    // Cenário: Sem autenticação (401), sem permissão (403), cross-tenant (403)
+    assert.equal((await callApi('GET', `/api/analytics/financial?restaurant_id=${restAId}`)).status, 401);
+    assert.equal((await callApi('GET', `/api/analytics/financial?restaurant_id=${restAId}`, null, waiterAuth)).status, 403);
+    assert.equal((await callApi('GET', `/api/analytics/overview?restaurant_id=${restBId}`, null, ownerAuth)).status, 403);
+
+    // Cenário: Restaurante sem vendas e sem custos (não inventa margem)
+    const emptyFin = await callApi('GET', `/api/analytics/financial?restaurant_id=${restAId}&period=30d`, null, ownerAuth);
+    assert.equal(emptyFin.status, 200);
+    assert.equal(emptyFin.json.kpis.net_revenue, 0);
+    assert.equal(emptyFin.json.kpis.cmv.available, false);
+    assert.equal(emptyFin.json.kpis.gross_margin.available, false);
+    assert.equal(emptyFin.json.kpis.operating_profit.available, false);
+
+    // Cenário: Meta igual a zero
+    const todayStr = new Date().toISOString().slice(0, 10);
+    await callApi('POST', '/api/analytics/goals', {
+      restaurant_id: restAId, kind: 'financial', period_type: 'daily', period_start: todayStr, period_end: todayStr, target_amount: 0
+    }, ownerAuth);
+    const zeroGoalFin = await callApi('GET', `/api/analytics/financial?restaurant_id=${restAId}&period=today`, null, ownerAuth);
+    assert.equal(zeroGoalFin.json.kpis.goal.available, false);
+
+    // Cadastra custo unitário manual de 30.000 ANTES da venda
+    await callApi('POST', '/api/analytics/costs', { restaurant_id: restAId, product_id: prodPizza, manual_unit_cost: 30000 }, ownerAuth);
+
+    // Garçom João na mesa M1 -> walk-in -> pedido -> transferência M1->M2 -> substituição para Garçom Pedro
+    await callApi('PATCH', `/api/restaurants/${restAId}/operational/tables/${tableA1}/waiter`, { assigned_waiter_name: 'Garçom João' });
+    await callApi('POST', `/api/restaurants/${restAId}/operational/walk-in`, { table_id: tableA1, guest_count: 4 });
+    const orderRes = await callApi('POST', `/api/public/tables/${qr1}/orders`, {
+      origin: 'waiter',
+      items: [{ product_id: prodPizza, quantity: 2, unit_price: 80000 }]
+    });
+    assert.equal(orderRes.status, 201);
+
+    const switchRes = await callApi('POST', `/api/public/tables/${qr1}/switch`, { target_table_id: tableA2 });
+    assert.equal(switchRes.status, 200);
+
+    await callApi('PATCH', `/api/restaurants/${restAId}/operational/tables/${tableA2}/waiter`, { assigned_waiter_name: 'Garçom Pedro' });
+
+    // União de mesas M3 -> M2
+    await callApi('POST', `/api/restaurants/${restAId}/operational/walk-in`, { table_id: tableA3, guest_count: 2 });
+    const mergeRes = await callApi('POST', '/api/analytics/table-sessions', {
+      restaurant_id: restAId, action: 'merge', source_table_id: tableA3, target_table_id: tableA2
+    }, ownerAuth);
+    assert.equal(mergeRes.status, 200);
+
+    // Conta dividida (2 pagadores / 2 formas de pagamento) — não duplica receita de 160.000
+    await callApi('POST', `/api/public/tables/${qr2}/checkout-complete`, {
+      total_amount: 160000,
+      payers_count: 2,
+      split_type: 'equal',
+      payments: [{ method: 'card', amount: 80000 }, { method: 'pix', amount: 80000 }]
+    });
+
+    // Alteração de custo após a venda para 75.000 NÃO altera CMV histórico (60.000)
+    await callApi('POST', '/api/analytics/costs', { restaurant_id: restAId, product_id: prodPizza, manual_unit_cost: 75000 }, ownerAuth);
+
+    const finAfter = await callApi('GET', `/api/analytics/financial?restaurant_id=${restAId}&period=30d`, null, ownerAuth);
+    assert.equal(finAfter.json.kpis.net_revenue, 160000);
+    assert.equal(finAfter.json.kpis.cmv.value, 60000);
+    assert.equal(finAfter.json.kpis.gross_margin.value, 100000);
+    assert.equal(finAfter.json.financial_integrity.received_amount, 160000);
+
+    // Eventos duplicados e fora de ordem
+    const idemKey = `ev-${randomUUID()}`;
+    const ev1 = await callApi('POST', '/api/analytics/events', {
+      event_type: 'product_viewed',
+      restaurant_id: restAId,
+      product_id: prodPizza,
+      session_id: 'sess-1',
+      anonymous_id: 'anon-1',
+      idempotency_key: idemKey,
+      occurred_at: new Date(Date.now() - 60000).toISOString()
+    });
+    assert.equal(ev1.json.results[0].deduplicated, false);
+
+    const evDup = await callApi('POST', '/api/analytics/events', {
+      event_type: 'product_viewed',
+      restaurant_id: restAId,
+      product_id: prodPizza,
+      session_id: 'sess-1',
+      anonymous_id: 'anon-1',
+      idempotency_key: idemKey
+    });
+    assert.equal(evDup.json.results[0].deduplicated, true);
+
+    // Reserva futura não entra no cálculo de no-show do período atual
+    const futureDate = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+    await callApi('POST', `/api/public/restaurants/${slugA}/reservations`, {
+      customer_name: 'Cliente Futuro',
+      customer_phone: '595981999999',
+      adults_count: 2,
+      reservation_date: futureDate,
+      reservation_time: '20:00'
+    });
+    const resMod = await callApi('GET', `/api/analytics/reservations?restaurant_id=${restAId}&period=today`, null, ownerAuth);
+    assert.equal(resMod.json.kpis.no_show_rate_pct.available, false);
+
+    // Demais módulos + RBAC do garçom + Exportação CSV/XLSX/PDF
+    assert.equal((await callApi('GET', `/api/analytics/tables?restaurant_id=${restAId}&period=30d`, null, ownerAuth)).status, 200);
+    const wtrRes = await callApi('GET', `/api/analytics/waiters?restaurant_id=${restAId}&period=30d`, null, waiterAuth);
+    assert.equal(wtrRes.status, 200);
+    assert.ok(wtrRes.json.ranking.every(w => w.waiter_id === waiter1Id));
+
+    const digRes = await callApi('GET', `/api/analytics/digital?restaurant_id=${restAId}&period=30d`, null, ownerAuth);
+    assert.equal(digRes.json.kpis.product_views, 1);
+
+    const menuRes = await callApi('GET', `/api/analytics/menu?restaurant_id=${restAId}&period=30d`, null, ownerAuth);
+    assert.equal(menuRes.json.products_ranking.find(p => p.product_id === prodNew).views, 0);
+
+    assert.equal((await callApi('GET', `/api/analytics/overview?restaurant_id=${restAId}&period=30d`, null, ownerAuth)).status, 200);
+
+    const expCsv = await callApi('GET', `/api/analytics/export?restaurant_id=${restAId}&module=financial&format=csv`, null, ownerAuth);
+    assert.equal(expCsv.status, 200);
+    assert.ok(expCsv.text.includes('Faturamento'));
+
+    const expXlsx = await callApi('GET', `/api/analytics/export?restaurant_id=${restAId}&module=financial&format=xlsx`, null, ownerAuth);
+    assert.equal(expXlsx.status, 200);
+    assert.equal(expXlsx.body.subarray(0, 2).toString(), 'PK');
+
+    const expPdf = await callApi('GET', `/api/analytics/export?restaurant_id=${restAId}&module=financial&format=pdf`, null, ownerAuth);
+    assert.equal(expPdf.status, 200);
+    assert.ok(expPdf.text.startsWith('%PDF-1.4'));
+  } finally {
+    db.prepare('DELETE FROM restaurants WHERE id IN (?, ?)').run(restAId, restBId);
+    db.prepare('DELETE FROM users WHERE email IN (?, ?)').run(ownerEmail, waiterEmail);
+  }
+});
