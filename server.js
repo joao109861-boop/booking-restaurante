@@ -973,7 +973,7 @@ async function publicRestaurants(params) {
 }
 async function buildMenuForRestaurant(restaurantId) {
   const [categories, products, images, productInclusionRows] = await Promise.all([
-    db.prepare('SELECT id,name FROM product_categories WHERE restaurant_id=? AND active=1 ORDER BY sort_order,name').all(restaurantId),
+    db.prepare('SELECT id,name,sort_order FROM product_categories WHERE restaurant_id=? AND active=1 ORDER BY sort_order,name').all(restaurantId),
     db.prepare('SELECT id,category_id,name,description,price,currency_code,sales_count,availability_status,allows_inclusions,is_beverage,beverage_type FROM products WHERE restaurant_id=? AND active=1 ORDER BY sales_count DESC, name').all(restaurantId),
     db.prepare(`
       SELECT id, product_id,
@@ -1016,6 +1016,7 @@ async function buildMenuForRestaurant(restaurantId) {
     return {
       id: category.id,
       name: category.name,
+      sort_order: Number(category.sort_order ?? 0),
       is_beverage: Boolean(catProducts.some(p => p.is_beverage)),
       products: catProducts.map(product => ({
         id: product.id,
@@ -3666,6 +3667,42 @@ export async function handleRequest(req, res) { try {
     const incId = inclusionDeleteMatch[2];
     await db.prepare('DELETE FROM inclusion_items WHERE id=? AND restaurant_id=?').run(incId, restId);
     return json(res, 200, { ok: true, message: 'Adicional removido.' });
+  }
+
+  const categoryOrderMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/categories\/order$/);
+  if (categoryOrderMatch && req.method === 'PATCH') {
+    const restaurantId = categoryOrderMatch[1];
+    if (!await db.prepare('SELECT id FROM restaurants WHERE id=?').get(restaurantId)) {
+      return json(res, 404, { error: 'Restaurante não encontrado.' });
+    }
+    const data = await body(req);
+    let entries = [];
+    if (Array.isArray(data?.categories)) {
+      entries = data.categories
+        .map((item, idx) => ({
+          id: String(item?.id || '').trim(),
+          sort_order: Number.isFinite(Number(item?.sort_order)) ? Number(item.sort_order) : idx + 1
+        }))
+        .filter(item => item.id);
+    } else if (Array.isArray(data?.categoryIds)) {
+      entries = data.categoryIds
+        .map((id, idx) => ({ id: String(id || '').trim(), sort_order: idx + 1 }))
+        .filter(item => item.id);
+    }
+    if (!entries.length) {
+      return json(res, 400, { error: 'Informe ao menos uma categoria para reordenar.' });
+    }
+    await db.transaction(async () => {
+      for (const entry of entries) {
+        await db.prepare(
+          'UPDATE product_categories SET sort_order=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND restaurant_id=?'
+        ).run(entry.sort_order, entry.id, restaurantId);
+      }
+    });
+    const categories = await db.prepare(
+      'SELECT * FROM product_categories WHERE restaurant_id=? ORDER BY sort_order, name'
+    ).all(restaurantId);
+    return json(res, 200, { ok: true, categories });
   }
 
   const catalogImportMatch=u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/pizza-catalog$/);
