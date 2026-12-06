@@ -754,11 +754,25 @@ async function upsertAll(p, id) {
     if (layoutUpload) await db.prepare('UPDATE restaurants SET layout_image_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(layoutUpload.path,restaurantId);
     for (const table of ['recipe_items','product_images','restaurant_media']) await db.prepare(`DELETE FROM ${table} WHERE restaurant_id=?`).run(restaurantId);
     await db.prepare('DELETE FROM product_option_values WHERE group_id IN (SELECT id FROM product_option_groups WHERE restaurant_id=?)').run(restaurantId);
+    const prevTables = await db.prepare('SELECT id, table_code, qr_code_token, current_status, current_reservation_id, assigned_waiter_name, allows_grouping FROM restaurant_tables WHERE restaurant_id=?').all(restaurantId);
+    const prevById = new Map(prevTables.map(row => [row.id, row]));
+    const prevByCode = new Map(prevTables.map(row => [String(row.table_code || '').trim().toLowerCase(), row]));
     for (const table of ['product_option_groups','products','product_categories','restaurant_tables','dining_areas','restaurant_hours','restaurant_cuisines','ingredients','restaurant_ingredient_categories']) await db.prepare(`DELETE FROM ${table} WHERE restaurant_id=?`).run(restaurantId);
     for (const c of p.cuisines || []) { const found=await db.prepare('SELECT id FROM cuisines WHERE id=? OR name=?').get(c.id||'', c.name||''); if(found) await db.prepare('INSERT INTO restaurant_cuisines (restaurant_id,cuisine_id) VALUES (?,?)').run(restaurantId,found.id); }
     for (const h of p.hours || []) await db.prepare('INSERT INTO restaurant_hours (id,restaurant_id,weekday,opens_at,closes_at,is_closed,notes) VALUES (?,?,?,?,?,?,?)').run(h.id||randomUUID(),restaurantId,Number(h.weekday),h.opens_at||null,h.closes_at||null,h.is_closed?1:0,h.notes||null);
     for (const a of p.areas || []) await db.prepare('INSERT INTO dining_areas (id,restaurant_id,name,kind,climate_controlled,heated,active) VALUES (?,?,?,?,?,?,?)').run(a.id||randomUUID(),restaurantId,a.name,a.kind,a.climate_controlled?1:0,a.heated?1:0,a.active===false?0:1);
-    const areas=await qmap('dining_areas',restaurantId); for (const t of p.tables || []) await db.prepare('INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,table_type_id,capacity_min,capacity_max,accessible,active,layout_x,layout_y,notes,climate_controlled,heated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(t.id||randomUUID(),restaurantId,t.area_id, t.table_code,t.table_type_id||null,Number(t.capacity_min||1),Number(t.capacity_max),t.accessible?1:0,t.active===false?0:1,t.layout_x??null,t.layout_y??null,t.notes||null,t.climate_controlled?1:0,t.heated?1:0);
+    const areas=await qmap('dining_areas',restaurantId);
+    for (const t of p.tables || []) {
+      const prev = (t.id && prevById.get(t.id)) || prevByCode.get(String(t.table_code || '').trim().toLowerCase()) || null;
+      const tableId = t.id || prev?.id || randomUUID();
+      const slugCode = (t.table_code || 'mesa').toLowerCase().replace(/[^a-z0-9]/g, '-');
+      const qrToken = t.qr_code_token || prev?.qr_code_token || `mesa-${slugCode}-${randomUUID().slice(0, 8)}`;
+      const currentStatus = prev?.current_status || 'available';
+      const currentReservationId = prev?.current_reservation_id || null;
+      const assignedWaiterName = prev?.assigned_waiter_name || null;
+      const allowsGrouping = t.allows_grouping != null ? (t.allows_grouping ? 1 : 0) : (prev?.allows_grouping ?? 1);
+      await db.prepare('INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,table_type_id,capacity_min,capacity_max,accessible,active,layout_x,layout_y,notes,climate_controlled,heated,qr_code_token,current_status,current_reservation_id,assigned_waiter_name,allows_grouping) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(tableId,restaurantId,t.area_id, t.table_code,t.table_type_id||null,Number(t.capacity_min||1),Number(t.capacity_max),t.accessible?1:0,t.active===false?0:1,t.layout_x??null,t.layout_y??null,t.notes||null,t.climate_controlled?1:0,t.heated?1:0,qrToken,currentStatus,currentReservationId,assignedWaiterName,allowsGrouping);
+    }
     for (const c of p.categories || []) await db.prepare('INSERT INTO product_categories (id,restaurant_id,name,sort_order,active) VALUES (?,?,?,?,?)').run(c.id||randomUUID(),restaurantId,c.name,Number(c.sort_order||0),c.active===false?0:1);
     for (const product of p.products || []) {
       const prodId = product.id || randomUUID();
@@ -957,26 +971,29 @@ async function publicRestaurants(params) {
     total: filtered.length
   };
 }
-async function publicRestaurantDetail(slug) {
-  const r=await db.prepare("SELECT id,name,slug,phone,social_url,address,city,neighborhood,country_code,country,administrative_area,district,street,street_number,address_complement,address_reference,postal_code,formatted_address,location_confirmed,lat,lng,price_range,currency_code,timezone,layout_image_url FROM restaurants WHERE slug=? AND status='published'").get(slug);
-  if (!r) return null;
-  const id=r.id;
-  const hours=await db.prepare('SELECT weekday,opens_at,closes_at,is_closed,notes FROM restaurant_hours WHERE restaurant_id=? ORDER BY weekday,opens_at').all(id);
-  const {id:_id,timezone,...publicData}=r;
-  const categories=await db.prepare('SELECT id,name FROM product_categories WHERE restaurant_id=? AND active=1 ORDER BY sort_order,name').all(id);
-  const groups=await db.prepare('SELECT g.id,g.category_id,g.name,g.required FROM product_option_groups g WHERE g.restaurant_id=? ORDER BY g.sort_order,g.name').all(id);
-  const values=await db.prepare('SELECT v.group_id,v.name,v.description,v.price_delta_pyg FROM product_option_values v JOIN product_option_groups g ON g.id=v.group_id WHERE g.restaurant_id=? AND v.active=1 ORDER BY v.sort_order,v.name').all(id);
-  const products=await db.prepare("SELECT id,category_id,name,description,price,currency_code,sales_count,availability_status,allows_inclusions,is_beverage,beverage_type FROM products WHERE restaurant_id=? AND active=1 ORDER BY sales_count DESC, name").all(id);
-  const images=await db.prepare("SELECT product_id,image_url,is_primary FROM product_images WHERE restaurant_id=? AND media_type='image' AND moderation_status='approved' ORDER BY is_primary DESC,sort_order").all(id);
+async function buildMenuForRestaurant(restaurantId) {
+  const [categories, products, images, productInclusionRows] = await Promise.all([
+    db.prepare('SELECT id,name FROM product_categories WHERE restaurant_id=? AND active=1 ORDER BY sort_order,name').all(restaurantId),
+    db.prepare('SELECT id,category_id,name,description,price,currency_code,sales_count,availability_status,allows_inclusions,is_beverage,beverage_type FROM products WHERE restaurant_id=? AND active=1 ORDER BY sales_count DESC, name').all(restaurantId),
+    db.prepare(`
+      SELECT id, product_id,
+             CASE WHEN substr(image_url, 1, 5) = 'data:' THEN NULL ELSE image_url END AS direct_url,
+             CASE WHEN substr(image_url, 1, 5) = 'data:' THEN 1 ELSE 0 END AS is_data_url,
+             is_primary
+      FROM product_images
+      WHERE restaurant_id=? AND media_type='image' AND moderation_status='approved'
+      ORDER BY is_primary DESC, sort_order
+    `).all(restaurantId),
+    db.prepare(`
+      SELECT pi.product_id, i.id, i.name, i.price_pyg, i.applies_to
+      FROM product_inclusions pi
+      JOIN inclusion_items i ON i.id=pi.inclusion_id
+      WHERE i.restaurant_id=? AND i.active=1
+      ORDER BY i.sort_order, i.name
+    `).all(restaurantId)
+  ]);
 
   const inclusionsByProduct = new Map();
-  const productInclusionRows = await db.prepare(`
-    SELECT pi.product_id, i.id, i.name, i.price_pyg, i.applies_to
-    FROM product_inclusions pi
-    JOIN inclusion_items i ON i.id=pi.inclusion_id
-    WHERE i.restaurant_id=? AND i.active=1
-    ORDER BY i.sort_order, i.name
-  `).all(id);
   for (const row of productInclusionRows) {
     if (!inclusionsByProduct.has(row.product_id)) inclusionsByProduct.set(row.product_id, []);
     inclusionsByProduct.get(row.product_id).push({
@@ -986,6 +1003,44 @@ async function publicRestaurantDetail(slug) {
       applies_to: row.applies_to
     });
   }
+
+  const primaryImageByProduct = new Map();
+  for (const image of images) {
+    if (primaryImageByProduct.has(image.product_id)) continue;
+    const resolvedUrl = image.is_data_url ? `/api/public/product-images/${image.id}` : image.direct_url;
+    if (resolvedUrl) primaryImageByProduct.set(image.product_id, resolvedUrl);
+  }
+
+  return categories.map(category => {
+    const catProducts = products.filter(product => product.category_id === category.id);
+    return {
+      id: category.id,
+      name: category.name,
+      is_beverage: Boolean(catProducts.some(p => p.is_beverage)),
+      products: catProducts.map(product => ({
+        id: product.id,
+        name: product.name,
+        description: product.description,
+        price: product.price,
+        currency_code: product.currency_code,
+        sales_count: product.sales_count,
+        available: product.availability_status === 'available',
+        allows_inclusions: Boolean(product.allows_inclusions),
+        is_beverage: Boolean(product.is_beverage),
+        beverage_type: product.beverage_type || null,
+        inclusions: inclusionsByProduct.get(product.id) || [],
+        image_url: primaryImageByProduct.get(product.id) || null
+      }))
+    };
+  }).filter(category => category.products.length);
+}
+
+async function publicRestaurantDetail(slug) {
+  const r=await db.prepare("SELECT id,name,slug,phone,social_url,address,city,neighborhood,country_code,country,administrative_area,district,street,street_number,address_complement,address_reference,postal_code,formatted_address,location_confirmed,lat,lng,price_range,currency_code,timezone,layout_image_url FROM restaurants WHERE slug=? AND status='published'").get(slug);
+  if (!r) return null;
+  const id=r.id;
+  const hours=await db.prepare('SELECT weekday,opens_at,closes_at,is_closed,notes FROM restaurant_hours WHERE restaurant_id=? ORDER BY weekday,opens_at').all(id);
+  const {id:_id,timezone,...publicData}=r;
 
   return {...publicData,
     id,
@@ -998,27 +1053,7 @@ async function publicRestaurantDetail(slug) {
     areas:await db.prepare("SELECT a.name,a.kind,a.climate_controlled,a.heated,(SELECT COUNT(*) FROM restaurant_tables t WHERE t.area_id=a.id AND t.restaurant_id=a.restaurant_id AND t.active=1) AS table_count,(SELECT COALESCE(SUM(t.capacity_max),0) FROM restaurant_tables t WHERE t.area_id=a.id AND t.restaurant_id=a.restaurant_id AND t.active=1) AS seats FROM dining_areas a WHERE a.restaurant_id=? AND a.active=1 ORDER BY a.name").all(id),
     table_types:await db.prepare("SELECT COALESCE(tt.name,'Mesa padrão') AS name,COUNT(*) AS count,MAX(t.capacity_max) AS capacity FROM restaurant_tables t LEFT JOIN table_types tt ON tt.id=t.table_type_id WHERE t.restaurant_id=? AND t.active=1 GROUP BY tt.id ORDER BY name").all(id),
     tables:await db.prepare("SELECT t.id, t.table_code, t.layout_x, t.layout_y, t.capacity_min, t.capacity_max, t.table_type_id, t.climate_controlled, t.heated, t.allows_grouping, t.current_status, t.qr_code_token, tt.icon_key, tt.name AS type_name, a.name AS area_name, a.kind AS area_kind FROM restaurant_tables t LEFT JOIN table_types tt ON tt.id=t.table_type_id LEFT JOIN dining_areas a ON a.id=t.area_id WHERE t.restaurant_id=? AND t.active=1 ORDER BY t.table_code").all(id),
-    menu:categories.map(category => {
-      const catProducts = products.filter(product => product.category_id === category.id);
-      return {
-        name: category.name,
-        is_beverage: Boolean(catProducts.some(p => p.is_beverage)),
-        products: catProducts.map(product => ({
-          id: product.id,
-          name: product.name,
-          description: product.description,
-          price: product.price,
-          currency_code: product.currency_code,
-          sales_count: product.sales_count,
-          available: product.availability_status === 'available',
-          allows_inclusions: Boolean(product.allows_inclusions),
-          is_beverage: Boolean(product.is_beverage),
-          beverage_type: product.beverage_type || null,
-          inclusions: inclusionsByProduct.get(product.id) || [],
-          image_url: images.find(image => image.product_id === product.id)?.image_url || null
-        }))
-      };
-    }).filter(category => category.products.length),
+    menu: await buildMenuForRestaurant(id),
     inclusion_items: await db.prepare("SELECT * FROM inclusion_items WHERE restaurant_id=? AND active=1 ORDER BY sort_order, name").all(id),
     option_groups: [],
     pizza_catalog: pizzaConfiguratorCatalog
@@ -1367,6 +1402,25 @@ export async function handleRequest(req, res) { try {
     return json(res, 201, { ingredient: created });
   }
   if (u.pathname==='/api/product-category-catalog' && req.method==='GET') return json(res,200,await db.prepare("SELECT DISTINCT category AS name FROM pizza_catalog_entries WHERE entry_kind='product' ORDER BY category").all());
+  const productImageMatch = u.pathname.match(/^\/api\/public\/product-images\/([\w-]+)$/);
+  if (productImageMatch && req.method === 'GET') {
+    const imgId = productImageMatch[1];
+    const row = await db.prepare("SELECT image_url FROM product_images WHERE id=? AND media_type='image' AND moderation_status='approved'").get(imgId);
+    if (!row || !row.image_url) return json(res, 404, { error: 'Imagem não encontrada.' });
+    const dataMatch = /^data:([^;]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(row.image_url);
+    if (dataMatch) {
+      const buf = Buffer.from(dataMatch[2].replace(/\s+/g, ''), 'base64');
+      res.writeHead(200, { 'Content-Type': dataMatch[1], 'Cache-Control': 'public, max-age=3600' });
+      res.end(buf);
+      return;
+    }
+    if (row.image_url.startsWith('/') || row.image_url.startsWith('http://') || row.image_url.startsWith('https://')) {
+      res.writeHead(302, { Location: row.image_url });
+      res.end();
+      return;
+    }
+    return json(res, 404, { error: 'Imagem não encontrada.' });
+  }
   const publicDetailMatch=u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)$/);
   if (publicDetailMatch && req.method==='GET') { const detail=await publicRestaurantDetail(publicDetailMatch[1]); return detail ? json(res,200,detail) : json(res,404,{error:'Restaurante não encontrado.'}); }
   if (u.pathname==='/api/public/restaurants' && req.method==='GET') return json(res,200,await publicRestaurants(u.searchParams));
@@ -2435,6 +2489,30 @@ export async function handleRequest(req, res) { try {
     });
   }
 
+  const tableMenuMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/menu$/);
+  if (tableMenuMatch && req.method === 'GET') {
+    const token = tableMenuMatch[1];
+    const table = await db.prepare(`
+      SELECT t.id AS table_id, t.restaurant_id, t.qr_code_token,
+             r.name AS restaurant_name, r.slug AS restaurant_slug,
+             r.status AS restaurant_status, r.currency_code
+      FROM restaurant_tables t
+      JOIN restaurants r ON r.id=t.restaurant_id
+      WHERE t.qr_code_token=? AND t.active=1
+    `).get(token);
+    if (!table) return json(res, 404, { error: 'Mesa não encontrada ou token inválido.' });
+
+    const menu = await buildMenuForRestaurant(table.restaurant_id);
+    return json(res, 200, {
+      restaurant_id: table.restaurant_id,
+      restaurant_name: table.restaurant_name,
+      restaurant_slug: table.restaurant_slug,
+      restaurant_status: table.restaurant_status,
+      currency_code: table.currency_code || 'PYG',
+      menu
+    });
+  }
+
   const tableStatusMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/status$/);
   if (tableStatusMatch && req.method === 'GET') {
     const token = tableStatusMatch[1];
@@ -2442,7 +2520,8 @@ export async function handleRequest(req, res) { try {
       SELECT t.id, t.restaurant_id, t.table_code, t.capacity_min, t.capacity_max, t.climate_controlled, t.heated,
              t.allows_grouping, t.current_status, t.current_reservation_id, t.qr_code_token,
              a.name AS area_name, a.kind AS area_kind,
-             r.name AS restaurant_name, r.slug AS restaurant_slug
+             r.name AS restaurant_name, r.slug AS restaurant_slug,
+             r.status AS restaurant_status, r.currency_code AS restaurant_currency_code
       FROM restaurant_tables t
       JOIN dining_areas a ON a.id=t.area_id
       JOIN restaurants r ON r.id=t.restaurant_id
@@ -2472,6 +2551,14 @@ export async function handleRequest(req, res) { try {
       return { ...ord, items };
     }));
 
+    const restaurantTables = await db.prepare(`
+      SELECT t.id, t.table_code, t.qr_code_token, a.name AS area_name
+      FROM restaurant_tables t
+      LEFT JOIN dining_areas a ON a.id=t.area_id
+      WHERE t.restaurant_id=? AND t.active=1
+      ORDER BY t.table_code
+    `).all(table.restaurant_id);
+
     const freeTables = await db.prepare(`
       SELECT t.id, t.table_code, t.capacity_max, a.name AS area_name, a.kind AS area_kind
       FROM restaurant_tables t
@@ -2491,6 +2578,7 @@ export async function handleRequest(req, res) { try {
       table,
       reservation,
       orders: populatedOrders,
+      restaurant_tables: restaurantTables,
       free_tables_for_switch: freeTables,
       active_waiter_call: activeWaiterCall
     });
