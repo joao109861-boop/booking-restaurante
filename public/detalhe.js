@@ -1378,7 +1378,20 @@ function tablesPanel(data) {
   return panel;
 }
 
+const PULSE_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
+let pulseRefreshTimer = null;
+let pulseVisibilityHandler = null;
+
 function pulseSection(data) {
+  if (pulseRefreshTimer) {
+    clearInterval(pulseRefreshTimer);
+    pulseRefreshTimer = null;
+  }
+  if (pulseVisibilityHandler) {
+    document.removeEventListener('visibilitychange', pulseVisibilityHandler);
+    pulseVisibilityHandler = null;
+  }
+
   const panel = el('section', 'panel pulse-detail-panel');
   
   const header = el('div', 'pulse-detail-header');
@@ -1423,7 +1436,7 @@ function pulseSection(data) {
         <span class="pulse-scarcity-icon">ℹ️</span>
         <span class="pulse-scarcity-text"><strong>${pulse.scarcity_message}</strong> (${pulse.available_tables_count} mesas livres no salão)</span>
       </div>
-      <small style="color:var(--muted);font-size:11.5px;margin-top:4px">Última atualização: ${pulse.last_updated} · Cálculo baseado em ocupação real e reservas confirmadas</small>
+      <small style="color:var(--muted);font-size:11.5px;margin-top:4px">Última atualização: ${pulse.last_updated} · Atualização automática a cada 10 min</small>
     `;
   }
 
@@ -1459,12 +1472,27 @@ function pulseSection(data) {
       </label>
     </div>
     <div class="pulse-sim-actions" style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-      <button type="button" id="btnSimulatePulse" class="button secondary small" style="min-height:38px">Recalcular IOD</button>
       <a id="btnPulseGoReserve" href="/reserva.html?slug=${encodeURIComponent(data.slug)}&date=${todayStr}&time=20:00&adults=2" class="button small" style="background:var(--copper);text-decoration:none;display:inline-flex;align-items:center;justify-content:center;min-height:38px">Reservar no Mapa →</a>
     </div>
   `;
 
+  let hasUserSimulated = false;
+  let lastPulseFetchAt = Date.now();
+
   setTimeout(() => {
+    async function fetchCurrentPulse() {
+      try {
+        const res = await fetch(`/api/public/restaurants/${encodeURIComponent(data.slug)}/pulse`);
+        if (res.ok) {
+          const updatedPulse = await res.json();
+          lastPulseFetchAt = Date.now();
+          renderStatusCard(updatedPulse);
+        }
+      } catch (err) {
+        console.error('Erro na atualização automática do pulse:', err);
+      }
+    }
+
     async function doSimulation() {
       const date = $('simDate')?.value;
       const time = $('simTime')?.value;
@@ -1480,6 +1508,7 @@ function pulseSection(data) {
         const res = await fetch(`/api/public/restaurants/${encodeURIComponent(data.slug)}/pulse?date=${encodeURIComponent(date)}&time=${encodeURIComponent(time)}&guests=${encodeURIComponent(guests)}`);
         if (res.ok) {
           const updatedPulse = await res.json();
+          lastPulseFetchAt = Date.now();
           renderStatusCard(updatedPulse);
         }
       } catch (err) {
@@ -1487,10 +1516,44 @@ function pulseSection(data) {
       }
     }
 
-    $('btnSimulatePulse')?.addEventListener('click', doSimulation);
-    $('simDate')?.addEventListener('change', doSimulation);
-    $('simTime')?.addEventListener('change', doSimulation);
-    $('simGuests')?.addEventListener('change', doSimulation);
+    async function refreshPulse() {
+      if (!document.body.contains(statusCard)) {
+        if (pulseRefreshTimer) {
+          clearInterval(pulseRefreshTimer);
+          pulseRefreshTimer = null;
+        }
+        if (pulseVisibilityHandler) {
+          document.removeEventListener('visibilitychange', pulseVisibilityHandler);
+          pulseVisibilityHandler = null;
+        }
+        return;
+      }
+      if (hasUserSimulated) {
+        await doSimulation();
+      } else {
+        await fetchCurrentPulse();
+      }
+    }
+
+    const onSimChange = () => {
+      hasUserSimulated = true;
+      doSimulation();
+    };
+
+    $('simDate')?.addEventListener('change', onSimChange);
+    $('simTime')?.addEventListener('change', onSimChange);
+    $('simGuests')?.addEventListener('change', onSimChange);
+
+    pulseRefreshTimer = setInterval(() => {
+      if (!document.hidden) refreshPulse();
+    }, PULSE_REFRESH_INTERVAL_MS);
+
+    pulseVisibilityHandler = () => {
+      if (!document.hidden && Date.now() - lastPulseFetchAt >= PULSE_REFRESH_INTERVAL_MS) {
+        refreshPulse();
+      }
+    };
+    document.addEventListener('visibilitychange', pulseVisibilityHandler);
   }, 100);
 
   bodyGrid.append(statusCard, simCard);
