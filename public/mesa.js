@@ -10,6 +10,7 @@ const state = {
   restaurantSlug: urlParams.get('restaurant') || '',
   token: urlParams.get('token') || '',
   publishedRestaurants: [],
+  restaurantTables: [],
   table: null,
   reservation: null,
   pendingCheckinToken: null,
@@ -17,14 +18,41 @@ const state = {
   freeTables: [],
   cart: [],
   menu: [],
+  menuRestaurantId: null,
+  menuStatus: 'idle', // 'idle' | 'loading' | 'loaded' | 'error'
+  menuError: '',
   activeMenuTab: 'food',
+  userChoseMenuTab: false,
   selectedInclusionProduct: null,
   selectedInclusions: new Set(),
   pollTimer: null,
+  isLoadingStatus: false,
   waiterCooldownUntil: 0,
   cooldownInterval: null,
   lastAttendedCallId: null
 };
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function resetMenuState(clearCart = false) {
+  state.menu = [];
+  state.menuRestaurantId = null;
+  state.menuStatus = 'idle';
+  state.menuError = '';
+  state.userChoseMenuTab = false;
+  state.activeMenuTab = 'food';
+  if (clearCart) {
+    state.cart = [];
+    updateTabletCartView();
+  }
+}
 
 function formatCurrency(amount, currency = 'PYG') {
   return `${Math.round(amount || 0).toLocaleString('pt-BR')} ${currency}`;
@@ -75,6 +103,8 @@ async function loadPublishedRestaurants() {
       if (!selectedSlug) return;
       state.restaurantSlug = selectedSlug;
       state.token = ''; // Limpa token atual para carregar Mesa 01 do novo restaurante
+      state.restaurantTables = [];
+      resetMenuState(true);
       history.pushState(null, '', `?restaurant=${encodeURIComponent(selectedSlug)}`);
       loadRestaurantAndTable(selectedSlug);
     };
@@ -94,6 +124,7 @@ async function loadRestaurantAndTable(slug) {
     state.restaurantSlug = data.slug;
     const tables = data.tables || [];
     state.restaurantTables = tables;
+    resetMenuState(false);
 
     if (!tables.length) {
       // Aviso amigável caso restaurante não tenha mesas cadastradas
@@ -156,16 +187,25 @@ async function loadTableStatus() {
     await loadRestaurantAndTable(state.restaurantSlug || 'casa-assuncao');
     return;
   }
+  if (state.isLoadingStatus) return;
+  state.isLoadingStatus = true;
 
   try {
     const res = await fetch(`/api/public/tables/${encodeURIComponent(state.token)}/status`);
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Erro ao carregar status da mesa.');
 
+    const prevRestaurantId = state.table?.restaurant_id || null;
     state.table = data.table;
     state.reservation = data.reservation;
     state.orders = data.orders || [];
     state.freeTables = data.free_tables_for_switch || [];
+
+    if (prevRestaurantId && state.table?.restaurant_id && prevRestaurantId !== state.table.restaurant_id) {
+      resetMenuState(true);
+    } else if (state.menuRestaurantId && state.table?.restaurant_id && state.menuRestaurantId !== state.table.restaurant_id) {
+      resetMenuState(false);
+    }
 
     // Notifica cliente se o chamado de garçom foi atendido pelo terminal
     if (data.active_waiter_call?.status === 'attended') {
@@ -188,18 +228,23 @@ async function loadTableStatus() {
     if (state.table?.restaurant_slug) {
       state.restaurantSlug = state.table.restaurant_slug;
       const sel = $('selPublishedRestaurants');
-      if (sel && sel.value !== state.restaurantSlug) {
-        sel.value = state.restaurantSlug;
+      if (sel) {
+        const hasOption = Array.from(sel.options).some(opt => opt.value === state.restaurantSlug);
+        if (!hasOption) {
+          const opt = document.createElement('option');
+          opt.value = state.restaurantSlug;
+          const statusSuffix = state.table.restaurant_status === 'draft' ? ' (Rascunho)' : '';
+          opt.textContent = `${state.table.restaurant_name || state.restaurantSlug}${statusSuffix}`;
+          sel.appendChild(opt);
+        }
+        if (sel.value !== state.restaurantSlug) {
+          sel.value = state.restaurantSlug;
+        }
       }
 
-      // Se a lista de mesas do restaurante ainda não foi carregada no seletor, busca
-      if (!state.restaurantTables || !state.restaurantTables.length) {
-        try {
-          const rRes = await fetch(`/api/public/restaurants/${encodeURIComponent(state.restaurantSlug)}`);
-          const rData = await rRes.json();
-          state.restaurantTables = rData.tables || [];
-          updateTableSelector(state.restaurantTables, state.token);
-        } catch (e) {}
+      if (Array.isArray(data.restaurant_tables) && data.restaurant_tables.length) {
+        state.restaurantTables = data.restaurant_tables;
+        updateTableSelector(state.restaurantTables, state.token);
       } else {
         const tableSel = $('selCurrentTable');
         if (tableSel && tableSel.value !== state.token) {
@@ -211,6 +256,8 @@ async function loadTableStatus() {
     updateUI();
   } catch (err) {
     notice(err.message);
+  } finally {
+    state.isLoadingStatus = false;
   }
 }
 
@@ -357,17 +404,17 @@ function updateUI() {
     }
 
     renderKitchenOrders();
-    if (!state.menu.length) loadRestaurantMenu();
+    if (state.menuStatus === 'idle' || (table.restaurant_id && state.menuRestaurantId !== table.restaurant_id)) {
+      loadRestaurantMenu();
+    }
   }
 }
 
-// Alternar Aba de Cardápio (Pratos vs Drinks)
-function switchMenuTab(tab) {
-  state.activeMenuTab = tab;
+function syncMenuTabButtons() {
   const tabFood = $('tabFood');
   const tabDrinks = $('tabDrinks');
   if (tabFood && tabDrinks) {
-    if (tab === 'drinks') {
+    if (state.activeMenuTab === 'drinks') {
       tabFood.classList.remove('active');
       tabDrinks.classList.add('active');
     } else {
@@ -375,6 +422,13 @@ function switchMenuTab(tab) {
       tabDrinks.classList.remove('active');
     }
   }
+}
+
+// Alternar Aba de Cardápio (Pratos vs Drinks)
+function switchMenuTab(tab, fromUser = true) {
+  state.activeMenuTab = tab;
+  if (fromUser) state.userChoseMenuTab = true;
+  syncMenuTabButtons();
   renderTabletMenu();
 }
 
@@ -400,18 +454,39 @@ function getCategoryIcon(catName, isBeverage) {
 }
 
 // Carregar Cardápio do Restaurante para o Tablet
-async function loadRestaurantMenu() {
-  if (!state.table?.restaurant_slug) return;
-  try {
-    const res = await fetch(`/api/public/restaurants/${encodeURIComponent(state.table.restaurant_slug)}`);
-    const data = await res.json();
-    if (!res.ok) return;
+async function loadRestaurantMenu(force = false) {
+  if (!state.token && !state.table?.restaurant_slug) return;
+  if (state.menuStatus === 'loading' && !force) return;
 
-    state.menu = data.menu || [];
+  state.menuStatus = 'loading';
+  state.menuError = '';
+  renderTabletMenu();
+
+  const endpoint = state.token
+    ? `/api/public/tables/${encodeURIComponent(state.token)}/menu`
+    : `/api/public/restaurants/${encodeURIComponent(state.table.restaurant_slug)}`;
+
+  try {
+    const res = await fetch(endpoint);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Falha ao carregar o cardápio (HTTP ${res.status}).`);
+    }
+
+    state.menu = Array.isArray(data.menu) ? data.menu : [];
+    state.menuRestaurantId = data.restaurant_id || state.table?.restaurant_id || null;
+    state.menuStatus = 'loaded';
     renderTabletMenu();
   } catch (e) {
     console.warn('Erro ao carregar cardápio:', e);
+    state.menuStatus = 'error';
+    state.menuError = e?.message || 'Não foi possível carregar o cardápio.';
+    renderTabletMenu();
   }
+}
+
+function isProductBeverage(prod, cat) {
+  return prod?.is_beverage != null ? Boolean(prod.is_beverage) : Boolean(cat?.is_beverage);
 }
 
 function renderTabletMenu() {
@@ -419,21 +494,44 @@ function renderTabletMenu() {
   if (!container) return;
   container.innerHTML = '';
 
+  if (state.menuStatus === 'loading') {
+    container.innerHTML = '<div style="padding:2rem; text-align:center; color:#94a3b8;">⏳ Carregando cardápio...</div>';
+    return;
+  }
+
+  if (state.menuStatus === 'error') {
+    container.innerHTML = `
+      <div style="padding:2rem; text-align:center; color:#fca5a5; background:rgba(127,29,29,0.22); border:1px solid #ef4444; border-radius:12px;">
+        <div style="font-size:1.5rem; margin-bottom:0.5rem;">⚠️</div>
+        <div style="font-weight:700; margin-bottom:0.35rem;">Erro ao carregar o cardápio</div>
+        <div style="font-size:0.88rem; color:#fecaca; margin-bottom:1rem;">${escapeHtml(state.menuError || 'Tente novamente em instantes.')}</div>
+        <button type="button" class="button primary small" id="btnRetryMenu">↻ Tentar novamente</button>
+      </div>`;
+    const retryBtn = $('btnRetryMenu');
+    if (retryBtn) retryBtn.onclick = () => loadRestaurantMenu(true);
+    return;
+  }
+
   if (!state.menu || !state.menu.length) {
+    const foodBadge = $('foodCountBadge');
+    const drinksBadge = $('drinksCountBadge');
+    if (foodBadge) foodBadge.textContent = '0';
+    if (drinksBadge) drinksBadge.textContent = '0';
     container.innerHTML = '<div style="padding:2rem; text-align:center; color:#94a3b8;">Nenhum produto disponível no cardápio no momento.</div>';
     return;
   }
 
-  // Contagem para os badges das abas
+  // Contagem precisa por item para os badges das abas
   let foodCount = 0;
   let drinksCount = 0;
   state.menu.forEach(cat => {
-    const count = (cat.products || []).length;
-    if (cat.is_beverage) {
-      drinksCount += count;
-    } else {
-      foodCount += count;
-    }
+    (cat.products || []).forEach(prod => {
+      if (isProductBeverage(prod, cat)) {
+        drinksCount += 1;
+      } else {
+        foodCount += 1;
+      }
+    });
   });
 
   const foodBadge = $('foodCountBadge');
@@ -441,9 +539,20 @@ function renderTabletMenu() {
   if (foodBadge) foodBadge.textContent = foodCount;
   if (drinksBadge) drinksBadge.textContent = drinksCount;
 
+  // Se não houver pratos cadastrados mas houver bebidas, seleciona a aba de bebidas automaticamente
+  if (!state.userChoseMenuTab && state.activeMenuTab === 'food' && foodCount === 0 && drinksCount > 0) {
+    state.activeMenuTab = 'drinks';
+    syncMenuTabButtons();
+  }
+
   // Filtragem conforme a aba selecionada
   const isDrinksTab = state.activeMenuTab === 'drinks';
-  const filteredCategories = state.menu.filter(cat => isDrinksTab ? Boolean(cat.is_beverage) : !cat.is_beverage);
+  const filteredCategories = state.menu
+    .map(cat => ({
+      ...cat,
+      products: (cat.products || []).filter(prod => isDrinksTab ? isProductBeverage(prod, cat) : !isProductBeverage(prod, cat))
+    }))
+    .filter(cat => cat.products.length > 0);
 
   if (!filteredCategories.length) {
     container.innerHTML = `
@@ -454,6 +563,8 @@ function renderTabletMenu() {
     return;
   }
 
+  const fallbackCurrency = state.table?.restaurant_currency_code || 'PYG';
+
   filteredCategories.forEach((cat, catIdx) => {
     const products = cat.products || [];
     if (!products.length) return;
@@ -462,13 +573,13 @@ function renderTabletMenu() {
     section.className = 'menu-category-section';
 
     const countText = `${products.length} ${products.length === 1 ? 'item' : 'itens'}`;
-    const catIcon = getCategoryIcon(cat.name, cat.is_beverage);
+    const catIcon = getCategoryIcon(cat.name, isDrinksTab || cat.is_beverage);
 
     section.innerHTML = `
       <button type="button" class="category-header-btn" id="catBtn_${catIdx}" aria-expanded="true">
         <div class="category-header-title">
           <span class="category-icon">${catIcon}</span>
-          <span class="category-name">${cat.name}</span>
+          <span class="category-name">${escapeHtml(cat.name)}</span>
           <span class="category-count-badge">${countText}</span>
         </div>
         <span class="category-toggle-arrow">▼</span>
@@ -494,25 +605,27 @@ function renderTabletMenu() {
       const card = document.createElement('div');
       card.className = 'tablet-dish-card';
 
+      const prodIsBev = isProductBeverage(prod, cat);
       const hasImage = Boolean(prod.image_url);
-      const placeholderIcon = cat.is_beverage ? '🍸' : '🍲';
-      const placeholderText = cat.is_beverage ? (prod.beverage_type || 'Bebida Especial') : 'Prato Especial';
+      const placeholderIcon = prodIsBev ? '🍸' : '🍲';
+      const placeholderText = prodIsBev ? (prod.beverage_type || 'Bebida Especial') : 'Prato Especial';
 
       const mediaHtml = hasImage
-        ? `<img src="${prod.image_url}" alt="${prod.name}" class="dish-media-img" loading="lazy">`
+        ? `<img src="${escapeHtml(prod.image_url)}" alt="${escapeHtml(prod.name)}" class="dish-media-img" loading="lazy">`
         : `<div class="dish-media-placeholder">
              <span class="placeholder-icon">${placeholderIcon}</span>
-             <span class="placeholder-text">${placeholderText}</span>
+             <span class="placeholder-text">${escapeHtml(placeholderText)}</span>
            </div>`;
 
       const descText = prod.description || 'Receita artesanal exclusiva preparada com ingredientes selecionados.';
-      const typeBadge = prod.beverage_type ? `<span class="beverage-type-badge">${prod.beverage_type}</span>` : '';
+      const typeBadge = prod.beverage_type ? `<span class="beverage-type-badge">${escapeHtml(prod.beverage_type)}</span>` : '';
       const allowsInclusions = Boolean(prod.allows_inclusions && prod.inclusions && prod.inclusions.length > 0);
+      const priceLabel = formatCurrency(prod.price, prod.currency_code || fallbackCurrency);
 
       card.innerHTML = `
         <div class="dish-card-left">
           <div style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap; margin-bottom:0.35rem;">
-            <h4 class="dish-title" style="margin:0;">${prod.name}</h4>
+            <h4 class="dish-title" style="margin:0;">${escapeHtml(prod.name)}</h4>
             ${typeBadge}
           </div>
           <div class="dish-media-wrapper">
@@ -521,17 +634,30 @@ function renderTabletMenu() {
         </div>
         <div class="dish-card-right">
           <div class="dish-desc-content">
-            <p class="tablet-dish-desc">${descText}</p>
+            <p class="tablet-dish-desc">${escapeHtml(descText)}</p>
           </div>
           <div class="tablet-dish-bottom">
-            <span class="tablet-dish-price">${formatCurrency(prod.price)}</span>
+            <span class="tablet-dish-price">${priceLabel}</span>
             <div class="tablet-dish-actions">
-              ${allowsInclusions ? `<button type="button" class="button secondary small btn-include" data-id="${prod.id}">+ Incluir</button>` : ''}
-              <button type="button" class="button primary small btn-add" data-id="${prod.id}">+ Pedir</button>
+              ${allowsInclusions ? `<button type="button" class="button secondary small btn-include" data-id="${escapeHtml(prod.id)}">+ Incluir</button>` : ''}
+              <button type="button" class="button primary small btn-add" data-id="${escapeHtml(prod.id)}">+ Pedir</button>
             </div>
           </div>
         </div>
       `;
+
+      const mediaImg = card.querySelector('.dish-media-img');
+      if (mediaImg) {
+        mediaImg.addEventListener('error', () => {
+          const wrapper = mediaImg.parentElement;
+          if (!wrapper) return;
+          wrapper.innerHTML = `
+            <div class="dish-media-placeholder">
+              <span class="placeholder-icon">${placeholderIcon}</span>
+              <span class="placeholder-text">${escapeHtml(placeholderText)}</span>
+            </div>`;
+        }, { once: true });
+      }
 
       if (allowsInclusions) {
         card.querySelector('.btn-include').addEventListener('click', () => {
