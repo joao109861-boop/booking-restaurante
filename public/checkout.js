@@ -12,6 +12,7 @@ const state = {
   reservation: null,
   items: [],
   totalAmount: 0,
+  depositPaidAmount: 0,
   totalPaid: 0,
   remainingAmount: 0,
   currencyCode: 'PYG',
@@ -58,7 +59,8 @@ async function loadCheckoutSummary() {
     state.reservation = data.reservation;
     state.items = data.items || [];
     state.totalAmount = Number(data.total_amount || 0);
-    state.remainingAmount = state.totalAmount;
+    state.depositPaidAmount = Number(data.deposit_paid_amount || 0);
+    state.remainingAmount = Math.max(0, state.totalAmount - state.depositPaidAmount - state.totalPaid);
     state.currencyCode = data.currency_code || 'PYG';
 
     // Atualiza cabeçalho
@@ -114,6 +116,13 @@ function renderComandaItems() {
 // Atualiza Totais
 function updateAmountsDisplay() {
   $('comandaTotalAmount').textContent = formatCurrency(state.totalAmount);
+  const depRow = $('comandaDepositRow');
+  if (depRow) {
+    depRow.hidden = !(state.depositPaidAmount > 0);
+    if (state.depositPaidAmount > 0 && $('comandaDepositAmount')) {
+      $('comandaDepositAmount').textContent = `-${formatCurrency(state.depositPaidAmount)}`;
+    }
+  }
   $('comandaTotalPaid').textContent = formatCurrency(state.totalPaid);
   $('comandaRemainingAmount').textContent = formatCurrency(state.remainingAmount);
 }
@@ -192,7 +201,7 @@ async function confirmCurrentPayer() {
 
   state.completedPayments.push(paymentEntry);
   state.totalPaid += amountToPay;
-  state.remainingAmount = Math.max(0, state.totalAmount - state.totalPaid);
+  state.remainingAmount = Math.max(0, state.totalAmount - state.depositPaidAmount - state.totalPaid);
 
   renderCompletedPayments();
   updateAmountsDisplay();

@@ -37,7 +37,11 @@ const state = {
     email: ''
   },
   confirmedReservation: null,
-  primaryTableToken: null
+  primaryTableToken: null,
+  depositPayment: null,
+  depositMethod: 'pix_qr',
+  depositTimerId: null,
+  depositPollId: null
 };
 
 function formatCurrency(amount, currency = 'PYG') {
@@ -118,6 +122,27 @@ function updateStep1Summary() {
 
 // Navegação entre Passos (1 a 6)
 function setStep(newStep) {
+  const depositPane = $('stepDepositPayment');
+  const approvePane = $('stepApproveCheckin');
+  const invitePane = $('stepGuestInvite');
+  const isSpecial = ['deposit', 'approve_checkin', 'invite'].includes(newStep);
+
+  if (depositPane) depositPane.hidden = (newStep !== 'deposit');
+  if (approvePane) approvePane.hidden = (newStep !== 'approve_checkin');
+  if (invitePane) invitePane.hidden = (newStep !== 'invite');
+
+  if (isSpecial) {
+    state.step = newStep === 'deposit' ? 5 : 6;
+    document.querySelectorAll('.res-step').forEach(btn => {
+      const s = parseInt(btn.dataset.step, 10);
+      btn.classList.toggle('active', s === state.step);
+      btn.classList.toggle('completed', s < state.step);
+    });
+    document.querySelectorAll('.res-step-pane').forEach(pane => pane.classList.remove('active'));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+
   state.step = newStep;
   document.querySelectorAll('.res-step').forEach(btn => {
     const s = parseInt(btn.dataset.step, 10);
@@ -594,10 +619,12 @@ function renderStep5Summary() {
     const deposit = Math.round(subtotal * 0.30);
     $('sumDishes').textContent = `${dishCount} itens (${formatCurrency(subtotal, state.restaurant?.currency_code)})`;
     $('sumDepositRow').hidden = false;
-    $('sumDeposit').textContent = `${formatCurrency(deposit, state.restaurant?.currency_code)} (Sinal para preparo)`;
+    $('sumDeposit').textContent = `${formatCurrency(deposit, state.restaurant?.currency_code)} (Sinal obrigatório 30%)`;
+    $('btnConfirmReservation').textContent = 'Ir para Pagamento do Sinal (30%) →';
   } else {
     $('sumDishes').textContent = 'Nenhum prato antecipado (pedir na mesa)';
     $('sumDepositRow').hidden = true;
+    $('btnConfirmReservation').textContent = 'Confirmar Reserva Imediatamente ✓';
   }
 }
 
@@ -668,13 +695,234 @@ async function submitReservation() {
     const assigned = (data.tables && data.tables[0]) || state.selectedTables[0] || { table_code: 'Mesa Confirmada', area_name: 'Salão' };
     state.primaryTableToken = assigned?.qr_code_token || 'mesa-01-token';
 
+    if (data.reservation?.deposit_status === 'pending' && data.payment) {
+      openDepositCheckout({
+        payment: data.payment,
+        reservation: data.reservation,
+        restaurant: state.restaurant,
+        tables: data.tables || state.selectedTables
+      });
+      setStep('deposit');
+      return;
+    }
+
     setupStep6Success(data.reservation, assigned);
     setStep(6);
   } catch (err) {
     notice(err.message);
   } finally {
     $('btnConfirmReservation').disabled = false;
-    $('btnConfirmReservation').textContent = 'Confirmar Reserva Imediatamente ✓';
+    $('btnConfirmReservation').textContent = state.cartDishes.length
+      ? 'Ir para Pagamento do Sinal (30%) →'
+      : 'Confirmar Reserva Imediatamente ✓';
+  }
+}
+
+function stopDepositTimers() {
+  if (state.depositTimerId) { clearInterval(state.depositTimerId); state.depositTimerId = null; }
+  if (state.depositPollId) { clearInterval(state.depositPollId); state.depositPollId = null; }
+}
+
+function renderDepositMethodDetails(payment, restaurant) {
+  const box = $('depositMethodDetails');
+  if (!box || !payment) return;
+  const m = state.depositMethod || payment.method || 'pix_qr';
+  const amountStr = formatCurrency(payment.amount, payment.currency_code);
+  const shareUrl = `${location.origin}/reserva.html?pay=${encodeURIComponent(payment.share_token)}`;
+
+  if (m === 'pix_qr') {
+    const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(payment.qr_payload || shareUrl)}`;
+    box.innerHTML = `
+      <div class="deposit-pix-box">
+        <img src="${qrSrc}" alt="QR Code PIX/SIPAP de teste">
+        <div class="deposit-pix-code">
+          <p class="help" style="margin:0 0 6px"><strong>PIX / QR SIPAP (Sandbox):</strong> Escaneie ou copie o código abaixo e utilize os botões de simulação ao lado.</p>
+          <textarea readonly aria-label="Código PIX copia e cola">${payment.qr_payload || ''}</textarea>
+        </div>
+      </div>
+    `;
+  } else if (m === 'card') {
+    box.innerHTML = `
+      <p class="help" style="margin:0 0 8px"><strong>Cartão de Crédito / Débito (Sandbox):</strong> Valor de <strong>${amountStr}</strong>. Preencha dados fictícios ou clique diretamente em <em>Simular Pagamento Aprovado</em>.</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <input type="text" placeholder="4111 •••• •••• 1111 (Cartão Teste)" style="padding:8px;border:1px solid #cbd5e1;border-radius:8px;grid-column:1/-1">
+        <input type="text" placeholder="12/30" style="padding:8px;border:1px solid #cbd5e1;border-radius:8px">
+        <input type="text" placeholder="123" style="padding:8px;border:1px solid #cbd5e1;border-radius:8px">
+      </div>
+    `;
+  } else if (m === 'manual_whatsapp') {
+    const restPhone = (restaurant?.phone || '').replace(/[^\d+]/g, '');
+    const waText = encodeURIComponent(`Olá! Estou enviando o comprovante do sinal de ${amountStr} da reserva de ${state.confirmedReservation?.customer_name || 'cliente'} (${shareUrl}).`);
+    const waHref = restPhone ? `https://wa.me/${restPhone.replace('+', '')}?text=${waText}` : `https://wa.me/?text=${waText}`;
+    box.innerHTML = `
+      <p class="help" style="margin:0 0 10px"><strong>Manual Assistido (WhatsApp / Recepção):</strong> Envie o comprovante de transferência/PIX para o restaurante. A Recepção pode aprovar no painel (<code>recepcao.html</code>) ou você pode testar via simulador.</p>
+      <a href="${waHref}" target="_blank" rel="noopener noreferrer" class="button secondary small">💬 Enviar comprovante no WhatsApp do restaurante</a>
+    `;
+  } else {
+    box.innerHTML = `
+      <p class="help" style="margin:0"><strong>Pagamento em Espécie (Dinheiro):</strong> Realize o pagamento de <strong>${amountStr}</strong> diretamente na Recepção do estabelecimento. Assim que o atendente clicar em <strong>Confirmar Sinal</strong> no painel da Recepção (ou usando o simulador ao lado), sua reserva será confirmada e liberada para a cozinha.</p>
+    `;
+  }
+}
+
+function updateDepositStatusUi(payment) {
+  const pill = $('depositStatusPill');
+  const feedback = $('depositFeedback');
+  const simBtns = [$('btnSimApprove'), $('btnSimDecline'), $('btnSimExpire')];
+
+  if (pill) {
+    pill.className = `deposit-status-pill ${payment.status}`;
+    const labels = {
+      pending: '⏳ Aguardando pagamento',
+      paid: '✓ Sinal Pago e Confirmado',
+      failed: '✕ Pagamento recusado — tente novamente',
+      expired: '⏱ Prazo expirado — mesa liberada'
+    };
+    pill.textContent = labels[payment.status] || payment.status;
+  }
+
+  const isFinal = payment.status === 'paid' || payment.status === 'expired';
+  simBtns.forEach(btn => { if (btn) btn.disabled = isFinal; });
+  document.querySelectorAll('[data-deposit-method]').forEach(btn => { btn.disabled = isFinal; });
+
+  if (feedback) {
+    if (payment.status === 'failed') {
+      feedback.hidden = false;
+      feedback.textContent = 'O pagamento simulado foi recusado. Escolha outro meio ou tente novamente antes do término do prazo.';
+    } else if (payment.status === 'expired') {
+      feedback.hidden = false;
+      feedback.textContent = 'O tempo limite de 15 minutos expirou. A reserva foi cancelada e a mesa foi liberada automaticamente.';
+    } else {
+      feedback.hidden = true;
+      feedback.textContent = '';
+    }
+  }
+}
+
+function openDepositCheckout({ payment, reservation, restaurant, tables = [] }) {
+  stopDepositTimers();
+  state.depositPayment = payment;
+  state.confirmedReservation = reservation;
+  state.depositMethod = payment.method || 'pix_qr';
+
+  if (restaurant) {
+    state.restaurant = restaurant;
+    if ($('restaurantName')) $('restaurantName').textContent = restaurant.name;
+  }
+
+  const primaryTable = tables[0] || { table_code: 'Mesa reservada', area_name: 'Salão', qr_code_token: state.primaryTableToken };
+  if (primaryTable.qr_code_token) state.primaryTableToken = primaryTable.qr_code_token;
+
+  $('depositRestaurantInfo').textContent = `${restaurant?.name || 'Restaurante'} · Conclua o sinal para confirmar a mesa e liberar os pratos antecipados.`;
+  $('depositAmountDisplay').textContent = formatCurrency(payment.amount, payment.currency_code);
+  $('depositGuestInfo').textContent = `${reservation.customer_name} · ${reservation.reservation_date} às ${reservation.reservation_time} · ${primaryTable.table_code || 'Mesa'}`;
+  if ($('depositPayerName')) $('depositPayerName').value = payment.payer_name || '';
+
+  const shareUrl = `${location.origin}/reserva.html?pay=${encodeURIComponent(payment.share_token)}`;
+  $('depositShareLink').value = shareUrl;
+  $('btnShareWhatsapp').href = `https://wa.me/?text=${encodeURIComponent(`Olá! Segue o link para pagar o sinal de ${formatCurrency(payment.amount, payment.currency_code)} da reserva em ${restaurant?.name || 'Restaurante'}: ${shareUrl}`)}`;
+
+  document.querySelectorAll('[data-deposit-method]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.depositMethod === state.depositMethod);
+  });
+
+  renderDepositMethodDetails(payment, restaurant);
+  updateDepositStatusUi(payment);
+
+  const updateClock = () => {
+    const el = $('depositCountdown');
+    if (!el || !state.depositPayment) return;
+    if (state.depositPayment.status === 'paid') { el.textContent = 'PAGO'; return; }
+    if (state.depositPayment.status === 'expired') { el.textContent = '00:00'; return; }
+    const diffMs = Math.max(0, Date.parse(state.depositPayment.expires_at) - Date.now());
+    const totalSec = Math.floor(diffMs / 1000);
+    const min = String(Math.floor(totalSec / 60)).padStart(2, '0');
+    const sec = String(totalSec % 60).padStart(2, '0');
+    el.textContent = `${min}:${sec}`;
+    if (totalSec === 0) {
+      refreshDepositStatus();
+    }
+  };
+  updateClock();
+  state.depositTimerId = setInterval(updateClock, 1000);
+  state.depositPollId = setInterval(() => {
+    if (state.depositPayment?.status === 'pending' || state.depositPayment?.status === 'failed') {
+      refreshDepositStatus(true);
+    }
+  }, 5000);
+}
+
+async function refreshDepositStatus(silent = false) {
+  const token = state.depositPayment?.share_token || state.confirmedReservation?.id;
+  if (!token) return;
+  try {
+    const r = await fetch(`/api/public/deposit-payments/${encodeURIComponent(token)}`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Falha ao verificar status do sinal.');
+    state.depositPayment = d.payment;
+    state.confirmedReservation = d.reservation;
+    updateDepositStatusUi(d.payment);
+    if (d.payment.status === 'paid') {
+      stopDepositTimers();
+      const table = (d.tables && d.tables[0]) || state.selectedTables[0] || { table_code: 'Mesa Confirmada', area_name: 'Salão' };
+      setupStep6Success(d.reservation, table);
+      setStep(6);
+    }
+  } catch (err) {
+    if (!silent) notice(err.message);
+  }
+}
+
+async function selectDepositMethod(method) {
+  if (!state.depositPayment) return;
+  state.depositMethod = method;
+  document.querySelectorAll('[data-deposit-method]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.depositMethod === method);
+  });
+  renderDepositMethodDetails(state.depositPayment, state.restaurant);
+
+  try {
+    const r = await fetch(`/api/public/deposit-payments/${encodeURIComponent(state.depositPayment.share_token)}/method`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        method,
+        payer_name: $('depositPayerName')?.value?.trim() || null
+      })
+    });
+    const d = await r.json();
+    if (r.ok && d.payment) {
+      state.depositPayment = d.payment;
+      updateDepositStatusUi(d.payment);
+    }
+  } catch (_) {}
+}
+
+async function runDepositSimulation(action) {
+  if (!state.depositPayment) return;
+  try {
+    const r = await fetch(`/api/public/deposit-payments/${encodeURIComponent(state.depositPayment.share_token)}/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action,
+        payer_name: $('depositPayerName')?.value?.trim() || null
+      })
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Erro ao simular pagamento.');
+    state.depositPayment = d.payment;
+    state.confirmedReservation = d.reservation;
+    updateDepositStatusUi(d.payment);
+
+    if (d.payment.status === 'paid') {
+      stopDepositTimers();
+      await refreshDepositStatus(true);
+    } else if (d.payment.status === 'expired') {
+      stopDepositTimers();
+    }
+  } catch (err) {
+    notice(err.message);
   }
 }
 
@@ -714,6 +962,9 @@ function setupStep6Success(reservation, table) {
 
   // Carregar mesas livres para possível troca
   loadFreeTablesForSwitch();
+
+  // Pré-autorização de convidados
+  setupPreAuthorizedGuests(reservation);
 
   // Check-in Simulado
   $('btnSimulateCheckIn').onclick = async () => {
@@ -784,6 +1035,157 @@ async function loadFreeTablesForSwitch() {
   }
 }
 
+async function loadPreAuthorizedGuests(reservationId) {
+  const list = $('preAuthGuestsList');
+  if (!list) return;
+  try {
+    const res = await fetch(`/api/public/reservations/${encodeURIComponent(reservationId)}/guests`);
+    const data = await res.json();
+    if (!res.ok) return;
+    const guests = data.guests || [];
+    list.innerHTML = guests.length
+      ? guests.map(g => `<span style="padding:3px 10px;border-radius:999px;background:#e0f2fe;color:#0369a1;font-size:12px;font-weight:700;">✓ ${g.guest_name}</span>`).join('')
+      : '<span style="font-size:12px;color:#64748b;">Nenhum convidado pré-autorizado ainda.</span>';
+  } catch (_) {}
+}
+
+function setupPreAuthorizedGuests(reservation) {
+  if (!reservation?.id) return;
+  const inviteUrl = `${location.origin}/reserva.html?invite=${encodeURIComponent(reservation.id)}`;
+  if ($('guestInviteLink')) $('guestInviteLink').value = inviteUrl;
+  if ($('btnShareInviteWhatsapp')) {
+    $('btnShareInviteWhatsapp').href = `https://wa.me/?text=${encodeURIComponent(`Você foi convidado(a) para minha mesa em ${state.restaurant?.name || 'Restaurante'} (${reservation.reservation_date} às ${reservation.reservation_time})! Pré-autorize seu nome aqui para liberar seu check-in ao chegar: ${inviteUrl}`)}`;
+  }
+  if ($('btnCopyInviteLink')) {
+    $('btnCopyInviteLink').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(inviteUrl);
+        $('btnCopyInviteLink').textContent = '✓ Copiado!';
+        setTimeout(() => { $('btnCopyInviteLink').textContent = '📋 Copiar convite'; }, 2000);
+      } catch (_) {
+        $('guestInviteLink')?.select();
+      }
+    };
+  }
+  if ($('btnAddPreAuthGuest')) {
+    $('btnAddPreAuthGuest').onclick = async () => {
+      const name = ($('guestPreAuthName')?.value || '').trim();
+      if (!name) { notice('Informe o nome do convidado para pré-autorizar.'); return; }
+      try {
+        const res = await fetch(`/api/public/reservations/${encodeURIComponent(reservation.id)}/guests`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ guest_name: name })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Erro ao autorizar convidado.');
+        $('guestPreAuthName').value = '';
+        await loadPreAuthorizedGuests(reservation.id);
+      } catch (err) {
+        notice(err.message);
+      }
+    };
+  }
+  loadPreAuthorizedGuests(reservation.id);
+}
+
+async function openApproveCheckinScreen(approvalToken) {
+  setStep('approve_checkin');
+  const qEl = $('approveCheckinQuestion');
+  const metaEl = $('approveCheckinMeta');
+  const actionsEl = $('approveCheckinActions');
+  const fbEl = $('approveCheckinFeedback');
+
+  try {
+    const res = await fetch(`/api/public/checkin-requests/${encodeURIComponent(approvalToken)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Solicitação não encontrada.');
+
+    const req = data.request;
+    const tableCode = data.table?.table_code || 'Mesa';
+    const restName = data.restaurant?.name || 'Restaurante';
+    if ($('restaurantName') && data.restaurant?.name) $('restaurantName').textContent = data.restaurant.name;
+
+    qEl.textContent = `Usuário "${req.guest_name}" deseja realizar check-in na ${tableCode} — ${restName}. Permitir?`;
+    metaEl.textContent = `Reserva de ${data.reservation_summary?.customer_name || 'Titular'} em ${data.reservation_summary?.reservation_date || ''} às ${data.reservation_summary?.reservation_time || ''}`;
+
+    if (req.status !== 'pending') {
+      if (actionsEl) actionsEl.hidden = true;
+      if (fbEl) {
+        fbEl.hidden = false;
+        fbEl.textContent = req.status === 'approved'
+          ? '✓ Check-in já foi autorizado anteriormente.'
+          : (req.status === 'denied' ? '✕ Solicitação recusada anteriormente (garçom acionado).' : '⏱ Esta solicitação expirou.');
+      }
+      return;
+    }
+
+    const respond = async (decision) => {
+      try {
+        $('btnApproveGuestCheckin').disabled = true;
+        $('btnDenyGuestCheckin').disabled = true;
+        const r = await fetch(`/api/public/checkin-requests/${encodeURIComponent(approvalToken)}/respond`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision, resolved_by: 'owner_link' })
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Erro ao enviar resposta.');
+        if (actionsEl) actionsEl.hidden = true;
+        if (fbEl) {
+          fbEl.hidden = false;
+          fbEl.textContent = d.message;
+        }
+      } catch (err) {
+        notice(err.message);
+        $('btnApproveGuestCheckin').disabled = false;
+        $('btnDenyGuestCheckin').disabled = false;
+      }
+    };
+
+    $('btnApproveGuestCheckin').onclick = () => respond('approve');
+    $('btnDenyGuestCheckin').onclick = () => respond('deny');
+  } catch (err) {
+    qEl.textContent = err.message;
+    if (actionsEl) actionsEl.hidden = true;
+  }
+}
+
+async function openGuestInviteScreen(reservationId) {
+  setStep('invite');
+  try {
+    const res = await fetch(`/api/public/reservations/${encodeURIComponent(reservationId)}/guests`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Convite não encontrado.');
+    if ($('restaurantName') && data.restaurant?.name) $('restaurantName').textContent = data.restaurant.name;
+    $('inviteTitle').textContent = `Convite para mesa em ${data.restaurant?.name || 'Restaurante'}`;
+    $('inviteSubtitle').textContent = `Reserva de ${data.reservation.customer_name} em ${data.reservation.reservation_date} às ${data.reservation.reservation_time}. Confirme seu nome para check-in automático ao chegar.`;
+
+    $('btnSubmitInviteGuest').onclick = async () => {
+      const name = ($('inviteGuestNameInput')?.value || '').trim();
+      if (!name) { notice('Informe seu nome para confirmar a pré-autorização.'); return; }
+      try {
+        $('btnSubmitInviteGuest').disabled = true;
+        const r = await fetch(`/api/public/reservations/${encodeURIComponent(reservationId)}/guests`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ guest_name: name })
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Não foi possível confirmar seu nome.');
+        $('inviteFeedback').hidden = false;
+        $('inviteFeedback').textContent = `✓ Pronto, ${name}! Ao chegar na mesa, informe este mesmo nome no tablet para fazer check-in imediato.`;
+      } catch (err) {
+        notice(err.message);
+        $('btnSubmitInviteGuest').disabled = false;
+      }
+    };
+  } catch (err) {
+    $('inviteTitle').textContent = err.message;
+    $('btnSubmitInviteGuest').disabled = true;
+  }
+}
+
 // Inicialização Geral da Página
 async function init() {
   initGuestCounters();
@@ -829,6 +1231,59 @@ async function init() {
   $('btnGoToStep5').onclick = () => setStep(5);
   $('btnBackToStep4').onclick = () => setStep(4);
   $('btnConfirmReservation').onclick = submitReservation;
+
+  document.querySelectorAll('[data-deposit-method]').forEach(btn => {
+    btn.onclick = () => selectDepositMethod(btn.dataset.depositMethod);
+  });
+  $('btnSimApprove').onclick = () => runDepositSimulation('approve');
+  $('btnSimDecline').onclick = () => runDepositSimulation('decline');
+  $('btnSimExpire').onclick = () => runDepositSimulation('expire');
+  $('btnRefreshDepositStatus').onclick = () => refreshDepositStatus(false);
+  $('btnCopyShareLink').onclick = async () => {
+    const val = $('depositShareLink')?.value;
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      $('btnCopyShareLink').textContent = '✓ Copiado!';
+      setTimeout(() => { $('btnCopyShareLink').textContent = '📋 Copiar'; }, 2000);
+    } catch (_) {
+      $('depositShareLink')?.select();
+    }
+  };
+
+  const approveCheckinParam = urlParams.get('approve_checkin');
+  if (approveCheckinParam) {
+    await openApproveCheckinScreen(approveCheckinParam);
+    return;
+  }
+
+  const inviteParam = urlParams.get('invite');
+  if (inviteParam) {
+    await openGuestInviteScreen(inviteParam);
+    return;
+  }
+
+  const payTokenParam = urlParams.get('pay');
+  if (payTokenParam) {
+    try {
+      const payRes = await fetch(`/api/public/deposit-payments/${encodeURIComponent(payTokenParam)}`);
+      const payData = await payRes.json();
+      if (!payRes.ok) throw new Error(payData.error || 'Link de pagamento não encontrado.');
+      if (payData.restaurant?.slug) state.slug = payData.restaurant.slug;
+      if (payData.payment.status === 'paid') {
+        const table = (payData.tables && payData.tables[0]) || { table_code: 'Mesa Confirmada', area_name: 'Salão' };
+        state.confirmedReservation = payData.reservation;
+        setupStep6Success(payData.reservation, table);
+        setStep(6);
+        return;
+      }
+      openDepositCheckout(payData);
+      setStep('deposit');
+      return;
+    } catch (err) {
+      notice(err.message);
+    }
+  }
 
   document.querySelectorAll('.res-step').forEach(btn => {
     btn.onclick = async () => {

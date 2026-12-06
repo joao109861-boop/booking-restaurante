@@ -84,19 +84,48 @@ function renderAlerts() {
   state.alerts.forEach(alert => {
     const banner = document.createElement('div');
     banner.className = `alert-banner alert-${alert.type}`;
-    const icon = alert.type === 'bill' ? '💳' : '👥';
-    banner.innerHTML = `
-      <span>${icon} <strong>${alert.message}</strong></span>
-      <button type="button" class="button small ghost btn-resolve-alert">Verificar</button>
-    `;
+    const icon = alert.type === 'bill' ? '💳' : (alert.type === 'guest_checkin_request' ? '🙋' : '👥');
 
-    banner.querySelector('.btn-resolve-alert').addEventListener('click', () => {
-      const t = state.tables.find(tbl => tbl.table_code === alert.table_code);
-      if (t) selectTable(t);
-    });
+    if (alert.type === 'guest_checkin_request' && alert.approval_token) {
+      banner.innerHTML = `
+        <span>${icon} <strong>${alert.message}</strong></span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="button small" style="background:#16a34a;color:#fff;border:0;" data-approve-checkin="${alert.approval_token}">✓ Autorizar</button>
+          <button type="button" class="button small ghost" data-deny-checkin="${alert.approval_token}">✕ Recusar (Garçom)</button>
+        </div>
+      `;
+      banner.querySelector('[data-approve-checkin]').onclick = () => respondGuestCheckinFromReception(alert.approval_token, 'approve');
+      banner.querySelector('[data-deny-checkin]').onclick = () => respondGuestCheckinFromReception(alert.approval_token, 'deny');
+    } else {
+      banner.innerHTML = `
+        <span>${icon} <strong>${alert.message}</strong></span>
+        <button type="button" class="button small ghost btn-resolve-alert">Verificar</button>
+      `;
+
+      banner.querySelector('.btn-resolve-alert').addEventListener('click', () => {
+        const t = state.tables.find(tbl => tbl.table_code === alert.table_code);
+        if (t) selectTable(t);
+      });
+    }
 
     container.appendChild(banner);
   });
+}
+
+async function respondGuestCheckinFromReception(token, decision) {
+  try {
+    const res = await fetch(`/api/public/checkin-requests/${encodeURIComponent(token)}/respond`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision, resolved_by: 'reception' })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao responder solicitação.');
+    notice(data.message, false);
+    loadDashboard();
+  } catch (err) {
+    notice(err.message);
+  }
 }
 
 // Renderiza Mapa de Mesas com Contornos Coloridos
@@ -279,8 +308,19 @@ function renderReservations() {
     card.className = 'res-item-card';
 
     let statusPill = 'Confirmada';
+    if (r.status === 'pending') statusPill = '⏳ Aguardando Sinal';
     if (r.status === 'on_the_way') statusPill = '🚗 A Caminho';
     if (r.status === 'checked_in') statusPill = '✓ Na Mesa';
+
+    const depositPending = r.deposit_status === 'pending' && Number(r.deposit_amount || 0) > 0;
+    const depositPaid = r.deposit_status === 'paid' && Number(r.deposit_amount || 0) > 0;
+    const methodNames = {
+      pix_qr: 'PIX / QR',
+      card: 'Cartão',
+      manual_whatsapp: 'WhatsApp',
+      cash: 'Espécie'
+    };
+    const methodLabel = r.payment_method ? (methodNames[r.payment_method] || r.payment_method) : '';
 
     card.innerHTML = `
       <div class="res-item-head">
@@ -290,8 +330,34 @@ function renderReservations() {
       <div class="res-item-meta">
         <strong>${r.reservation_time}</strong> · ${r.assigned_tables ? 'Mesa ' + r.assigned_tables : 'Sem mesa'} · ${r.adults_count} Adultos
       </div>
+      ${depositPending ? `<div class="res-item-deposit" style="margin-top:0.5rem;padding:0.55rem 0.65rem;border-radius:8px;background:#fff7ed;border:1px solid #fdba74;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:0.82rem;color:#9a3412;">
+        <span>Sinal: <strong>₲ ${Math.round(r.deposit_amount).toLocaleString('pt-BR')}</strong>${methodLabel ? ` (${methodLabel})` : ''}</span>
+        <button type="button" class="button small" style="background:#16a34a;color:#fff;border:0;" data-confirm-deposit="${r.id}">✓ Confirmar Sinal</button>
+      </div>` : ''}
+      ${depositPaid ? `<div style="margin-top:0.35rem;font-size:0.78rem;color:#15803d;font-weight:700;">✓ Sinal pago: ₲ ${Math.round(r.deposit_amount).toLocaleString('pt-BR')}</div>` : ''}
       ${r.grouping_requested ? `<div class="res-item-grouping">Agrupamento: ${r.grouping_target_table_code || 'Solicitado'}</div>` : ''}
     `;
+
+    const confirmBtn = card.querySelector(`[data-confirm-deposit="${r.id}"]`);
+    if (confirmBtn) {
+      confirmBtn.onclick = async () => {
+        try {
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = 'Confirmando...';
+          const res = await fetch(`/api/restaurants/${state.restaurantId}/reservations/${r.id}/confirm-deposit`, {
+            method: 'POST'
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Erro ao confirmar sinal.');
+          notice(data.message, false);
+          loadDashboard();
+        } catch (err) {
+          notice(err.message);
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = '✓ Confirmar Sinal';
+        }
+      };
+    }
 
     list.appendChild(card);
   });

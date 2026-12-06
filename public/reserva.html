@@ -330,6 +330,95 @@
         </div>
       </section>
 
+      <!-- CHECKOUT DO SINAL DE CONFIRMAÇÃO (MODO SIMULADOR + LINK COMPARTILHÁVEL) -->
+      <section id="stepDepositPayment" class="deposit-checkout-pane" hidden>
+        <div class="deposit-checkout-head">
+          <div>
+            <span class="deposit-sandbox-tag">MODO SIMULADOR (SANDBOX)</span>
+            <h2>💳 Pagamento do Sinal de Confirmação (30%)</h2>
+            <p class="res-instruction" id="depositRestaurantInfo">Conclua o sinal para confirmar a mesa e liberar os pratos antecipados.</p>
+          </div>
+          <div class="deposit-timer-box">
+            <span id="depositStatusPill" class="deposit-status-pill pending">⏳ Aguardando pagamento</span>
+            <strong id="depositCountdown" class="deposit-countdown">15:00</strong>
+          </div>
+        </div>
+
+        <div class="deposit-checkout-grid">
+          <div class="deposit-methods-col">
+            <div class="deposit-summary-strip">
+              <div>
+                <small>Valor do Sinal (30%)</small>
+                <strong id="depositAmountDisplay">0 PYG</strong>
+              </div>
+              <div>
+                <small>Reserva</small>
+                <span id="depositGuestInfo">-</span>
+              </div>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 1rem;">
+              <label for="depositPayerName">Nome de quem está pagando (opcional)</label>
+              <input type="text" id="depositPayerName" placeholder="Ex.: João Silva (útil se outra pessoa estiver pagando)">
+            </div>
+
+            <label class="deposit-section-label">Escolha o meio de pagamento</label>
+            <div class="deposit-methods-grid" id="depositMethodsGrid">
+              <button type="button" class="deposit-method-btn active" data-deposit-method="pix_qr">
+                <span>📱</span>
+                <strong>PIX / QR Code</strong>
+                <small>Confirmação imediata</small>
+              </button>
+              <button type="button" class="deposit-method-btn" data-deposit-method="card">
+                <span>💳</span>
+                <strong>Cartão</strong>
+                <small>Crédito ou débito</small>
+              </button>
+              <button type="button" class="deposit-method-btn" data-deposit-method="manual_whatsapp">
+                <span>💬</span>
+                <strong>Manual Assistido</strong>
+                <small>WhatsApp / Recepção</small>
+              </button>
+              <button type="button" class="deposit-method-btn" data-deposit-method="cash">
+                <span>💵</span>
+                <strong>Espécie (Dinheiro)</strong>
+                <small>Aprovação na Recepção</small>
+              </button>
+            </div>
+
+            <div id="depositMethodDetails" class="deposit-method-details"></div>
+            <div id="depositFeedback" class="deposit-feedback" hidden role="alert"></div>
+          </div>
+
+          <aside class="deposit-side-col">
+            <div class="deposit-share-card">
+              <h3>🤝 Encaminhar para outra pessoa pagar</h3>
+              <p class="help">Outra pessoa do grupo vai pagar o sinal? Envie o link abaixo — ele abre diretamente esta tela de pagamento.</p>
+              <div class="deposit-share-input-row">
+                <input type="text" id="depositShareLink" readonly aria-label="Link compartilhável do pagamento">
+                <button type="button" class="button secondary small" id="btnCopyShareLink">📋 Copiar</button>
+              </div>
+              <a id="btnShareWhatsapp" class="button small deposit-wa-btn" href="#" target="_blank" rel="noopener noreferrer">
+                📲 Enviar link por WhatsApp
+              </a>
+              <button type="button" class="button ghost small full-width" id="btnRefreshDepositStatus" style="margin-top:0.65rem">
+                🔄 Verificar se já foi pago
+              </button>
+            </div>
+
+            <div class="deposit-simulator-card">
+              <h3>🧪 Controles do Modo Simulador</h3>
+              <p class="help">Teste todos os cenários do fluxo de sinal sem cobrança real:</p>
+              <div class="deposit-sim-actions">
+                <button type="button" class="button primary full-width" id="btnSimApprove">✓ Simular Pagamento Aprovado</button>
+                <button type="button" class="button secondary full-width" id="btnSimDecline">✕ Simular Pagamento Recusado</button>
+                <button type="button" class="button ghost full-width" id="btnSimExpire">⏱ Simular Expiração (Liberar Mesa)</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
       <!-- PASSO 6: Reserva Confirmada, "Estou a caminho" e Check-in -->
       <section id="step6" class="res-step-pane">
         <div class="success-banner">
@@ -371,6 +460,23 @@
                 <button type="button" class="button secondary" id="btnExecuteSwitch">Trocar Mesa</button>
               </div>
             </div>
+            <!-- Pré-autorização de Convidados -->
+            <div class="table-switch-box" id="guestPreAuthBox" style="margin-top:1rem;">
+              <h4>👥 Pré-autorizar convidados</h4>
+              <p class="help">Se algum amigo chegar antes de você, ele poderá fazer check-in direto sem precisar enviar solicitação no WhatsApp:</p>
+              <div class="switch-controls" style="margin-bottom:0.5rem;">
+                <input type="text" id="guestPreAuthName" placeholder="Nome do convidado (ex.: Carlos)" style="flex:1;padding:0.5rem 0.7rem;border:1px solid #cbd5e1;border-radius:8px;">
+                <button type="button" class="button secondary" id="btnAddPreAuthGuest">+ Autorizar</button>
+              </div>
+              <div id="preAuthGuestsList" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:0.65rem;"></div>
+              <div class="deposit-share-input-row">
+                <input type="text" id="guestInviteLink" readonly aria-label="Link de convite para convidados">
+                <button type="button" class="button ghost small" id="btnCopyInviteLink">📋 Copiar convite</button>
+              </div>
+              <a id="btnShareInviteWhatsapp" class="button small deposit-wa-btn" href="#" target="_blank" rel="noopener noreferrer">
+                📲 Enviar convite aos amigos por WhatsApp
+              </a>
+            </div>
           </div>
 
           <!-- QR Code de Check-in na Mesa -->
@@ -392,6 +498,34 @@
             Abrir Aplicativo do Tablet da Mesa ↗
           </a>
           <a href="/principal.html" class="button ghost">Voltar à Página Principal</a>
+        </div>
+      </section>
+
+      <!-- APROVAÇÃO DE CHECK-IN DE CONVIDADO (?approve_checkin=...) -->
+      <section id="stepApproveCheckin" class="deposit-checkout-pane" hidden>
+        <div class="deposit-share-card" style="max-width:620px;margin:0 auto;">
+          <span class="deposit-sandbox-tag">AUTORIZAÇÃO DE CHECK-IN</span>
+          <h2 id="approveCheckinQuestion" style="margin:0.4rem 0 0.75rem;">Verificando solicitação...</h2>
+          <p class="help" id="approveCheckinMeta"></p>
+          <div id="approveCheckinActions" style="display:flex;gap:0.75rem;flex-wrap:wrap;margin-top:1rem;">
+            <button type="button" class="button primary" id="btnApproveGuestCheckin">✓ Sim, permitir check-in</button>
+            <button type="button" class="button secondary" id="btnDenyGuestCheckin">✕ Não permitir (Chamar garçom)</button>
+          </div>
+          <div id="approveCheckinFeedback" class="checkin-feedback" hidden></div>
+        </div>
+      </section>
+
+      <!-- CONVITE DE PRÉ-AUTORIZAÇÃO (?invite=...) -->
+      <section id="stepGuestInvite" class="deposit-checkout-pane" hidden>
+        <div class="deposit-share-card" style="max-width:560px;margin:0 auto;">
+          <span class="deposit-sandbox-tag">CONVITE PARA A MESA</span>
+          <h2 id="inviteTitle" style="margin:0.4rem 0 0.5rem;">Pré-autorize sua chegada</h2>
+          <p class="help" id="inviteSubtitle">Informe seu nome abaixo para liberar seu check-in automático ao chegar na mesa.</p>
+          <div style="display:flex;gap:0.6rem;flex-wrap:wrap;margin-top:1rem;">
+            <input type="text" id="inviteGuestNameInput" placeholder="Seu nome completo" style="flex:1;min-width:200px;padding:0.65rem 0.85rem;border:1px solid #cbd5e1;border-radius:10px;">
+            <button type="button" class="button primary" id="btnSubmitInviteGuest">Confirmar meu nome ✓</button>
+          </div>
+          <div id="inviteFeedback" class="checkin-feedback" hidden></div>
         </div>
       </section>
 

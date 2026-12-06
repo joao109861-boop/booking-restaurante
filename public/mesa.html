@@ -57,6 +57,20 @@
           <div id="standbyOnTheWayBadge" class="on-the-way-badge" hidden>
             🚗 Cliente avisou: "Estou a caminho!" (Preparo antecipado iniciado)
           </div>
+
+          <div id="guestCheckinSection" style="margin-top:1rem; padding-top:1rem; border-top:1px solid rgba(148,163,184,0.28); text-align:left;" hidden>
+            <p style="margin:0 0 0.45rem; font-size:0.88rem; font-weight:700; color:#e2e8f0;">👥 Chegou antes do titular da reserva?</p>
+            <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+              <input type="text" id="guestCheckinName" placeholder="Digite seu nome" style="flex:1; min-width:160px; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid #475569; background:#0f172a; color:#f8fafc;">
+              <button type="button" class="button secondary small" id="btnRequestGuestCheckin">Solicitar Check-in</button>
+            </div>
+            <div id="guestCheckinPendingBox" style="margin-top:0.75rem; padding:0.75rem; border-radius:10px; background:rgba(15,23,42,0.75); border:1px solid #38bdf8;" hidden>
+              <p id="guestCheckinStatusText" style="margin:0 0 0.5rem; font-size:0.85rem; color:#bae6fd; font-weight:600;"></p>
+              <a id="btnGuestShareWhatsapp" href="#" target="_blank" rel="noopener noreferrer" class="button small" style="display:inline-flex; background:#16a34a; color:#fff; text-decoration:none; font-weight:700;">
+                📲 Enviar pedido pelo meu WhatsApp
+              </a>
+            </div>
+          </div>
         </div>
 
         <div class="standby-qr-box">

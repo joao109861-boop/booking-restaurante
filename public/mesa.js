@@ -12,6 +12,7 @@ const state = {
   publishedRestaurants: [],
   table: null,
   reservation: null,
+  pendingCheckinToken: null,
   orders: [],
   freeTables: [],
   cart: [],
@@ -290,12 +291,20 @@ function updateUI() {
         $('standbyOnTheWayBadge').hidden = true;
         $('standbyOnTheWayBadge').style.setProperty('display', 'none', 'important');
       }
+      if ($('guestCheckinSection')) {
+        $('guestCheckinSection').hidden = false;
+        $('guestCheckinSection').style.setProperty('display', 'block', 'important');
+      }
     } else {
       standbyScreen.classList.add('status-green');
       $('standbyHeadline').textContent = 'Mesa Livre e Pronta para Receber';
       $('standbySubhead').textContent = 'Acomode-se confortavelmente. Toque no botão abaixo ou escaneie o QR Code para desbloquear o cardápio digital.';
       $('standbyReservationInfo').hidden = true;
       $('standbyReservationInfo').style.setProperty('display', 'none', 'important');
+      if ($('guestCheckinSection')) {
+        $('guestCheckinSection').hidden = true;
+        $('guestCheckinSection').style.setProperty('display', 'none', 'important');
+      }
     }
 
     const qrTarget = `${location.origin}/mesa.html?token=${state.token}`;
@@ -765,6 +774,7 @@ async function checkIn() {
     if (!res.ok) throw new Error(data.error || 'Erro ao realizar check-in.');
 
     notice(data.message, false);
+    state.pendingCheckinToken = null;
     loadTableStatus();
   } catch (err) {
     notice(err.message);
@@ -772,6 +782,78 @@ async function checkIn() {
     $('btnStandbyCheckIn').disabled = false;
     $('btnStandbyCheckIn').textContent = '✓ Fazer Check-in nesta Mesa';
   }
+}
+
+async function requestGuestCheckin() {
+  const guestName = ($('guestCheckinName')?.value || '').trim();
+  if (!guestName) {
+    notice('Informe o seu nome para solicitar o check-in como convidado.');
+    return;
+  }
+  const btn = $('btnRequestGuestCheckin');
+  try {
+    if (btn) { btn.disabled = true; btn.textContent = 'Enviando...'; }
+    const res = await fetch(`/api/public/tables/${encodeURIComponent(state.token)}/guest-checkin-request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ guest_name: guestName })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao solicitar check-in.');
+
+    if (data.auto_checked_in) {
+      notice(data.message, false);
+      state.pendingCheckinToken = null;
+      await loadTableStatus();
+      return;
+    }
+
+    state.pendingCheckinToken = data.request.approval_token;
+    const box = $('guestCheckinPendingBox');
+    const txt = $('guestCheckinStatusText');
+    const waBtn = $('btnGuestShareWhatsapp');
+    if (box) {
+      box.hidden = false;
+      box.style.setProperty('display', 'block', 'important');
+    }
+    if (txt) {
+      txt.textContent = data.notification?.sent
+        ? `Mensagem enviada via WhatsApp oficial ao titular! Aguardando resposta Sim/Não (ou encaminhe pelo seu WhatsApp abaixo).`
+        : `Solicitação enviada para a Recepção! Você também pode encaminhar o pedido de aprovação direto pelo seu WhatsApp abaixo:`;
+    }
+    if (waBtn && data.whatsapp_share_url) {
+      waBtn.href = data.whatsapp_share_url;
+      waBtn.hidden = false;
+    }
+  } catch (err) {
+    notice(err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Solicitar Check-in'; }
+  }
+}
+
+async function pollPendingGuestCheckin() {
+  if (!state.pendingCheckinToken) return;
+  try {
+    const res = await fetch(`/api/public/checkin-requests/${encodeURIComponent(state.pendingCheckinToken)}`);
+    const data = await res.json();
+    if (!res.ok || !data.request) return;
+    if (data.request.status === 'approved') {
+      state.pendingCheckinToken = null;
+      notice('Check-in autorizado pelo titular! Seja bem-vindo(a).', false);
+      await loadTableStatus();
+    } else if (data.request.status === 'denied') {
+      state.pendingCheckinToken = null;
+      const txt = $('guestCheckinStatusText');
+      if (txt) txt.textContent = 'Solicitação recusada. Um garçom foi acionado para atender a mesa.';
+      const waBtn = $('btnGuestShareWhatsapp');
+      if (waBtn) waBtn.hidden = true;
+    } else if (data.request.status === 'expired') {
+      state.pendingCheckinToken = null;
+      const txt = $('guestCheckinStatusText');
+      if (txt) txt.textContent = 'Solicitação expirada. Peça novamente ou fale com a Recepção.';
+    }
+  } catch (_) {}
 }
 
 async function sendOrder() {
@@ -938,6 +1020,7 @@ async function executeSwitch() {
 async function init() {
   // Ações dos Botões
   $('btnStandbyCheckIn').onclick = checkIn;
+  if ($('btnRequestGuestCheckin')) $('btnRequestGuestCheckin').onclick = requestGuestCheckin;
   $('btnSendOrderToKitchen').onclick = sendOrder;
   $('btnCallWaiter').onclick = callWaiter;
   $('btnRequestBill').onclick = requestBill;
@@ -972,7 +1055,10 @@ async function init() {
   await loadTableStatus();
 
   // Polling a cada 4 segundos
-  state.pollTimer = setInterval(loadTableStatus, 4000);
+  state.pollTimer = setInterval(() => {
+    loadTableStatus();
+    pollPendingGuestCheckin();
+  }, 4000);
 }
 
 init();
