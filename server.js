@@ -1247,6 +1247,55 @@ export async function handleRequest(req, res) { try {
   if (u.pathname==='/api/cuisines' && req.method==='GET') return json(res,200,await db.prepare('SELECT * FROM cuisines ORDER BY name').all());
   if (u.pathname==='/api/table-types' && req.method==='GET') return json(res,200,await db.prepare('SELECT * FROM table_types WHERE active=1 ORDER BY name COLLATE NOCASE').all());
   if (u.pathname==='/api/ingredient-catalog' && req.method==='GET') return json(res,200,{categories:await db.prepare('SELECT * FROM ingredient_categories ORDER BY name').all(), ingredients:await db.prepare("SELECT c.*, ic.name AS category_name FROM ingredient_catalog c JOIN ingredient_categories ic ON ic.id=c.category_id WHERE c.status IN ('active','ativo') ORDER BY ic.name,c.name,c.specification").all()});
+  if (u.pathname==='/api/ingredient-catalog' && req.method==='POST') {
+    const data = await body(req);
+    const name = String(data?.name || '').trim();
+    if (!name) return json(res, 400, { error: 'Informe o nome do ingrediente.' });
+    const unit = String(data?.unit || 'g').trim().toLowerCase();
+    if (!['g', 'kg', 'ml', 'l', 'un', 'dz'].includes(unit)) {
+      return json(res, 400, { error: 'Unidade inválida. Utilize g, kg, ml, l, un ou dz.' });
+    }
+    const specification = String(data?.specification || '').trim() || null;
+    const rawQty = data?.content_quantity === undefined || data?.content_quantity === null || data?.content_quantity === '' ? 1 : Number(data.content_quantity);
+    if (!Number.isFinite(rawQty) || rawQty <= 0) {
+      return json(res, 400, { error: 'A quantidade de conteúdo deve ser maior que zero.' });
+    }
+
+    const targetSlug = slugify(name);
+    const existingRows = await db.prepare('SELECT code, name FROM ingredient_catalog').all();
+    const duplicate = existingRows.find(row => slugify(row.name) === targetSlug);
+    if (duplicate) {
+      return json(res, 409, { error: `O ingrediente "${duplicate.name}" já existe na base de dados geral.` });
+    }
+
+    const requestedCategoryId = String(data?.source_category_id || data?.category_id || '').trim();
+    let globalCat = requestedCategoryId
+      ? await db.prepare('SELECT id, name FROM ingredient_categories WHERE id=?').get(requestedCategoryId)
+      : null;
+    if (!globalCat) {
+      globalCat = await db.prepare("SELECT id, name FROM ingredient_categories WHERE id='bebidas-e-outros'").get()
+        || await db.prepare('SELECT id, name FROM ingredient_categories ORDER BY name LIMIT 1').get();
+    }
+    if (!globalCat) return json(res, 400, { error: 'Nenhuma categoria global disponível na base de dados.' });
+
+    const code = `USR-${randomUUID().slice(0, 8).toUpperCase()}`;
+    const refDate = new Date().toISOString().slice(0, 10);
+    await db.prepare(`
+      INSERT INTO ingredient_catalog (
+        code, category_id, name, specification, purchase_unit, reference_price_brl,
+        content_quantity, content_unit, price_editable, status, price_type, reference_market, reference_date
+      ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 1, 'active', 'user_created', 'Cadastro do Restaurante', ?)
+    `).run(code, globalCat.id, name, specification, unit, rawQty, unit, refDate);
+
+    const created = await db.prepare(`
+      SELECT c.*, ic.name AS category_name
+      FROM ingredient_catalog c
+      JOIN ingredient_categories ic ON ic.id=c.category_id
+      WHERE c.code=?
+    `).get(code);
+
+    return json(res, 201, { ingredient: created });
+  }
   if (u.pathname==='/api/product-category-catalog' && req.method==='GET') return json(res,200,await db.prepare("SELECT DISTINCT category AS name FROM pizza_catalog_entries WHERE entry_kind='product' ORDER BY category").all());
   const publicDetailMatch=u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)$/);
   if (publicDetailMatch && req.method==='GET') { const detail=await publicRestaurantDetail(publicDetailMatch[1]); return detail ? json(res,200,detail) : json(res,404,{error:'Restaurante não encontrado.'}); }
