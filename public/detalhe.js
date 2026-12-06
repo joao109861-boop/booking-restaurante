@@ -1023,13 +1023,54 @@ async function openPizzaConfigurator(initialProduct, data) {
 
 function menuPanel(data) {
   if (!data.menu.length) return null;
-  const panel = section('Cardápio');
+  const panel = el('section', 'panel menu-panel');
+  const panelHead = el('div', 'menu-panel-head');
+  panelHead.append(el('h2', '', 'Cardápio'));
+
+  let toggleAllBtn = null;
+  if (data.menu.length > 1) {
+    toggleAllBtn = el('button', 'menu-toggle-all-btn', 'Expandir todas');
+    toggleAllBtn.type = 'button';
+    panelHead.append(toggleAllBtn);
+  }
+  panel.append(panelHead);
+
+  const categoryControls = [];
   let hasRenderedPizzaBanner = false;
 
-  for (const category of data.menu) {
-    const isPizzaCategory = category.name.toLowerCase().includes('pizza');
+  function syncToggleAllButton() {
+    if (!toggleAllBtn) return;
+    const allExpanded = categoryControls.length > 0 && categoryControls.every(ctrl => ctrl.isExpanded());
+    toggleAllBtn.textContent = allExpanded ? 'Minimizar todas' : 'Expandir todas';
+  }
 
-    // Prominent Pizza Builder Banner
+  for (let catIndex = 0; catIndex < data.menu.length; catIndex++) {
+    const category = data.menu[catIndex];
+    const isPizzaCategory = category.name.toLowerCase().includes('pizza');
+    let expanded = catIndex === 0;
+
+    const block = el('div', `menu-category${expanded ? ' is-open' : ''}`);
+    const headerBtn = el('button', 'menu-category-toggle');
+    headerBtn.type = 'button';
+    headerBtn.id = `menuCatBtn_${catIndex}`;
+    headerBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    headerBtn.setAttribute('aria-controls', `menuCatBody_${catIndex}`);
+    headerBtn.setAttribute('aria-label', `${expanded ? 'Minimizar' : 'Expandir'} categoria ${category.name}`);
+
+    const titleWrap = el('div', 'menu-category-title');
+    titleWrap.append(el('h3', 'menu-category-name', category.name));
+    const countLabel = `${category.products.length} ${category.products.length === 1 ? 'item' : 'itens'}`;
+    titleWrap.append(el('span', 'menu-category-count', countLabel));
+
+    const arrow = el('span', 'menu-category-arrow', '▾');
+    arrow.setAttribute('aria-hidden', 'true');
+    headerBtn.append(titleWrap, arrow);
+
+    const body = el('div', 'menu-category-body');
+    body.id = `menuCatBody_${catIndex}`;
+    body.hidden = !expanded;
+
+    // Prominent Pizza Builder Banner inside Pizza category body
     if (isPizzaCategory && !hasRenderedPizzaBanner) {
       hasRenderedPizzaBanner = true;
       const banner = el('div', 'pizza-builder-banner');
@@ -1044,11 +1085,9 @@ function menuPanel(data) {
       banner.querySelector('.pizza-builder-btn').addEventListener('click', () => {
         openPizzaConfigurator(null, data);
       });
-      panel.append(banner);
+      body.append(banner);
     }
 
-    const block = el('div', 'menu-category');
-    block.append(el('h3', '', category.name));
     const items = el('div', 'menu-items');
 
     for (const product of category.products) {
@@ -1082,9 +1121,35 @@ function menuPanel(data) {
       item.append(info);
       items.append(item);
     }
-    block.append(items);
+    body.append(items);
+
+    function setExpanded(next) {
+      expanded = Boolean(next);
+      headerBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      headerBtn.setAttribute('aria-label', `${expanded ? 'Minimizar' : 'Expandir'} categoria ${category.name}`);
+      block.classList.toggle('is-open', expanded);
+      body.hidden = !expanded;
+    }
+
+    headerBtn.addEventListener('click', () => {
+      setExpanded(!expanded);
+      syncToggleAllButton();
+    });
+
+    categoryControls.push({ isExpanded: () => expanded, setExpanded });
+    block.append(headerBtn, body);
     panel.append(block);
   }
+
+  if (toggleAllBtn) {
+    syncToggleAllButton();
+    toggleAllBtn.addEventListener('click', () => {
+      const shouldExpandAll = !categoryControls.every(ctrl => ctrl.isExpanded());
+      for (const ctrl of categoryControls) ctrl.setExpanded(shouldExpandAll);
+      syncToggleAllButton();
+    });
+  }
+
   return panel;
 }
 

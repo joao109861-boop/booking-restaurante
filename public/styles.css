@@ -55,11 +55,17 @@
 .product-category-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .product-category-title strong{font-family:Montserrat,Arial,sans-serif;font-size:15px}
 .product-category-count{display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;background:#ece4d4;color:var(--forest);font-size:11.5px;font-weight:750}
+.category-primary-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;background:#fff0e0;border:1px solid #ffd4ad;color:#b35300;font-size:11px;font-weight:800;white-space:nowrap}
 .product-category-chevron{font-size:12px;font-weight:750;color:var(--copper);white-space:nowrap}
-.product-category-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.product-category-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto;flex-wrap:wrap}
+.category-priority-btn,.category-order-btn{min-width:30px;min-height:30px;padding:0 8px!important;border-radius:8px;border:1px solid var(--line)!important;background:#fff!important;color:var(--forest)!important;font-size:13px;font-weight:800;line-height:1;display:inline-flex;align-items:center;justify-content:center}
+.category-priority-btn{color:#b35300!important;border-color:#ffd4ad!important;background:#fff8ef!important}
+.category-priority-btn:hover:not(:disabled){background:#ffecd6!important;border-color:var(--copper)!important}
+.category-order-btn:hover:not(:disabled){border-color:var(--copper)!important;color:var(--copper)!important;background:#fff8f0!important}
+.category-priority-btn:disabled,.category-order-btn:disabled{opacity:.38;cursor:not-allowed}
 .product-category-body{display:grid;gap:10px;padding:12px 14px;border-top:1px solid var(--line);background:#fff}
 .product-category-body[hidden]{display:none}
 .ingredient-modal-dialog{width:min(100%,520px)}
 .ingredient-modal-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 .add-ingredient-to-category{margin:10px 0 0}
-@media(max-width:640px){.product-category-header{flex-wrap:wrap;padding:10px 12px}.product-category-body{padding:10px 12px}.ingredient-modal-grid{grid-template-columns:1fr}}
+@media(max-width:640px){.product-category-header{flex-wrap:wrap;padding:10px 12px}.product-category-actions{width:100%;justify-content:flex-end}.product-category-body{padding:10px 12px}.ingredient-modal-grid{grid-template-columns:1fr}}

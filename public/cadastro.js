@@ -45,11 +45,77 @@ function ensureIngredientBase(){if(ingredientBaseLoaded||!state.ingredientCatalo
 function orderedIngredientCategories(){return [...state.ingredientCategories].sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''),'pt-BR',{sensitivity:'base'}));}
 function normalizeIngredientCategoryOrder(){orderedIngredientCategories().forEach((category,index)=>{category.sort_order=index+1;});}
 function recipeIngredientOption(selected){return `<option value="">Selecione</option>${orderedIngredientCategories().map(category=>{const entries=state.ingredients.filter(item=>item.restaurant_category_id===category.id).map(item=>`<option value="${item.id}" ${item.id===selected?'selected':''}>${item.name}</option>`).join('');return entries?`<optgroup label="${category.name}">${entries}</optgroup>`:'';}).join('')}`;}
+function sortedProductCategories(){
+  return [...state.categories].sort((a,b)=>Number(a.sort_order||0)-Number(b.sort_order||0)||String(a.name||'').localeCompare(String(b.name||''),'pt-BR'));
+}
+function populatedCategoryIds(){
+  const withProducts=new Set(state.products.map(p=>p.category_id).filter(Boolean));
+  return sortedProductCategories().filter(c=>withProducts.has(c.id)).map(c=>c.id);
+}
+function normalizeCategorySortOrders(orderedPopulatedIds){
+  const rankMap=new Map(orderedPopulatedIds.map((id,idx)=>[id,idx+1]));
+  let nextOrder=orderedPopulatedIds.length+1;
+  for(const cat of sortedProductCategories()){
+    if(!rankMap.has(cat.id)) rankMap.set(cat.id,nextOrder++);
+  }
+  state.categories=state.categories
+    .map(c=>({...c,sort_order:rankMap.get(c.id)??Number(c.sort_order||0)}))
+    .sort((a,b)=>Number(a.sort_order||0)-Number(b.sort_order||0)||String(a.name||'').localeCompare(String(b.name||''),'pt-BR'));
+}
+let categoryOrderSaving=false;
+async function moveProductCategory(categoryId, action){
+  if(categoryOrderSaving)return;
+  const ids=populatedCategoryIds();
+  const idx=ids.indexOf(categoryId);
+  if(idx<0)return;
+  const nextIds=[...ids];
+  if(action==='primary'){
+    if(idx===0)return;
+    nextIds.splice(idx,1);
+    nextIds.unshift(categoryId);
+  }else if(action==='up'){
+    if(idx<=0)return;
+    [nextIds[idx-1],nextIds[idx]]=[nextIds[idx],nextIds[idx-1]];
+  }else if(action==='down'){
+    if(idx>=nextIds.length-1)return;
+    [nextIds[idx],nextIds[idx+1]]=[nextIds[idx+1],nextIds[idx]];
+  }else{
+    return;
+  }
+  const prevCategories=state.categories.map(c=>({...c}));
+  normalizeCategorySortOrders(nextIds);
+  renderProducts();
+  const movedCat=state.categories.find(c=>c.id===categoryId);
+  const successMsg=action==='primary'
+    ? `“${movedCat?.name||'Categoria'}” definida como categoria principal (abrirá expandida na página do restaurante).`
+    : 'Ordem de prioridade das categorias atualizada.';
+  if(!state.id){
+    notice(`${successMsg} Salve o restaurante para gravar no banco.`);
+    return;
+  }
+  categoryOrderSaving=true;
+  try{
+    const response=await fetch(`/api/restaurants/${state.id}/categories/order`,{
+      method:'PATCH',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({categories:state.categories.map(c=>({id:c.id,sort_order:c.sort_order}))})
+    });
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok) throw new Error(data.error||'Não foi possível salvar a ordem das categorias.');
+    notice(successMsg);
+  }catch(err){
+    state.categories=prevCategories;
+    renderProducts();
+    notice(err?.message||'Erro ao atualizar a ordem das categorias.',true);
+  }finally{
+    categoryOrderSaving=false;
+  }
+}
 function renderProducts(){
   const catFilter=$('#productCategoryFilter');
   const searchInput=$('#productSearchInput');
   const countLabel=$('#productsCountLabel');
-  const sortedCats=[...state.categories].sort((a,b)=>Number(a.sort_order||0)-Number(b.sort_order||0)||String(a.name||'').localeCompare(String(b.name||''),'pt-BR'));
+  const sortedCats=sortedProductCategories();
   if(catFilter){
     catFilter.innerHTML=`<option value="">Todas as categorias</option>${sortedCats.map(c=>`<option value="${escHtml(c.id)}" ${c.id===productFilter.categoryId?'selected':''}>${escHtml(c.name)}</option>`).join('')}`;
     if(productFilter.categoryId && !sortedCats.some(c=>c.id===productFilter.categoryId)) productFilter.categoryId='';
@@ -115,21 +181,33 @@ function renderProducts(){
     </article>`;
   };
 
+  const populatedIds=populatedCategoryIds();
+  const isFiltered=Boolean(q || productFilter.categoryId);
+
   container.innerHTML=visibleGroups.map(group=>{
     const isExpanded=Boolean(q)
       ? true
       : (productFilter.categoryId ? group.id===productFilter.categoryId : group.id===expandedProductCategoryId);
     const countText=`${group.items.length} ${group.items.length===1?'produto':'produtos'}`;
-    const addDirectBtn=group.id!=='__uncategorized__'
+    const isKnownCat=group.id!=='__uncategorized__';
+    const rankIdx=isKnownCat?populatedIds.indexOf(group.id):-1;
+    const isPrimary=rankIdx===0;
+    const primaryBadge=isPrimary
+      ? '<span class="category-primary-badge" title="Categoria principal (abre expandida na página do restaurante)">★ Principal</span>'
+      : '';
+    const priorityControls=(isKnownCat && populatedIds.length>1 && !isFiltered)
+      ? `${!isPrimary?`<button type="button" class="button small ghost category-priority-btn" data-category-priority="primary" data-category-id="${escHtml(group.id)}" title="Definir como categoria principal (topo e expandida)" aria-label="Tornar ${escHtml(group.name)} principal">★</button>`:''}<button type="button" class="button small ghost category-order-btn" data-category-priority="up" data-category-id="${escHtml(group.id)}" ${rankIdx<=0?'disabled':''} title="Mover categoria para cima" aria-label="Mover ${escHtml(group.name)} para cima">↑</button><button type="button" class="button small ghost category-order-btn" data-category-priority="down" data-category-id="${escHtml(group.id)}" ${rankIdx<0||rankIdx>=populatedIds.length-1?'disabled':''} title="Mover categoria para baixo" aria-label="Mover ${escHtml(group.name)} para baixo">↓</button>`
+      : '';
+    const addDirectBtn=isKnownCat
       ? `<button type="button" class="button small" data-add-product-category="${escHtml(group.id)}">+ Produto</button>`
       : '';
     return `<section class="product-category-group ${isExpanded?'is-open':''}" data-product-category-group="${escHtml(group.id)}">
       <div class="product-category-header">
         <button type="button" class="product-category-toggle" data-toggle-product-category="${escHtml(group.id)}" aria-expanded="${isExpanded?'true':'false'}">
-          <span class="product-category-title"><strong>${escHtml(group.name)}</strong><span class="product-category-count">${countText}</span></span>
+          <span class="product-category-title"><strong>${escHtml(group.name)}</strong><span class="product-category-count">${countText}</span>${primaryBadge}</span>
           <span class="product-category-chevron">${isExpanded?'Recolher ▴':'Expandir ▾'}</span>
         </button>
-        <div class="product-category-actions">${addDirectBtn}</div>
+        <div class="product-category-actions">${priorityControls}${addDirectBtn}</div>
       </div>
       <div class="product-category-body" ${isExpanded?'':'hidden'}>
         ${group.items.map(renderCard).join('')}
@@ -439,7 +517,7 @@ async function silentSave(){if(!state.id)return;try{const currentStatus=state.st
 async function placeTable(typeId){const type=state.tableTypes.find(item=>item.id===typeId);const position=pendingTablePosition;if(!type||!position)return;collectRows();const area=layoutArea();state.tables.push({...defaults('tables'),area_id:area.id,kind:area.kind||'indoor',climate_controlled:false,heated:false,table_code:nextLayoutTableCode(),table_type_id:type.id,capacity_min:type.seat_count,capacity_max:type.seat_count,layout_x:position.x,layout_y:position.y});selectedLayoutTableId=null;closeTableTypePicker();renderRestaurantLayout();renderTables();if(state.id)await silentSave();}
 document.addEventListener('click',async e=>{const addTable=e.target.closest('[data-add="tables"]');if(addTable){e.preventDefault();e.stopImmediatePropagation();if(!(state.layoutImageData||state.layoutImageUrl))return notice('Envie o layout antes de posicionar uma mesa.',true);const canvas=$('#restaurantLayoutCanvas');canvas?.scrollIntoView({behavior:'smooth',block:'center'});return;}const choice=e.target.closest('[data-place-table-type]');if(choice){e.preventDefault();e.stopImmediatePropagation();await placeTable(choice.dataset.placeTableType);return;}if(e.target.closest('.table-type-modal-close')||e.target===$('#tableTypeModal')){e.preventDefault();e.stopImmediatePropagation();closeTableTypePicker();return;}const remove=e.target.closest('[data-remove-table]');if(remove){e.preventDefault();e.stopImmediatePropagation();collectRows();const removedId=remove.dataset.removeTable;state.tables=state.tables.filter(item=>item.id!==removedId);if(selectedLayoutTableId===removedId)selectedLayoutTableId=null;renderRestaurantLayout();renderTables();if(state.id)await silentSave();return;}const tableOnLayout=e.target.closest('[data-layout-table]');if(tableOnLayout){e.preventDefault();e.stopImmediatePropagation();const clickedId=tableOnLayout.dataset.layoutTable;selectedLayoutTableId=(selectedLayoutTableId===clickedId)?null:clickedId;renderRestaurantLayout();return;}const canvas=e.target.closest('[data-layout-canvas]');if(canvas){if(selectedLayoutTableId){selectedLayoutTableId=null;renderRestaurantLayout();return;}e.preventDefault();e.stopImmediatePropagation();const bounds=canvas.getBoundingClientRect();const x=Math.max(0,Math.min(100,((e.clientX-bounds.left)/bounds.width)*100));const y=Math.max(0,Math.min(100,((e.clientY-bounds.top)/bounds.height)*100));openTableTypePicker({x:Number(x.toFixed(3)),y:Number(y.toFixed(3))});}},true);
 document.addEventListener('change',e=>{const row=e.target.closest('[data-table-summary-id]');if(!row)return;const table=state.tables.find(item=>item.id===row.dataset.tableSummaryId);if(!table)return;const field=e.target.dataset.tableField;if(!field)return;if(field==='table_code')table.table_code=e.target.value.trim();else if(field==='kind'){table.kind=e.target.value;table.area_id=ensureAreaForKind(table.kind).id;}else if(field==='climate_controlled')table.climate_controlled=e.target.value==='1';else if(field==='heated')table.heated=e.target.value==='1';});
-document.addEventListener('click',async e=>{const toggleCat=e.target.closest('[data-toggle-product-category]');if(toggleCat){const catId=toggleCat.dataset.toggleProductCategory;expandedProductCategoryId=(expandedProductCategoryId===catId)?null:catId;renderProducts();return;}const addInCat=e.target.closest('[data-add-product-category]');if(addInCat){openProductModal(null,addInCat.dataset.addProductCategory);return;}if(e.target.closest('#productModalClose')||e.target.closest('#productModalCancel')||e.target===$('#productModal')){closeProductModal();return;}if(e.target.closest('#productModalSave')){await saveProductModal();return;}const editProd=e.target.closest('[data-edit-product]');if(editProd){openProductModal(editProd.dataset.editProduct);return;}const delProd=e.target.closest('[data-delete-product]');if(delProd){const prodId=delProd.dataset.deleteProduct;const prod=state.products.find(x=>x.id===prodId);if(!confirm(`Excluir o produto “${prod?.name||''}” do cardápio?`))return;state.products=state.products.filter(x=>x.id!==prodId);state.recipes=state.recipes.filter(r=>r.product_id!==prodId);state.images=state.images.filter(i=>i.product_id!==prodId);renderProducts();if(state.id)await silentSave();notice('Produto removido do cardápio.');return;}if(e.target.closest('[data-modal-add-recipe]')&&productModalState){collectProductModalDraft();productModalState.recipes.push({...defaults('recipes'),product_id:productModalState.product.id});renderProductModalBody();return;}const modalRemoveRecipe=e.target.closest('[data-modal-remove-recipe]');if(modalRemoveRecipe&&productModalState){collectProductModalDraft();const recId=modalRemoveRecipe.dataset.modalRemoveRecipe;productModalState.recipes=productModalState.recipes.filter(r=>r.id!==recId);renderProductModalBody();return;}if(e.target.closest('[data-modal-add-media]')&&productModalState){collectProductModalDraft();pendingMedia={...defaults('images'),product_id:productModalState.product.id,scope:'product_modal',sort_order:productModalState.images.length};const upload=$('#mediaUploadInput');upload.value='';upload.click();return;}const modalRemoveMedia=e.target.closest('[data-modal-remove-media]');if(modalRemoveMedia&&productModalState){if(!confirm('Remover esta mídia do produto?'))return;collectProductModalDraft();const imgId=modalRemoveMedia.dataset.modalRemoveMedia;productModalState.images=productModalState.images.filter(i=>i.id!==imgId);renderProductModalBody();return;}if(e.target.closest('#addCatalogIngredient')){collectRows();addCatalogIngredient();return;}if(e.target.closest('#importPizzaCatalog')){if(!state.id)return notice('Salve o restaurante antes de importar o catálogo-base.',true);const response=await fetch(`/api/restaurants/${state.id}/pizza-catalog`,{method:'POST'});const data=await response.json();if(!response.ok)return notice(data.error||'Não foi possível importar o catálogo-base.',true);loadProfile(data);await listRestaurants();notice('Catálogo-base de pizzas importado. Revise preços, custos e fichas técnicas antes de publicar.');return;}const locationPreview=e.target.closest('[data-preview-location-media]');if(locationPreview){openMediaModal(state.locationMedia.find(item=>item.id===locationPreview.dataset.previewLocationMedia));return;}const preview=e.target.closest('[data-preview-media]');if(preview){const mediaItem=productModalState?.images.find(item=>item.id===preview.dataset.previewMedia)||state.images.find(item=>item.id===preview.dataset.previewMedia);if(mediaItem)openMediaModal(mediaItem);return;}if(e.target.closest('.media-modal-close')||e.target===$('#mediaModal')){closeMediaModal();return;}if(e.target.closest('#addLocationMedia')){pendingMedia={...defaults('locationMedia'),scope:'location'};const upload=$('#mediaUploadInput');upload.value='';upload.click();return;}const mediaAdd=e.target.closest('[data-add-media-product]');if(mediaAdd){collectRows();pendingMedia={...defaults('images'),product_id:mediaAdd.dataset.addMediaProduct};const upload=$('#mediaUploadInput');upload.value='';upload.click();return;}const recipeAdd=e.target.closest('[data-add-recipe-product]');if(recipeAdd){collectRows();state.recipes.push({...defaults('recipes'),product_id:recipeAdd.dataset.addRecipeProduct});renderAll();return;}const add=e.target.closest('[data-add]');if(add){collectRows();const targetType=add.dataset.add;if(targetType==='products'){openProductModal(null);return;}const entry=defaults(targetType);state[targetType].push(entry);renderAll();return;}const remove=e.target.closest('.remove-row');if(remove){const parent=remove.closest('.repeat-row');if(!parent)return;if(parent.dataset.type==='images'&&!confirm('Remover esta mídia definitivamente do cadastro?'))return;const removedId=parent.dataset.id;if(Array.isArray(state[parent.dataset.type]))state[parent.dataset.type]=state[parent.dataset.type].filter(x=>x.id!==removedId);if(parent.dataset.type==='products'){state.recipes=state.recipes.filter(recipe=>recipe.product_id!==removedId);state.images=state.images.filter(image=>image.product_id!==removedId);}renderAll();return;}const item=e.target.closest('[data-restaurant]');if(item){const d=await (await fetch(`/api/restaurants/${item.dataset.restaurant}`)).json();loadProfile(d);listRestaurants();return;}});
+document.addEventListener('click',async e=>{const priorityBtn=e.target.closest('[data-category-priority]');if(priorityBtn){await moveProductCategory(priorityBtn.dataset.categoryId,priorityBtn.dataset.categoryPriority);return;}const toggleCat=e.target.closest('[data-toggle-product-category]');if(toggleCat){const catId=toggleCat.dataset.toggleProductCategory;expandedProductCategoryId=(expandedProductCategoryId===catId)?null:catId;renderProducts();return;}const addInCat=e.target.closest('[data-add-product-category]');if(addInCat){openProductModal(null,addInCat.dataset.addProductCategory);return;}if(e.target.closest('#productModalClose')||e.target.closest('#productModalCancel')||e.target===$('#productModal')){closeProductModal();return;}if(e.target.closest('#productModalSave')){await saveProductModal();return;}const editProd=e.target.closest('[data-edit-product]');if(editProd){openProductModal(editProd.dataset.editProduct);return;}const delProd=e.target.closest('[data-delete-product]');if(delProd){const prodId=delProd.dataset.deleteProduct;const prod=state.products.find(x=>x.id===prodId);if(!confirm(`Excluir o produto “${prod?.name||''}” do cardápio?`))return;state.products=state.products.filter(x=>x.id!==prodId);state.recipes=state.recipes.filter(r=>r.product_id!==prodId);state.images=state.images.filter(i=>i.product_id!==prodId);renderProducts();if(state.id)await silentSave();notice('Produto removido do cardápio.');return;}if(e.target.closest('[data-modal-add-recipe]')&&productModalState){collectProductModalDraft();productModalState.recipes.push({...defaults('recipes'),product_id:productModalState.product.id});renderProductModalBody();return;}const modalRemoveRecipe=e.target.closest('[data-modal-remove-recipe]');if(modalRemoveRecipe&&productModalState){collectProductModalDraft();const recId=modalRemoveRecipe.dataset.modalRemoveRecipe;productModalState.recipes=productModalState.recipes.filter(r=>r.id!==recId);renderProductModalBody();return;}if(e.target.closest('[data-modal-add-media]')&&productModalState){collectProductModalDraft();pendingMedia={...defaults('images'),product_id:productModalState.product.id,scope:'product_modal',sort_order:productModalState.images.length};const upload=$('#mediaUploadInput');upload.value='';upload.click();return;}const modalRemoveMedia=e.target.closest('[data-modal-remove-media]');if(modalRemoveMedia&&productModalState){if(!confirm('Remover esta mídia do produto?'))return;collectProductModalDraft();const imgId=modalRemoveMedia.dataset.modalRemoveMedia;productModalState.images=productModalState.images.filter(i=>i.id!==imgId);renderProductModalBody();return;}if(e.target.closest('#addCatalogIngredient')){collectRows();addCatalogIngredient();return;}if(e.target.closest('#importPizzaCatalog')){if(!state.id)return notice('Salve o restaurante antes de importar o catálogo-base.',true);const response=await fetch(`/api/restaurants/${state.id}/pizza-catalog`,{method:'POST'});const data=await response.json();if(!response.ok)return notice(data.error||'Não foi possível importar o catálogo-base.',true);loadProfile(data);await listRestaurants();notice('Catálogo-base de pizzas importado. Revise preços, custos e fichas técnicas antes de publicar.');return;}const locationPreview=e.target.closest('[data-preview-location-media]');if(locationPreview){openMediaModal(state.locationMedia.find(item=>item.id===locationPreview.dataset.previewLocationMedia));return;}const preview=e.target.closest('[data-preview-media]');if(preview){const mediaItem=productModalState?.images.find(item=>item.id===preview.dataset.previewMedia)||state.images.find(item=>item.id===preview.dataset.previewMedia);if(mediaItem)openMediaModal(mediaItem);return;}if(e.target.closest('.media-modal-close')||e.target===$('#mediaModal')){closeMediaModal();return;}if(e.target.closest('#addLocationMedia')){pendingMedia={...defaults('locationMedia'),scope:'location'};const upload=$('#mediaUploadInput');upload.value='';upload.click();return;}const mediaAdd=e.target.closest('[data-add-media-product]');if(mediaAdd){collectRows();pendingMedia={...defaults('images'),product_id:mediaAdd.dataset.addMediaProduct};const upload=$('#mediaUploadInput');upload.value='';upload.click();return;}const recipeAdd=e.target.closest('[data-add-recipe-product]');if(recipeAdd){collectRows();state.recipes.push({...defaults('recipes'),product_id:recipeAdd.dataset.addRecipeProduct});renderAll();return;}const add=e.target.closest('[data-add]');if(add){collectRows();const targetType=add.dataset.add;if(targetType==='products'){openProductModal(null);return;}const entry=defaults(targetType);state[targetType].push(entry);renderAll();return;}const remove=e.target.closest('.remove-row');if(remove){const parent=remove.closest('.repeat-row');if(!parent)return;if(parent.dataset.type==='images'&&!confirm('Remover esta mídia definitivamente do cadastro?'))return;const removedId=parent.dataset.id;if(Array.isArray(state[parent.dataset.type]))state[parent.dataset.type]=state[parent.dataset.type].filter(x=>x.id!==removedId);if(parent.dataset.type==='products'){state.recipes=state.recipes.filter(recipe=>recipe.product_id!==removedId);state.images=state.images.filter(image=>image.product_id!==removedId);}renderAll();return;}const item=e.target.closest('[data-restaurant]');if(item){const d=await (await fetch(`/api/restaurants/${item.dataset.restaurant}`)).json();loadProfile(d);listRestaurants();return;}});
 document.addEventListener('click',async e=>{if(e.target.closest('#ingredientModalClose')||e.target.closest('#ingredientModalCancel')||e.target===$('#ingredientModal')){closeIngredientModal();return;}if(e.target.closest('#ingredientModalSave')){await saveIngredientModal();return;}if(e.target.closest('#addIngredientCategory')){collectRows();const category={id:uid(),name:nextIngredientCategoryName(),sort_order:state.ingredientCategories.length+1,active:true};state.ingredientCategories.push(category);renderIngredients();focusIngredientCategory(category.id);return;}const addIngredient=e.target.closest('[data-add-ingredient-category]');if(addIngredient){collectRows();openIngredientModal(addIngredient.dataset.addIngredientCategory);return;}const removeIngredient=e.target.closest('[data-remove-ingredient]');if(removeIngredient){collectRows();const id=removeIngredient.dataset.removeIngredient;state.ingredients=state.ingredients.filter(item=>item.id!==id);state.recipes=state.recipes.filter(item=>item.ingredient_id!==id);renderIngredients();return;}const removeIngredientCategory=e.target.closest('[data-remove-ingredient-category]');if(removeIngredientCategory){collectRows();const id=removeIngredientCategory.dataset.removeIngredientCategory;const category=state.ingredientCategories.find(item=>item.id===id);if(!confirm(`Remover a categoria “${category?.name||''}” e seus ingredientes?`))return;const ids=new Set(state.ingredients.filter(item=>item.restaurant_category_id===id).map(item=>item.id));state.ingredientCategories=state.ingredientCategories.filter(item=>item.id!==id);state.ingredients=state.ingredients.filter(item=>item.restaurant_category_id!==id);state.recipes=state.recipes.filter(item=>!ids.has(item.ingredient_id));renderIngredients();}});
 function nextIngredientCategoryName(){const base='Nova categoria';let name=base;let number=2;while(state.ingredientCategories.some(category=>String(category.name).toLocaleLowerCase('pt-BR')===name.toLocaleLowerCase('pt-BR')))name=`${base} ${number++}`;return name;}
 function focusIngredientCategory(id){requestAnimationFrame(()=>{const field=document.querySelector(`[data-ingredient-category="${id}"] [data-category-field="name"]`);field?.focus();field?.scrollIntoView({behavior:'smooth',block:'center'});});}
