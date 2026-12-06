@@ -379,20 +379,18 @@ async function initRestaurantsMap() {
   try {
     const res = await fetch('/api/public/restaurants');
     const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao buscar restaurantes para o mapa.');
     const restaurants = data.restaurants || [];
 
     const validRestaurants = restaurants.filter(
-      r => r.lat !== null && r.lng !== null && Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lng))
+      r => r.lat !== null && r.lat !== undefined && r.lat !== '' &&
+           r.lng !== null && r.lng !== undefined && r.lng !== '' &&
+           Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lng))
     );
 
     const badge = $('mapBadgeCount');
     if (badge) {
       badge.textContent = `${validRestaurants.length} ${validRestaurants.length === 1 ? 'restaurante no mapa' : 'restaurantes no mapa'}`;
-    }
-
-    if (!validRestaurants.length) {
-      mapContainer.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--muted);font-weight:600">Nenhum restaurante com localização cadastrada.</div>';
-      return;
     }
 
     if (!globalMapComponent) {
@@ -401,47 +399,50 @@ async function initRestaurantsMap() {
         scrollWheelZoom: false
       });
       await globalMapComponent.init({
-        lat: Number(validRestaurants[0].lat),
-        lng: Number(validRestaurants[0].lng),
-        zoom: 13
+        lat: validRestaurants.length ? Number(validRestaurants[0].lat) : null,
+        lng: validRestaurants.length ? Number(validRestaurants[0].lng) : null,
+        zoom: validRestaurants.length ? 13 : 12,
+        countryCode: 'PY'
       });
     }
 
-    globalMapComponent.setMarkers(validRestaurants, {
-      createPopupHtml: (item) => {
-        const coverHtml = item.cover_url
-          ? `<img src="${escapeHtml(item.cover_url)}" alt="${escapeHtml(item.name)}">`
-          : '<span>⌖</span>';
+    if (validRestaurants.length) {
+      globalMapComponent.setMarkers(validRestaurants, {
+        createPopupHtml: (item) => {
+          const coverHtml = item.cover_url
+            ? `<img src="${escapeHtml(item.cover_url)}" alt="${escapeHtml(item.name)}">`
+            : '<span>⌖</span>';
 
-        const status = item.open_now === true
-          ? '<span class="status-tag open" style="position:static;font-size:10.5px;padding:2px 8px">Aberto</span>'
-          : item.open_now === false
-          ? '<span class="status-tag closed" style="position:static;font-size:10.5px;padding:2px 8px">Fechado</span>'
-          : '';
+          const status = item.open_now === true
+            ? '<span class="status-tag open" style="position:static;font-size:10.5px;padding:2px 8px">Aberto</span>'
+            : item.open_now === false
+            ? '<span class="status-tag closed" style="position:static;font-size:10.5px;padding:2px 8px">Fechado</span>'
+            : '';
 
-        const place = [item.neighborhood, item.city, item.country_code].filter(Boolean).join(' · ') || 'Localização não informada';
+          const place = [item.neighborhood, item.city, item.country_code].filter(Boolean).join(' · ') || 'Localização não informada';
 
-        const cuisinesHtml = (item.cuisines || [])
-          .slice(0, 3)
-          .map(c => `<span class="map-popup-tag">${escapeHtml(c)}</span>`)
-          .join('');
+          const cuisinesHtml = (item.cuisines || [])
+            .slice(0, 3)
+            .map(c => `<span class="map-popup-tag">${escapeHtml(c)}</span>`)
+            .join('');
 
-        return `
-          <div class="map-popup-card">
-            <div class="map-popup-cover">
-              ${coverHtml}
-              ${status ? `<div class="map-popup-badge">${status}</div>` : ''}
+          return `
+            <div class="map-popup-card">
+              <div class="map-popup-cover">
+                ${coverHtml}
+                ${status ? `<div class="map-popup-badge">${status}</div>` : ''}
+              </div>
+              <div class="map-popup-body">
+                <h4 class="map-popup-title">${escapeHtml(item.name)}</h4>
+                <p class="map-popup-place">📍 ${escapeHtml(place)}</p>
+                ${cuisinesHtml ? `<div class="map-popup-cuisines">${cuisinesHtml}</div>` : ''}
+                <a href="/detalhe.html?slug=${encodeURIComponent(item.slug)}" class="map-popup-btn">Ver detalhes →</a>
+              </div>
             </div>
-            <div class="map-popup-body">
-              <h4 class="map-popup-title">${escapeHtml(item.name)}</h4>
-              <p class="map-popup-place">📍 ${escapeHtml(place)}</p>
-              ${cuisinesHtml ? `<div class="map-popup-cuisines">${cuisinesHtml}</div>` : ''}
-              <a href="/detalhe.html?slug=${encodeURIComponent(item.slug)}" class="map-popup-btn">Ver detalhes →</a>
-            </div>
-          </div>
-        `;
-      }
-    });
+          `;
+        }
+      });
+    }
 
     setTimeout(() => globalMapComponent?.invalidateSize(), 250);
   } catch (err) {
