@@ -87,7 +87,9 @@ async function checkBiAuth() {
 function updateAuthUi() {
   const btn = $('biAuthBtn');
   if (!btn) return;
-  if (biUser) {
+  if (biUser?.is_temp_open) {
+    btn.textContent = 'Acesso aberto · Entrar';
+  } else if (biUser) {
     btn.textContent = `${biUser.name} (${biPermissions?.role || biUser.role_global}) · Sair`;
   } else {
     btn.textContent = 'Entrar no BI';
@@ -555,11 +557,11 @@ document.querySelectorAll('[data-export]').forEach(btn => {
 });
 
 $('biAuthBtn')?.addEventListener('click', async () => {
-  if (biUser) {
+  if (biUser && !biUser.is_temp_open) {
     await fetch('/api/analytics/auth/logout', { method: 'POST' });
     biUser = null;
     biPermissions = null;
-    updateAuthUi();
+    await checkBiAuth();
     loadBiActiveTab();
     return;
   }
