@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Booking Restaurantes — Cadastro</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/ingredient-table.css"><link rel="stylesheet" href="/restaurant-layout.css"><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIINfQ7VwP4O5cTn2BvYtQw1GWyZyXhC1hM=" crossorigin="">
+  <title>Booking Restaurantes — Cadastro</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/ingredient-table.css"><link rel="stylesheet" href="/restaurant-layout.css"><link rel="stylesheet" href="/components/restaurant-location-map.css"><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 </head>
 <body>
   <header class="topbar"><a class="brand" href="#"><span class="brand-mark">⌖</span><span>Booking <small>RESTAURANTES</small></span></a><div style="display:flex;gap:8px;align-items:center;"><a href="/pulse-operacao.html" class="button small" style="text-decoration:none;background:var(--copper);color:#fff;font-weight:750">📊 Pulse Operação ↗</a><a href="/fornecedores.html" class="button ghost small" style="text-decoration:none;display:inline-flex;align-items:center;gap:6px;"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>Fornecedores & Entregadores</span></a><button id="newRestaurant" class="button ghost">+ Novo</button></div></header>
@@ -15,7 +15,104 @@
         <div class="editor-head"><div><p class="eyebrow" id="formStatusEyebrow">RASCUNHO</p><h2 id="formTitle">Novo restaurante</h2></div><div class="actions"><button type="button" id="editRestaurant" class="text-button" hidden>Editar</button><button type="button" id="deleteRestaurant" class="text-button danger" hidden>Excluir</button></div></div>
         <section class="form-section"><div class="section-title"><div><h3>Imagens do local</h3><p class="help">Fachada, mesas montadas, estacionamento e outros ambientes. Até 10 imagens e 2 vídeos.</p></div><button type="button" class="button small" id="addLocationMedia">+ Adicionar mídia</button></div><div id="locationMediaGallery" class="media-gallery" aria-live="polite"></div></section>
         <section class="form-section"><h3>Informações essenciais</h3><div class="grid two"><label>Nome do restaurante*<input name="name" required placeholder="Ex.: Casa Assunção"></label><label>Razão social<input name="legal_name" placeholder="Opcional"></label><label>Telefone<input name="phone" placeholder="+595981000000"></label><label>Link de rede social<input name="social_url" type="url" placeholder="https://"></label><label>Faixa de preço<select name="price_range"><option value="">Não informado</option><option value="1">$</option><option value="2">$$</option><option value="3">$$$</option><option value="4">$$$$</option></select></label><label>Moeda<select name="currency_code"><option value="PYG">PYG — Guarani</option></select></label></div></section>
-        <section class="form-section"><h3>Localização</h3><div class="grid two"><label class="wide">Endereço<input name="address" placeholder="Rua, número e complemento"></label><label>Cidade<input name="city" placeholder="Ex.: Assunção"></label><label>Bairro<input name="neighborhood"></label><label>Latitude<input name="lat" type="number" step="any"></label><label>Longitude<input name="lng" type="number" step="any"></label><div class="map-location wide"><div class="map-heading"><div><h4>Localização no mapa</h4><p class="help">Use os botões para fixar o alfinete ou obter sua localização. Arraste o marcador para ajustar o ponto exato.</p></div><div class="map-actions"><button type="button" class="button small secondary" id="btnPinCenter">📍 Fixar alfinete</button><button type="button" class="button small secondary" id="btnPinLocation">🎯 Usar minha localização</button><button type="button" class="button small ghost danger" id="btnClearPin" style="display:none">🗑️ Limpar</button></div></div><div id="restaurantMap" role="application" aria-label="Mapa para definir a localização do restaurante"></div></div></div></section>
+        <section class="form-section" id="locationSection">
+          <div class="section-title">
+            <div>
+              <h3>Localização do estabelecimento</h3>
+              <p class="help">Posicione o marcador manualmente no mapa ou importe coordenadas / link do Google Maps. Confirme a localização antes de publicar.</p>
+            </div>
+            <span id="locationStatusBadge" class="location-status-badge status-unset" aria-live="polite">Localização não definida</span>
+          </div>
+
+          <div class="location-import-box">
+            <label for="locationImportInput">Cole um link do Google Maps ou informe as coordenadas
+              <div class="location-import-row">
+                <input id="locationImportInput" type="text" placeholder="Ex.: -25.290800, -57.579100 ou https://maps.app.goo.gl/..." autocomplete="off">
+                <button type="button" class="button secondary" id="btnImportLocation">Importar localização</button>
+              </div>
+            </label>
+            <p id="locationImportFeedback" class="help location-feedback" hidden></p>
+          </div>
+
+          <div class="map-location">
+            <div class="map-heading">
+              <div>
+                <h4>Mapa interativo</h4>
+                <p class="help">Clique ou toque no mapa para posicionar o marcador e arraste para ajustar o ponto exato.</p>
+              </div>
+              <div class="map-actions">
+                <button type="button" class="button small secondary" id="btnCenterMarker" hidden>⌖ Centralizar no marcador</button>
+                <button type="button" class="button small ghost danger" id="btnClearPin" hidden>🗑️ Limpar</button>
+              </div>
+            </div>
+            <div id="restaurantMap"></div>
+          </div>
+
+          <div class="grid two location-coords-grid">
+            <label>Latitude
+              <input name="lat" type="text" readonly placeholder="Não definida" aria-readonly="true">
+            </label>
+            <label>Longitude
+              <input name="lng" type="text" readonly placeholder="Não definida" aria-readonly="true">
+            </label>
+          </div>
+
+          <div class="location-confirm-bar">
+            <p id="locationConfirmHint" class="help">Posicione o marcador no mapa ou importe uma coordenada para confirmar a localização.</p>
+            <button type="button" class="button" id="btnConfirmLocation" disabled>Confirmar localização</button>
+          </div>
+
+          <div id="addressSuggestionBanner" class="location-suggestion-banner" hidden>
+            <div>
+              <strong>Novo endereço sugerido pela geocodificação</strong>
+              <p id="addressSuggestionPreview" class="help"></p>
+            </div>
+            <div class="location-suggestion-actions">
+              <button type="button" class="button small secondary" id="btnApplySuggestedAddress">Aplicar sugestão</button>
+              <button type="button" class="button small ghost" id="btnDismissSuggestedAddress">Manter meus dados</button>
+            </div>
+          </div>
+
+          <div class="grid two location-address-grid">
+            <label>País
+              <select name="country_code" id="countryCodeSelect">
+                <option value="">Selecione o país</option>
+              </select>
+              <input type="hidden" name="country">
+            </label>
+            <label>Estado, província ou departamento
+              <input name="administrative_area" placeholder="Ex.: Central, São Paulo, Buenos Aires">
+            </label>
+            <label>Cidade
+              <input name="city" placeholder="Ex.: Assunção">
+            </label>
+            <label>Distrito (quando aplicável)
+              <input name="district" placeholder="Opcional">
+            </label>
+            <label>Bairro
+              <input name="neighborhood" placeholder="Opcional">
+            </label>
+            <label>Rua ou avenida
+              <input name="street" placeholder="Nome da via">
+            </label>
+            <label>Número
+              <input name="street_number" placeholder="S/N se não houver">
+            </label>
+            <label>Complemento
+              <input name="address_complement" placeholder="Sala, loja, andar (opcional)">
+            </label>
+            <label>Código postal
+              <input name="postal_code" placeholder="Quando disponível">
+            </label>
+            <label>Ponto de referência
+              <input name="address_reference" placeholder="Próximo a... (opcional)">
+            </label>
+            <label class="wide">Endereço resumido / formatado
+              <input name="address" placeholder="Preenchido automaticamente ou ajustado manualmente">
+              <input type="hidden" name="formatted_address">
+            </label>
+          </div>
+        </section>
         <section class="form-section"><h3>Especialidades</h3><p class="help">Selecione uma ou mais opções que descrevam o restaurante.</p><div id="cuisineChoices" class="choice-grid"></div></section>
         <section class="form-section"><div class="section-title"><div><h3>Horários de funcionamento</h3><p class="help">Inclua quantos turnos forem necessários no mesmo dia.</p></div><button type="button" class="button small" data-add="hours">+ Adicionar turno</button></div><div id="hours" class="repeat-list"></div></section>
         <section class="form-section"><div class="section-title"><div><h3>Áreas e mesas</h3><p class="help">Cadastre uma área antes de incluir as mesas correspondentes.</p></div><button type="button" class="button small" data-add="areas">+ Área</button></div><div id="areas" class="repeat-list"></div><div class="section-title nested"><div><h4>Layout</h4><p class="help">Clique em uma posição do layout para escolher e inserir uma mesa.</p></div><button type="button" class="button small" id="addRestaurantLayout">+ Layout</button></div><div id="restaurantLayout" class="restaurant-layout" aria-live="polite"></div><div class="section-title nested"><h4>Tipos de Mesas</h4></div><div id="tableTypes" class="table-types" aria-label="Tipos de mesas disponíveis"></div><div class="section-title nested"><h4>Mesas</h4><button type="button" class="button small" data-add="tables">+ Mesa</button></div><div id="tables" class="repeat-list"></div></section>

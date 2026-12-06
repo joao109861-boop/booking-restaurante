@@ -7,6 +7,7 @@
   <meta name="description" content="Descubra restaurantes publicados por nome, cidade, bairro, especialidade e distância.">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/principal.css">
+  <link rel="stylesheet" href="/components/restaurant-location-map.css">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 </head>
 <body class="discover">
@@ -42,7 +43,16 @@
             <option value="open_now">Aberto agora</option>
           </select>
         </label>
-        <button type="button" id="nearMe" class="button secondary near-me" aria-pressed="false">⌖ Perto de mim</button>
+        <div class="near-me-group">
+          <button type="button" id="nearMe" class="button secondary near-me" aria-pressed="false">⌖ Perto de mim</button>
+          <select id="filterRadius" aria-label="Raio de distância em linha reta" hidden>
+            <option value="">Qualquer distância</option>
+            <option value="1">Até 1 km</option>
+            <option value="3">Até 3 km</option>
+            <option value="5">Até 5 km</option>
+            <option value="10">Até 10 km</option>
+          </select>
+        </div>
       </div>
       <div id="cuisineChips" class="chips" role="group" aria-label="Filtrar por especialidade"></div>
     </section>
