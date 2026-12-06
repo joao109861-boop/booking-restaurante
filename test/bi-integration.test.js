@@ -41,6 +41,9 @@ async function callApi(method, url, bodyObj = null, headers = {}) {
 }
 
 test('Booking BI Integração: RBAC, Multi-Tenant e Cenários Críticos', async () => {
+  const prevAuthFlag = process.env.BI_AUTH_REQUIRED;
+  process.env.BI_AUTH_REQUIRED = 'true';
+
   // Garante inicialização do schema
   await callApi('GET', '/api/health');
 
@@ -249,7 +252,17 @@ test('Booking BI Integração: RBAC, Multi-Tenant e Cenários Críticos', async 
     const expPdf = await callApi('GET', `/api/analytics/export?restaurant_id=${restAId}&module=financial&format=pdf`, null, ownerAuth);
     assert.equal(expPdf.status, 200);
     assert.ok(expPdf.text.startsWith('%PDF-1.4'));
+
+    // Valida acesso aberto temporário quando BI_AUTH_REQUIRED não está 'true'
+    process.env.BI_AUTH_REQUIRED = 'false';
+    const openOv = await callApi('GET', `/api/analytics/overview?restaurant_id=${restAId}&period=30d`);
+    assert.equal(openOv.status, 200);
+    const openMe = await callApi('GET', `/api/analytics/auth/me?restaurant_id=${restAId}`);
+    assert.equal(openMe.status, 200);
+    assert.equal(openMe.json.temp_open_access, true);
   } finally {
+    if (prevAuthFlag === undefined) delete process.env.BI_AUTH_REQUIRED;
+    else process.env.BI_AUTH_REQUIRED = prevAuthFlag;
     db.prepare('DELETE FROM restaurants WHERE id IN (?, ?)').run(restAId, restBId);
     db.prepare('DELETE FROM users WHERE email IN (?, ?)').run(ownerEmail, waiterEmail);
   }
