@@ -24,12 +24,109 @@
       <a href="/recepcao.html" class="button ghost small" target="_blank">Recepção / Salão ↗</a>
       <a href="/kds.html" class="button ghost small" target="_blank">Cozinha KDS ↗</a>
       <a href="/index.html" class="button ghost small" target="_blank">Painel Admin ↗</a>
+      <div class="bi-export-group" id="biExportGroup">
+        <button type="button" class="button ghost small" data-export="csv" title="Exportar CSV">CSV</button>
+        <button type="button" class="button ghost small" data-export="xlsx" title="Exportar Excel">XLSX</button>
+        <button type="button" class="button ghost small" data-export="pdf" title="Exportar PDF">PDF</button>
+      </div>
+      <button type="button" id="biAuthBtn" class="button secondary small">Entrar no BI</button>
     </div>
   </header>
 
   <main class="pulse-main">
     <div id="notice" role="status" aria-live="polite"></div>
 
+    <!-- Navegação de Abas do Booking BI -->
+    <nav class="bi-tabs-bar" id="biTabsBar" role="tablist" aria-label="Módulos Booking Business Intelligence">
+      <button type="button" class="bi-tab active" data-tab="overview" role="tab" aria-selected="true">Visão Geral &amp; Pulse</button>
+      <button type="button" class="bi-tab" data-tab="financial" role="tab" aria-selected="false">Financeiro</button>
+      <button type="button" class="bi-tab" data-tab="tables" role="tab" aria-selected="false">Mesas</button>
+      <button type="button" class="bi-tab" data-tab="waiters" role="tab" aria-selected="false">Garçons</button>
+      <button type="button" class="bi-tab" data-tab="reservations" role="tab" aria-selected="false">Reservas &amp; Conversão</button>
+      <button type="button" class="bi-tab" data-tab="digital" role="tab" aria-selected="false">Digital Analytics</button>
+      <button type="button" class="bi-tab" data-tab="menu" role="tab" aria-selected="false">Menu Analytics</button>
+      <span class="bi-tab-future" title="Módulos futuros preparados na arquitetura">KDS · Compras · Clientes · Mkt · IA (Em breve)</span>
+    </nav>
+
+    <!-- Barra Global de Filtros Combináveis do Booking BI -->
+    <section class="bi-filters-bar" id="biFiltersBar" aria-label="Filtros analíticos combináveis">
+      <div class="bi-filter-row">
+        <label>Período
+          <select id="biFilterPeriod">
+            <option value="today">Hoje</option>
+            <option value="yesterday">Ontem</option>
+            <option value="7d">Últimos 7 dias</option>
+            <option value="15d">Últimos 15 dias</option>
+            <option value="30d" selected>Últimos 30 dias</option>
+            <option value="90d">Últimos 90 dias</option>
+            <option value="current_month">Mês atual</option>
+            <option value="previous_month">Mês anterior</option>
+            <option value="current_year">Ano atual</option>
+            <option value="custom">Personalizado</option>
+          </select>
+        </label>
+        <label id="biCustomDatesWrap" hidden>De / Até
+          <span class="bi-inline-dates">
+            <input type="date" id="biFilterStart">
+            <input type="date" id="biFilterEnd">
+          </span>
+        </label>
+        <label>Comparar com
+          <select id="biFilterCompare">
+            <option value="prev_period">Período anterior equivalente</option>
+            <option value="prev_weekday">Mesmo dia semana anterior</option>
+            <option value="prev_month">Mesmo período mês anterior</option>
+            <option value="prev_year">Mesmo período ano anterior</option>
+            <option value="none">Sem comparação</option>
+          </select>
+        </label>
+        <label>Dia semana
+          <select id="biFilterWeekday">
+            <option value="">Todos</option>
+            <option value="1">Segunda</option><option value="2">Terça</option><option value="3">Quarta</option>
+            <option value="4">Quinta</option><option value="5">Sexta</option><option value="6">Sábado</option><option value="7">Domingo</option>
+          </select>
+        </label>
+        <label>Ambiente
+          <select id="biFilterArea"><option value="">Todos</option></select>
+        </label>
+        <label>Mesa
+          <select id="biFilterTable"><option value="">Todas</option></select>
+        </label>
+        <label>Garçom
+          <select id="biFilterWaiter"><option value="">Todos</option></select>
+        </label>
+        <label>Categoria
+          <select id="biFilterCategory"><option value="">Todas</option></select>
+        </label>
+        <label>Produto
+          <select id="biFilterProduct"><option value="">Todos</option></select>
+        </label>
+        <label>Canal
+          <select id="biFilterChannel">
+            <option value="">Todos</option>
+            <option value="dine_in">Presencial</option>
+            <option value="reservation">Reserva</option>
+            <option value="delivery">Delivery</option>
+            <option value="takeout">Retirada</option>
+          </select>
+        </label>
+        <label>Pagamento
+          <select id="biFilterPayment">
+            <option value="">Todos</option>
+            <option value="card">Cartão</option>
+            <option value="pix">PIX / QR</option>
+            <option value="cash">Dinheiro</option>
+          </select>
+        </label>
+        <div class="bi-filter-actions">
+          <button type="button" id="biApplyFiltersBtn" class="button secondary small">Aplicar Filtros</button>
+          <button type="button" id="biResetFiltersBtn" class="button ghost small">Limpar</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="biTabOverview" class="bi-tab-panel active">
     <!-- Header Operacional -->
     <section class="pulse-hero">
       <div class="pulse-hero-info">
@@ -211,7 +308,62 @@
         </div>
       </form>
     </section>
+
+    <!-- Suplementação Executiva do Booking BI na Aba Visão Geral -->
+    <section id="biOverviewExec" class="bi-exec-section"></section>
+    <section id="biAlertsCenter" class="bi-alerts-section"></section>
+    <section id="biFeatureFlagsPanel" class="settings-panel" hidden>
+      <div class="settings-head">
+        <div>
+          <h2>Módulos Habilitados — Booking BI</h2>
+          <p class="help">Ative ou desative módulos analíticos individualmente para este estabelecimento.</p>
+        </div>
+      </div>
+      <div id="biFlagsGrid" class="bi-flags-grid"></div>
+    </section>
+    </div> <!-- fim #biTabOverview -->
+
+    <!-- Abas dos Módulos 01 a 06 -->
+    <section id="biTabFinancial" class="bi-tab-panel" hidden></section>
+    <section id="biTabTables" class="bi-tab-panel" hidden></section>
+    <section id="biTabWaiters" class="bi-tab-panel" hidden></section>
+    <section id="biTabReservations" class="bi-tab-panel" hidden></section>
+    <section id="biTabDigital" class="bi-tab-panel" hidden></section>
+    <section id="biTabMenu" class="bi-tab-panel" hidden></section>
   </main>
+
+  <!-- Modal de Login Booking BI -->
+  <div id="biAuthModal" class="bi-modal" hidden role="dialog" aria-modal="true" aria-labelledby="biAuthModalTitle">
+    <div class="bi-modal-card">
+      <div class="bi-modal-head">
+        <h3 id="biAuthModalTitle">Acesso ao Booking Business Intelligence</h3>
+        <button type="button" id="biCloseAuthModal" class="button ghost small">✕</button>
+      </div>
+      <p class="help">Entre com suas credenciais para visualizar indicadores financeiros, operacionais e gerenciais isolados por estabelecimento.</p>
+      <form id="biLoginForm" class="bi-login-form">
+        <label>E-mail
+          <input type="email" id="biLoginEmail" required placeholder="admin@bookingrestaurantes.local">
+        </label>
+        <label>Senha
+          <input type="password" id="biLoginPassword" required placeholder="••••••••">
+        </label>
+        <div class="bi-login-actions">
+          <button type="submit" class="button secondary">Entrar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal / Gaveta de Drill-Down -->
+  <div id="biDrillModal" class="bi-modal" hidden role="dialog" aria-modal="true" aria-labelledby="biDrillTitle">
+    <div class="bi-modal-card bi-modal-wide">
+      <div class="bi-modal-head">
+        <h3 id="biDrillTitle">Detalhamento de Registros (Drill-Down)</h3>
+        <button type="button" id="biCloseDrillModal" class="button ghost small">✕</button>
+      </div>
+      <div id="biDrillBody" class="bi-table-wrap"></div>
+    </div>
+  </div>
 
   <script src="/pulse-operacao.js" type="module"></script>
 </body>

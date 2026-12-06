@@ -1,8 +1,28 @@
+import {
+  renderOverviewSupplement,
+  renderFinancialTab,
+  renderTablesTab,
+  renderWaitersTab,
+  renderReservationsTab,
+  renderDigitalTab,
+  renderMenuTab
+} from './bi-modules.js';
+import { escapeHtml } from './bi-charts.js';
+
 const $ = id => document.getElementById(id);
 
 let currentRestaurantId = null;
 let currentPeriod = 'today';
 let refreshTimer = null;
+
+// Estado do Booking BI
+let biActiveTab = 'overview';
+let biUser = null;
+let biPermissions = null;
+let biTableLayer = 'financial';
+let biWaiterSort = 'revenue';
+let biMenuSort = 'revenue';
+let biMenuDir = 'desc';
 
 function notice(message, isError = false) {
   const box = $('notice');
@@ -13,7 +33,64 @@ function notice(message, isError = false) {
     elNotice.className = `notice ${isError ? 'error' : ''}`;
     elNotice.textContent = message;
     box.append(elNotice);
-    setTimeout(() => { elNotice.remove(); }, 4000);
+    setTimeout(() => { elNotice.remove(); }, 4500);
+  }
+}
+
+function getBiFilterParams() {
+  const p = new URLSearchParams();
+  if (currentRestaurantId) p.set('restaurant_id', currentRestaurantId);
+  const period = $('biFilterPeriod')?.value || '30d';
+  p.set('period', period);
+  if (period === 'custom') {
+    if ($('biFilterStart')?.value) p.set('start_date', $('biFilterStart').value);
+    if ($('biFilterEnd')?.value) p.set('end_date', $('biFilterEnd').value);
+  }
+  const map = [
+    ['compare', 'biFilterCompare'],
+    ['weekday', 'biFilterWeekday'],
+    ['area_id', 'biFilterArea'],
+    ['table_id', 'biFilterTable'],
+    ['waiter_id', 'biFilterWaiter'],
+    ['category_id', 'biFilterCategory'],
+    ['product_id', 'biFilterProduct'],
+    ['channel', 'biFilterChannel'],
+    ['payment_method', 'biFilterPayment']
+  ];
+  for (const [key, id] of map) {
+    const val = $(id)?.value;
+    if (val) p.set(key, val);
+  }
+  return p;
+}
+
+async function checkBiAuth() {
+  try {
+    const q = currentRestaurantId ? `?restaurant_id=${encodeURIComponent(currentRestaurantId)}` : '';
+    const res = await fetch(`/api/analytics/auth/me${q}`);
+    if (!res.ok) {
+      biUser = null;
+      biPermissions = null;
+      updateAuthUi();
+      return false;
+    }
+    const data = await res.json();
+    biUser = data.user;
+    biPermissions = data.permissions;
+    updateAuthUi();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function updateAuthUi() {
+  const btn = $('biAuthBtn');
+  if (!btn) return;
+  if (biUser) {
+    btn.textContent = `${biUser.name} (${biPermissions?.role || biUser.role_global}) · Sair`;
+  } else {
+    btn.textContent = 'Entrar no BI';
   }
 }
 
@@ -48,17 +125,21 @@ async function loadRestaurants() {
       if (recLnk && currentRestaurantId) recLnk.href = `/recepcao.html?restaurant_id=${encodeURIComponent(currentRestaurantId)}`;
     }
 
-    select.addEventListener('change', () => {
+    select.addEventListener('change', async () => {
       currentRestaurantId = select.value;
       updateTopLinks();
       loadOperationalData();
       loadSettings();
+      await checkBiAuth();
+      loadBiActiveTab();
     });
 
     if (currentRestaurantId) {
       updateTopLinks();
       loadOperationalData();
       loadSettings();
+      await checkBiAuth();
+      loadBiActiveTab();
     }
   } catch (err) {
     console.error('Erro ao listar restaurantes:', err);
@@ -86,12 +167,10 @@ function renderDashboard(data) {
   const pulse = data.current_pulse;
   const kpis = data.kpis;
 
-  // Header
   $('restNameHeading').textContent = `Restaurant Pulse — ${rest.name}`;
   $('restSubtitle').textContent = `Movimento gastronômico em tempo real · Salão com ${kpis.total_mesas} mesas operacionais.`;
   $('liveText').textContent = `Ao vivo (${pulse.last_updated})`;
 
-  // KPI 1: IOD Atual
   $('kpiIodAtualVal').textContent = `${kpis.iod_atual}%`;
   $('kpiIodAtualVal').style.color = pulse.color;
   $('kpiIodAtualSub').textContent = `${kpis.mesas_ocupadas} de ${kpis.total_mesas} mesas ocupadas agora`;
@@ -102,47 +181,48 @@ function renderDashboard(data) {
   $('kpiIodAtualBar').style.width = `${Math.max(4, Math.min(100, kpis.iod_atual))}%`;
   $('kpiIodAtualBar').style.backgroundColor = pulse.color;
 
-  // KPI 2: IOD Projetado
   $('kpiIodProjetadoVal').textContent = `${kpis.iod_projetado}%`;
   $('kpiIodProjetadoSub').textContent = `${kpis.mesas_reservadas} mesas reservadas/comprometidas`;
   $('kpiIodProjetadoBadge').textContent = kpis.iod_projetado > 80 ? 'Alta demanda' : (kpis.iod_projetado > 50 ? 'Intenso' : 'Normal');
   $('kpiIodProjetadoBar').style.width = `${Math.max(4, Math.min(100, kpis.iod_projetado))}%`;
   $('kpiIodProjetadoBar').style.backgroundColor = kpis.iod_projetado > 80 ? '#7c3aed' : (kpis.iod_projetado > 50 ? '#dc2626' : '#d97706');
 
-  // KPI 3: Mesas Livres
   $('kpiMesasLivresVal').textContent = kpis.mesas_disponiveis;
   $('kpiMesasLivresSub').textContent = `${kpis.mesas_disponiveis} mesas prontas para novo cliente`;
   $('kpiScarcityMessage').textContent = `Status: ${pulse.scarcity_message}`;
   $('kpiScarcityMessage').className = `kpi-hint ${pulse.scarcity_level || 'available'}`;
 
-  // KPI 4: IPR
-  $('kpiIprScoreVal').textContent = `${kpis.ipr_score}/100`;
+  $('kpiIprScoreVal').textContent = kpis.ipr_score !== null ? `${kpis.ipr_score}/100` : 'Indisponível';
   $('kpiIprBadge').textContent = pulse.ipr_badge || '⭐ Ativo';
 
-  // Métricas Secundárias
-  $('statDuration').textContent = `${kpis.tempo_medio_permanencia_min} min`;
+  $('statDuration').textContent = kpis.tempo_medio_permanencia_min !== null ? `${kpis.tempo_medio_permanencia_min} min` : 'Indisponível';
   $('statBuffer').textContent = `${kpis.tempo_preparacao_mesas_min} min`;
-  $('statNoShow').textContent = `${kpis.taxa_no_show_percent}%`;
-  $('statAccuracy').textContent = `${kpis.precisao_previsao_percent}%`;
+  $('statNoShow').textContent = kpis.taxa_no_show_percent !== null ? `${kpis.taxa_no_show_percent}%` : 'Indisponível';
+  $('statAccuracy').textContent = kpis.precisao_previsao_percent !== null ? `${kpis.precisao_previsao_percent}%` : 'Indisponível';
 
-  // Curva Horária
   renderHourlyChart(data.hourly_curve || []);
 
-  // Picos
   const peakList = $('peakList');
   peakList.replaceChildren();
-  for (const peak of (data.peak_hours || [])) {
-    const item = document.createElement('div');
-    item.className = 'peak-item';
-    item.innerHTML = `<span>🕒 ${peak}</span> <span class="tag">Pico de Demanda</span>`;
-    peakList.append(item);
+  const peaks = data.peak_hours || [];
+  if (peaks.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'peak-item';
+    empty.textContent = 'Sem picos registrados no período selecionado.';
+    peakList.append(empty);
+  } else {
+    for (const peak of peaks) {
+      const item = document.createElement('div');
+      item.className = 'peak-item';
+      item.innerHTML = `<span>🕒 ${escapeHtml(peak)}</span> <span class="tag">Pico de Demanda</span>`;
+      peakList.append(item);
+    }
   }
 }
 
 function renderHourlyChart(curve) {
   const container = $('hourlyChartContainer');
   container.replaceChildren();
-
   const maxVal = 100;
 
   for (const point of curve) {
@@ -215,7 +295,225 @@ async function saveSettings() {
   }
 }
 
-// Períodos (Hoje, Semana, Mês)
+// --- BOOKING BI CONTROLLER ---
+function populateSelect(el, items, valueKey, labelKey, defaultLabel) {
+  if (!el) return;
+  const prev = el.value;
+  el.replaceChildren();
+  const def = document.createElement('option');
+  def.value = '';
+  def.textContent = defaultLabel;
+  el.append(def);
+  for (const it of (items || [])) {
+    const opt = document.createElement('option');
+    opt.value = it[valueKey];
+    opt.textContent = it[labelKey];
+    el.append(opt);
+  }
+  if (prev) el.value = prev;
+}
+
+function applyFeatureFlagsAndPermissions(flags = [], perms = {}) {
+  const flagMap = new Map(flags.map(f => [f.module_key, Number(f.enabled) === 1]));
+  document.querySelectorAll('.bi-tab').forEach(btn => {
+    const tab = btn.dataset.tab;
+    if (tab === 'overview') return;
+    const modEnabled = flagMap.has(tab) ? flagMap.get(tab) : true;
+    const roleAllowed = !perms?.modules || perms.modules.includes(tab);
+    btn.disabled = !(modEnabled && roleAllowed);
+    btn.title = !modEnabled ? 'Módulo desabilitado para este estabelecimento' : (!roleAllowed ? 'Restrito ao seu perfil' : '');
+  });
+
+  const flagsPanel = $('biFeatureFlagsPanel');
+  const flagsGrid = $('biFlagsGrid');
+  if (flagsPanel && flagsGrid && perms?.canManageFeatureFlags) {
+    flagsPanel.hidden = false;
+    flagsGrid.innerHTML = flags.map(f => `
+      <label class="bi-flag-item">
+        <input type="checkbox" data-flag-key="${escapeHtml(f.module_key)}" ${Number(f.enabled) === 1 ? 'checked' : ''}>
+        <span>${escapeHtml(f.module_key)} <small>(${escapeHtml(f.plan_code)})</small></span>
+      </label>
+    `).join('');
+    flagsGrid.querySelectorAll('input[data-flag-key]').forEach(chk => {
+      chk.addEventListener('change', async () => {
+        await fetch(`/api/analytics/feature-flags?restaurant_id=${encodeURIComponent(currentRestaurantId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ module_key: chk.dataset.flagKey, enabled: chk.checked })
+        });
+        notice(`Módulo ${chk.dataset.flagKey} ${chk.checked ? 'habilitado' : 'desabilitado'}.`);
+        loadBiActiveTab();
+      });
+    });
+  } else if (flagsPanel) {
+    flagsPanel.hidden = true;
+  }
+}
+
+async function openDrilldown(metric, entityId = null) {
+  const modal = $('biDrillModal');
+  const bodyEl = $('biDrillBody');
+  if (!modal || !bodyEl) return;
+  modal.hidden = false;
+  bodyEl.innerHTML = '<p>Carregando registros...</p>';
+
+  const p = getBiFilterParams();
+  p.set('metric', metric);
+  if (entityId) p.set('entity_id', entityId);
+
+  const res = await fetch(`/api/analytics/drilldown?${p.toString()}`);
+  if (!res.ok) {
+    bodyEl.innerHTML = '<p class="notice error">Sem permissão ou erro ao carregar detalhamento.</p>';
+    return;
+  }
+  const data = await res.json();
+  const rows = data.rows || [];
+  if (rows.length === 0) {
+    bodyEl.innerHTML = '<p class="bi-empty">Nenhum registro encontrado para os filtros selecionados.</p>';
+    return;
+  }
+  const cols = Object.keys(rows[0]);
+  bodyEl.innerHTML = `
+    <table class="bi-data-table">
+      <thead><tr>${cols.map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
+      <tbody>${rows.map(r => `<tr>${cols.map(c => `<td>${escapeHtml(r[c] ?? '—')}</td>`).join('')}</tr>`).join('')}</tbody>
+    </table>`;
+}
+
+function switchBiTab(tabName) {
+  biActiveTab = tabName;
+  document.querySelectorAll('.bi-tab').forEach(b => {
+    const active = b.dataset.tab === tabName;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+
+  const mapPanels = {
+    overview: 'biTabOverview',
+    financial: 'biTabFinancial',
+    tables: 'biTabTables',
+    waiters: 'biTabWaiters',
+    reservations: 'biTabReservations',
+    digital: 'biTabDigital',
+    menu: 'biTabMenu'
+  };
+  for (const [k, id] of Object.entries(mapPanels)) {
+    const el = $(id);
+    if (el) {
+      el.hidden = k !== tabName;
+      el.classList.toggle('active', k === tabName);
+    }
+  }
+  loadBiActiveTab();
+}
+
+async function postBiJson(url, payload, successMsg) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...payload, restaurant_id: currentRestaurantId })
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    notice(out.error || 'Falha ao salvar registro.', true);
+    return;
+  }
+  notice(successMsg);
+  loadBiActiveTab();
+}
+
+async function loadBiActiveTab() {
+  if (!currentRestaurantId) return;
+  if (!biUser) {
+    const execEl = $('biOverviewExec');
+    const alertsEl = $('biAlertsCenter');
+    if (execEl) {
+      execEl.innerHTML = `<div class="bi-panel"><div class="bi-panel-head"><h3>🔐 Booking Business Intelligence</h3><button type="button" class="button secondary small" id="biInlineLoginBtn">Fazer login para acessar os 6 módulos</button></div><p class="help">O acesso aos indicadores financeiros, mesas, garçons, reservas, digital e engenharia de cardápio requer autenticação.</p></div>`;
+      $('biInlineLoginBtn')?.addEventListener('click', () => { $('biAuthModal').hidden = false; });
+    }
+    if (alertsEl) alertsEl.innerHTML = '';
+    return;
+  }
+
+  const params = getBiFilterParams();
+  const endpointMap = {
+    overview: '/api/analytics/overview',
+    financial: '/api/analytics/financial',
+    tables: '/api/analytics/tables',
+    waiters: '/api/analytics/waiters',
+    reservations: '/api/analytics/reservations',
+    digital: '/api/analytics/digital',
+    menu: '/api/analytics/menu'
+  };
+  const endpoint = endpointMap[biActiveTab] || '/api/analytics/overview';
+
+  try {
+    const res = await fetch(`${endpoint}?${params.toString()}`);
+    if (res.status === 401) {
+      biUser = null;
+      updateAuthUi();
+      return;
+    }
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      const targetPanel = $(`biTab${biActiveTab.charAt(0).toUpperCase() + biActiveTab.slice(1)}`);
+      if (targetPanel && biActiveTab !== 'overview') {
+        targetPanel.innerHTML = `<div class="bi-panel"><p class="notice error">${escapeHtml(err.error || 'Acesso restrito ou módulo desabilitado.')}</p></div>`;
+      }
+      return;
+    }
+
+    const data = await res.json();
+    if (biActiveTab === 'overview') {
+      if (data.filter_options) {
+        populateSelect($('biFilterArea'), data.filter_options.areas, 'id', 'name', 'Todos');
+        populateSelect($('biFilterTable'), data.filter_options.tables, 'id', 'table_code', 'Todas');
+        populateSelect($('biFilterWaiter'), data.filter_options.waiters, 'id', 'name', 'Todos');
+        populateSelect($('biFilterCategory'), data.filter_options.categories, 'id', 'name', 'Todas');
+        populateSelect($('biFilterProduct'), data.filter_options.products, 'id', 'name', 'Todos');
+      }
+      if (data.feature_flags) applyFeatureFlagsAndPermissions(data.feature_flags, data.permissions);
+      renderOverviewSupplement(data, switchBiTab, openDrilldown);
+    } else if (biActiveTab === 'financial') {
+      renderFinancialTab($('biTabFinancial'), data, {
+        onDrilldown: openDrilldown,
+        onSaveGoal: form => postBiJson('/api/analytics/goals', { ...form, kind: 'financial' }, 'Meta financeira salva!'),
+        onSaveCost: form => postBiJson('/api/analytics/costs', form, 'Custo/taxa registrado!'),
+        onOperatingSession: form => postBiJson('/api/analytics/operating-sessions', form, 'Turno efetivo registrado!')
+      });
+    } else if (biActiveTab === 'tables') {
+      renderTablesTab($('biTabTables'), data, {
+        currentLayer: biTableLayer,
+        onLayerChange: layer => { biTableLayer = layer; loadBiActiveTab(); },
+        onDrilldown: openDrilldown,
+        onSaveTableGoal: form => postBiJson('/api/analytics/goals', { ...form, kind: 'table' }, 'Regra de meta de mesa salva!')
+      });
+    } else if (biActiveTab === 'waiters') {
+      renderWaitersTab($('biTabWaiters'), data, {
+        sortBy: biWaiterSort,
+        onSortChange: sort => { biWaiterSort = sort; loadBiActiveTab(); },
+        onDrilldown: openDrilldown,
+        onSaveWaiter: form => postBiJson('/api/analytics/waiters-manage', form, 'Garçom salvo com sucesso!'),
+        onSaveCommissionRule: form => postBiJson('/api/analytics/commissions', form, 'Regra de comissão criada!')
+      });
+    } else if (biActiveTab === 'reservations') {
+      renderReservationsTab($('biTabReservations'), data, { onDrilldown: openDrilldown });
+    } else if (biActiveTab === 'digital') {
+      renderDigitalTab($('biTabDigital'), data, { onDrilldown: openDrilldown });
+    } else if (biActiveTab === 'menu') {
+      renderMenuTab($('biTabMenu'), data, {
+        sortBy: biMenuSort,
+        sortDir: biMenuDir,
+        onSortChange: (col, dir) => { biMenuSort = col; biMenuDir = dir; loadBiActiveTab(); },
+        onDrilldown: openDrilldown
+      });
+    }
+  } catch (err) {
+    console.error('Erro ao carregar módulo BI:', err);
+  }
+}
+
+// --- LISTENERS DE EVENTOS ---
 document.querySelectorAll('.period-btn').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.period-btn').forEach(b => b.classList.remove('active'));
@@ -223,6 +521,73 @@ document.querySelectorAll('.period-btn').forEach(btn => {
     currentPeriod = btn.dataset.period;
     loadOperationalData();
   });
+});
+
+document.querySelectorAll('.bi-tab').forEach(btn => {
+  btn.addEventListener('click', () => switchBiTab(btn.dataset.tab));
+});
+
+$('biFilterPeriod')?.addEventListener('change', e => {
+  if ($('biCustomDatesWrap')) $('biCustomDatesWrap').hidden = e.target.value !== 'custom';
+});
+
+$('biApplyFiltersBtn')?.addEventListener('click', loadBiActiveTab);
+$('biResetFiltersBtn')?.addEventListener('click', () => {
+  $('biFilterPeriod').value = '30d';
+  if ($('biCustomDatesWrap')) $('biCustomDatesWrap').hidden = true;
+  ['biFilterWeekday', 'biFilterArea', 'biFilterTable', 'biFilterWaiter', 'biFilterCategory', 'biFilterProduct', 'biFilterChannel', 'biFilterPayment'].forEach(id => {
+    if ($(id)) $(id).value = '';
+  });
+  loadBiActiveTab();
+});
+
+document.querySelectorAll('[data-export]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    if (!biUser) {
+      $('biAuthModal').hidden = false;
+      return;
+    }
+    const p = getBiFilterParams();
+    p.set('module', biActiveTab);
+    p.set('format', btn.dataset.export);
+    window.open(`/api/analytics/export?${p.toString()}`, '_blank');
+  });
+});
+
+$('biAuthBtn')?.addEventListener('click', async () => {
+  if (biUser) {
+    await fetch('/api/analytics/auth/logout', { method: 'POST' });
+    biUser = null;
+    biPermissions = null;
+    updateAuthUi();
+    loadBiActiveTab();
+    return;
+  }
+  $('biAuthModal').hidden = false;
+});
+
+$('biCloseAuthModal')?.addEventListener('click', () => { $('biAuthModal').hidden = true; });
+$('biCloseDrillModal')?.addEventListener('click', () => { $('biDrillModal').hidden = true; });
+
+$('biLoginForm')?.addEventListener('submit', async e => {
+  e.preventDefault();
+  const res = await fetch('/api/analytics/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: $('biLoginEmail').value,
+      password: $('biLoginPassword').value
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    notice(data.error || 'Falha no login.', true);
+    return;
+  }
+  $('biAuthModal').hidden = true;
+  await checkBiAuth();
+  loadBiActiveTab();
+  notice('Sessão iniciada no Booking BI!');
 });
 
 $('btnSaveSettings')?.addEventListener('click', saveSettings);
@@ -234,4 +599,3 @@ refreshTimer = setInterval(() => {
 }, 30000);
 
 loadRestaurants();
-
