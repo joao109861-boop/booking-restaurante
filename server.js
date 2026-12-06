@@ -7,6 +7,11 @@ import { randomUUID } from 'node:crypto';
 import { createDatabase } from './db-adapter.js';
 import { ingredientCatalogSeed } from './ingredient-catalog-seed.js';
 import { defaultInclusionItems, drinksCategoriesData } from './drinks-catalog-seed.js';
+import { SUPPORTED_COUNTRIES } from './lib/geolocation/countries.js';
+import { calculateDistanceKm, getBoundingBox, isValidCoordinatePair, parseNumericCoordinate } from './lib/geolocation/distance.js';
+import { parseLocationInput } from './lib/geolocation/location-parser.js';
+import { GeoapifyProvider } from './lib/geolocation/geoapify-provider.js';
+import { checkRateLimit, reverseGeocodeWithCache, validateAndPrepareLocation } from './lib/geolocation/service.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 let db = null;
@@ -679,7 +684,7 @@ async function validateReferences(p) {
   for (const group of p.optionGroups || []) if (!categoryIds.has(group.category_id)) throw new Error('Cada grupo de opções precisa estar vinculado a uma categoria de produto.');
   for (const value of p.optionValues || []) if (!optionGroupIds.has(value.group_id)) throw new Error('Cada opção precisa pertencer a um grupo cadastrado.');
 }
-function normalizeRestaurant(r) {
+function normalizeRestaurant(r, existing = null) {
   const value = {...r};
   for (const key of ['legal_name','phone','social_url','address','city','neighborhood','lat','lng','price_range']) if (value[key] === '') value[key] = null;
   value.name = String(value.name || '').trim(); value.slug = slugify(value.slug || value.name);
@@ -690,8 +695,8 @@ function normalizeRestaurant(r) {
   if (!value.name || !value.slug) throw new Error('Informe o nome do restaurante para publicar.');
   if (value.phone && !/^\+[1-9]\d{7,14}$/.test(value.phone.replace(/[\s()-]/g,''))) throw new Error('Telefone deve estar no padrão internacional, por exemplo +595981000000.');
   if (value.social_url && !/^https?:\/\//.test(value.social_url)) throw new Error('O link social deve começar com http:// ou https://.');
-  for (const key of ['lat','lng']) if (value[key] !== '' && value[key] != null && !Number.isFinite(Number(value[key]))) throw new Error('Coordenadas inválidas.');
-  return value;
+  const locationData = validateAndPrepareLocation(value, existing);
+  return { ...value, ...locationData };
 }
 async function profile(id) {
   const restaurant = await db.prepare('SELECT * FROM restaurants WHERE id=?').get(id); if (!restaurant) return null;
@@ -702,11 +707,16 @@ async function profile(id) {
 }
 function completeness(p) {
   const missing=[]; const r=p.restaurant;
-  if (!r.phone) missing.push('contato'); if (!r.address) missing.push('localização'); if (!p.cuisines.length) missing.push('especialidade'); if (!p.hours.length) missing.push('horários'); if (!p.tables.length) missing.push('mesas'); if (!p.products.length) missing.push('cardápio');
+  if (!r.phone) missing.push('contato');
+  if (!r.address && !r.formatted_address && !r.city) missing.push('localização');
+  else if (r.lat != null && r.lng != null && !r.location_confirmed) missing.push('confirmação de localização');
+  if (!p.cuisines.length) missing.push('especialidade'); if (!p.hours.length) missing.push('horários'); if (!p.tables.length) missing.push('mesas'); if (!p.products.length) missing.push('cardápio');
   return missing;
 }
 async function upsertAll(p, id) {
-  const r=normalizeRestaurant(p.restaurant || {}); const existing=id ? await db.prepare('SELECT id FROM restaurants WHERE id=?').get(id) : null; const restaurantId=existing ? id : randomUUID();
+  const existing=id ? await db.prepare('SELECT * FROM restaurants WHERE id=?').get(id) : null;
+  const r=normalizeRestaurant(p.restaurant || {}, existing);
+  const restaurantId=existing ? id : randomUUID();
   const layoutUpload=p.layoutImageData ? await saveUpload(p.layoutImageData,'image') : null;
   if (layoutUpload && layoutUpload.mediaType!=='image') throw new Error('O layout do restaurante deve ser uma imagem.');
   validateMediaLimits(p.images || []);
@@ -714,13 +724,30 @@ async function upsertAll(p, id) {
   await validateReferences(p);
   const pending=[];
   if (r.status === 'published') {
-    if (!r.phone) pending.push('contato'); if (!r.address) pending.push('localização');
+    if (!r.phone) pending.push('contato'); if (!r.address && !r.formatted_address && !r.city) pending.push('localização');
     if (!(p.cuisines || []).length) pending.push('especialidade'); if (!(p.hours || []).length) pending.push('horários');
     if (!(p.tables || []).length) pending.push('mesas'); if (!(p.products || []).length) pending.push('cardápio');
   }
   const save=async () => {
     await db.transaction(async () => {
-    await db.prepare(`INSERT INTO restaurants (id,slug,name,legal_name,phone,social_url,address,city,neighborhood,lat,lng,price_range,status,timezone,currency_code) VALUES (@id,@slug,@name,@legal_name,@phone,@social_url,@address,@city,@neighborhood,@lat,@lng,@price_range,@status,@timezone,@currency_code) ON CONFLICT(id) DO UPDATE SET slug=excluded.slug,name=excluded.name,legal_name=excluded.legal_name,phone=excluded.phone,social_url=excluded.social_url,address=excluded.address,city=excluded.city,neighborhood=excluded.neighborhood,lat=excluded.lat,lng=excluded.lng,price_range=excluded.price_range,status=excluded.status,timezone=excluded.timezone,currency_code=excluded.currency_code,updated_at=CURRENT_TIMESTAMP`).run({id:restaurantId, legal_name:null, phone:null, social_url:null, address:null, city:null, neighborhood:null, lat:null, lng:null, price_range:null, status:'draft', timezone:'America/Asuncion', currency_code:'PYG', ...r});
+    await db.prepare(`INSERT INTO restaurants (
+      id,slug,name,legal_name,phone,social_url,address,city,neighborhood,lat,lng,price_range,status,timezone,currency_code,
+      country_code,country,administrative_area,district,street,street_number,address_complement,address_reference,postal_code,formatted_address,
+      location_source,location_provider,geocoding_status,geocoding_confidence,location_confirmed,location_confirmed_at,location_confirmed_by,location_updated_at
+    ) VALUES (
+      @id,@slug,@name,@legal_name,@phone,@social_url,@address,@city,@neighborhood,@lat,@lng,@price_range,@status,@timezone,@currency_code,
+      @country_code,@country,@administrative_area,@district,@street,@street_number,@address_complement,@address_reference,@postal_code,@formatted_address,
+      @location_source,@location_provider,@geocoding_status,@geocoding_confidence,@location_confirmed,@location_confirmed_at,@location_confirmed_by,@location_updated_at
+    ) ON CONFLICT(id) DO UPDATE SET
+      slug=excluded.slug,name=excluded.name,legal_name=excluded.legal_name,phone=excluded.phone,social_url=excluded.social_url,
+      address=excluded.address,city=excluded.city,neighborhood=excluded.neighborhood,lat=excluded.lat,lng=excluded.lng,
+      price_range=excluded.price_range,status=excluded.status,timezone=excluded.timezone,currency_code=excluded.currency_code,
+      country_code=excluded.country_code,country=excluded.country,administrative_area=excluded.administrative_area,district=excluded.district,
+      street=excluded.street,street_number=excluded.street_number,address_complement=excluded.address_complement,address_reference=excluded.address_reference,
+      postal_code=excluded.postal_code,formatted_address=excluded.formatted_address,location_source=excluded.location_source,location_provider=excluded.location_provider,
+      geocoding_status=excluded.geocoding_status,geocoding_confidence=excluded.geocoding_confidence,location_confirmed=excluded.location_confirmed,
+      location_confirmed_at=excluded.location_confirmed_at,location_confirmed_by=excluded.location_confirmed_by,location_updated_at=excluded.location_updated_at,
+      updated_at=CURRENT_TIMESTAMP`).run({id:restaurantId, legal_name:null, phone:null, social_url:null, address:null, city:null, neighborhood:null, lat:null, lng:null, price_range:null, status:'draft', timezone:'America/Asuncion', currency_code:'PYG', ...r});
     if (layoutUpload) await db.prepare('UPDATE restaurants SET layout_image_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(layoutUpload.path,restaurantId);
     for (const table of ['recipe_items','product_images','restaurant_media']) await db.prepare(`DELETE FROM ${table} WHERE restaurant_id=?`).run(restaurantId);
     await db.prepare('DELETE FROM product_option_values WHERE group_id IN (SELECT id FROM product_option_groups WHERE restaurant_id=?)').run(restaurantId);
@@ -806,10 +833,6 @@ function isOpenNow(hours, timezone) {
   }
   return false;
 }
-function distanceKm(lat1, lng1, lat2, lng2) {
-  const rad=value=>value*Math.PI/180; const a=Math.sin(rad(lat2-lat1)/2)**2+Math.cos(rad(lat1))*Math.cos(rad(lat2))*Math.sin(rad(lng2-lng1)/2)**2;
-  return 6371*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
-}
 async function publicRestaurants(params) {
   const queryRaw = (params.get('q') || '').trim();
   const text = slugify(queryRaw);
@@ -820,16 +843,19 @@ async function publicRestaurants(params) {
   const queryDate = params.get('date') || null;
   const queryTime = params.get('time') || null;
   const queryGuests = parseInt(params.get('guests') || '2', 10);
-  const lat = params.get('lat') === null || params.get('lat') === '' ? NaN : Number(params.get('lat'));
-  const lng = params.get('lng') === null || params.get('lng') === '' ? NaN : Number(params.get('lng'));
-  const hasOrigin = Number.isFinite(lat) && Number.isFinite(lng);
+  const lat = parseNumericCoordinate(params.get('lat'));
+  const lng = parseNumericCoordinate(params.get('lng'));
+  const hasOrigin = lat !== null && lng !== null && isValidCoordinatePair(lat, lng);
+  const rawRadius = parseNumericCoordinate(params.get('radius_km'));
+  const radiusKm = rawRadius !== null && rawRadius > 0 ? rawRadius : null;
+  const bbox = hasOrigin && radiusKm ? getBoundingBox(lat, lng, radiusKm) : null;
 
-  const all = await db.prepare("SELECT id,name,slug,city,neighborhood,price_range,lat,lng,timezone FROM restaurants WHERE status='published'").all();
+  const all = await db.prepare("SELECT id,name,slug,city,neighborhood,country_code,country,administrative_area,formatted_address,price_range,lat,lng,location_confirmed,timezone FROM restaurants WHERE status='published'").all();
   const items = await Promise.all(all.map(async restaurant => {
     const cuisines = await db.prepare('SELECT c.name,c.slug FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id=? ORDER BY c.name').all(restaurant.id);
     const hours = await db.prepare('SELECT weekday,opens_at,closes_at,is_closed FROM restaurant_hours WHERE restaurant_id=?').all(restaurant.id);
     const cover = await db.prepare("SELECT media_url FROM restaurant_media WHERE restaurant_id=? AND media_type='image' ORDER BY sort_order,created_at LIMIT 1").get(restaurant.id);
-    const hasCoords = Number.isFinite(restaurant.lat) && Number.isFinite(restaurant.lng);
+    const hasCoords = restaurant.lat !== null && restaurant.lng !== null && isValidCoordinatePair(restaurant.lat, restaurant.lng);
     const { timezone, ...rest } = restaurant;
 
     const allProducts = await db.prepare(`
@@ -859,6 +885,7 @@ async function publicRestaurants(params) {
 
     const displayedProducts = text && matchedProducts.length > 0 ? matchedProducts : allProducts.slice(0, 8);
     const pulse = await calculateRestaurantPulse(restaurant.id, queryDate, queryTime, queryGuests);
+    const dist = hasOrigin && hasCoords ? calculateDistanceKm(lat, lng, restaurant.lat, restaurant.lng) : null;
 
     return {
       ...rest,
@@ -866,7 +893,7 @@ async function publicRestaurants(params) {
       cuisine_slugs: cuisines.map(item => item.slug),
       cover_url: cover?.media_url || null,
       open_now: isOpenNow(hours, timezone),
-      distance_km: hasOrigin && hasCoords ? Math.round(distanceKm(lat, lng, restaurant.lat, restaurant.lng) * 10) / 10 : null,
+      distance_km: dist !== null ? Math.round(dist * 10) / 10 : null,
       matched_dishes: displayedProducts,
       matched_dish_count: text ? matchedProducts.length : 0,
       has_query_match: !text || nameOrCuisineMatches || matchedProducts.length > 0,
@@ -878,6 +905,11 @@ async function publicRestaurants(params) {
     if (!item.has_query_match) return false;
     if (city && slugify(item.city || '') !== city) return false;
     if (neighborhood && slugify(item.neighborhood || '') !== neighborhood) return false;
+    if (bbox) {
+      if (item.lat === null || item.lng === null || item.distance_km === null) return false;
+      if (item.lat < bbox.minLat || item.lat > bbox.maxLat || item.lng < bbox.minLng || item.lng > bbox.maxLng) return false;
+      if (item.distance_km > radiusKm) return false;
+    }
     if (cuisineSlugs.length && !cuisineSlugs.some(slug => item.cuisine_slugs.includes(slug))) return false;
     if (pulseFilter) {
       if (pulseFilter === 'tranquilo' && item.pulse?.status_code !== 'tranquilo') return false;
@@ -923,7 +955,7 @@ async function publicRestaurants(params) {
   };
 }
 async function publicRestaurantDetail(slug) {
-  const r=await db.prepare("SELECT id,name,slug,phone,social_url,address,city,neighborhood,lat,lng,price_range,currency_code,timezone,layout_image_url FROM restaurants WHERE slug=? AND status='published'").get(slug);
+  const r=await db.prepare("SELECT id,name,slug,phone,social_url,address,city,neighborhood,country_code,country,administrative_area,district,street,street_number,address_complement,address_reference,postal_code,formatted_address,location_confirmed,lat,lng,price_range,currency_code,timezone,layout_image_url FROM restaurants WHERE slug=? AND status='published'").get(slug);
   if (!r) return null;
   const id=r.id;
   const hours=await db.prepare('SELECT weekday,opens_at,closes_at,is_closed,notes FROM restaurant_hours WHERE restaurant_id=? ORDER BY weekday,opens_at').all(id);
@@ -1168,6 +1200,12 @@ async function dispatchKdsTasksForOrder(orderId) {
   }
 }
 
+function getClientIp(req) {
+  const fwd = req.headers?.['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
+  return req.socket?.remoteAddress || 'anonymous';
+}
+
 export async function handleRequest(req, res) { try {
   await ensureReady();
   const u=new URL(req.url,'http://localhost');
@@ -1175,6 +1213,35 @@ export async function handleRequest(req, res) { try {
     const cuisinesCount = (await db.prepare('SELECT COUNT(*) AS c FROM cuisines').get())?.c || 0;
     const restaurantsCount = (await db.prepare('SELECT COUNT(*) AS c FROM restaurants').get())?.c || 0;
     return json(res, 200, { ok: true, isTurso: Boolean(db.isTurso), cuisinesCount, restaurantsCount });
+  }
+  if (u.pathname==='/api/config/maps' && req.method==='GET') {
+    const mapsApiKey = (process.env.GEOAPIFY_MAPS_API_KEY || '').trim();
+    const style = (process.env.GEOAPIFY_MAP_STYLE || 'osm-bright').trim() || 'osm-bright';
+    return json(res, 200, {
+      provider: 'geoapify',
+      apiKey: mapsApiKey,
+      style,
+      hasMapsKey: Boolean(mapsApiKey),
+      countries: SUPPORTED_COUNTRIES
+    });
+  }
+  if (u.pathname==='/api/geolocation/reverse' && req.method==='POST') {
+    const payloadData = await body(req);
+    const provider = new GeoapifyProvider({ apiKey: process.env.GEOAPIFY_SERVER_API_KEY || '' });
+    const result = await reverseGeocodeWithCache(db, provider, {
+      lat: payloadData?.lat,
+      lng: payloadData?.lng,
+      lang: payloadData?.lang,
+      clientKey: getClientIp(req)
+    });
+    return json(res, result.httpStatus, result.payload);
+  }
+  if (u.pathname==='/api/geolocation/parse-input' && req.method==='POST') {
+    const rate = await checkRateLimit(db, `parse:${getClientIp(req)}`);
+    if (!rate.allowed) return json(res, 429, { ok: false, error: 'Muitas tentativas em sequência. Aguarde um instante e tente novamente.' });
+    const payloadData = await body(req);
+    const parsed = await parseLocationInput(payloadData?.input);
+    return json(res, parsed.ok ? 200 : 400, parsed);
   }
   if (u.pathname==='/api/public/pizza-catalog' && req.method==='GET') return json(res,200,pizzaConfiguratorCatalog);
   if (u.pathname==='/api/cuisines' && req.method==='GET') return json(res,200,await db.prepare('SELECT * FROM cuisines ORDER BY name').all());
@@ -3322,6 +3389,38 @@ await addTableOrderItemColumn('allergies_text', 'TEXT');
 await addRestaurantTableColumn('climate_controlled', 'INTEGER NOT NULL DEFAULT 0');
 await addRestaurantTableColumn('heated', 'INTEGER NOT NULL DEFAULT 0');
 await addRestaurantColumn('layout_image_url', 'TEXT');
+await addRestaurantColumn('country_code', 'TEXT');
+await addRestaurantColumn('country', 'TEXT');
+await addRestaurantColumn('administrative_area', 'TEXT');
+await addRestaurantColumn('district', 'TEXT');
+await addRestaurantColumn('street', 'TEXT');
+await addRestaurantColumn('street_number', 'TEXT');
+await addRestaurantColumn('address_complement', 'TEXT');
+await addRestaurantColumn('address_reference', 'TEXT');
+await addRestaurantColumn('postal_code', 'TEXT');
+await addRestaurantColumn('formatted_address', 'TEXT');
+await addRestaurantColumn('location_source', 'TEXT');
+await addRestaurantColumn('location_provider', 'TEXT');
+await addRestaurantColumn('geocoding_status', 'TEXT');
+await addRestaurantColumn('geocoding_confidence', 'REAL');
+await addRestaurantColumn('location_confirmed', 'INTEGER NOT NULL DEFAULT 0');
+await addRestaurantColumn('location_confirmed_at', 'TEXT');
+await addRestaurantColumn('location_confirmed_by', 'TEXT');
+await addRestaurantColumn('location_updated_at', 'TEXT');
+await db.exec(`
+CREATE TABLE IF NOT EXISTS geocoding_cache (
+  cache_key TEXT PRIMARY KEY,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS geolocation_rate_limits (
+  client_key TEXT PRIMARY KEY,
+  window_start INTEGER NOT NULL,
+  request_count INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_restaurants_status_coords ON restaurants(status, lat, lng);
+`);
 await addRestaurantTableColumn('table_type_id', 'TEXT');
 await addRestaurantTableColumn('allows_grouping', 'INTEGER NOT NULL DEFAULT 1');
 await addRestaurantTableColumn('current_status', "TEXT NOT NULL DEFAULT 'available'");
