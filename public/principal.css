@@ -331,7 +331,26 @@ body.discover main{padding-bottom:110px}
   color: #fff;
 }
 
+.near-me-group {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.near-me-group select {
+  margin-top: 0;
+  min-height: 44px;
+  min-width: 145px;
+  border-radius: 999px;
+}
+.restaurants-map .rlm-wrapper {
+  height: 100%;
+  max-height: none;
+}
+
 @media(max-width: 800px) {
+  .near-me-group {
+    flex-wrap: wrap;
+  }
   .map-section {
     margin-top: 32px;
     padding: 16px;

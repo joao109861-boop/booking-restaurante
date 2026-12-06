@@ -1,3 +1,5 @@
+import { RestaurantLocationMap } from '/components/restaurant-location-map.js';
+
 const $ = id => document.getElementById(id);
 const days = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
 
@@ -154,11 +156,12 @@ function openWithApps(data) {
 function contactPanel(data) {
   const panel = section('Contato e localização');
   const list = el('ul', 'contact-list');
-  const place = [data.address, data.neighborhood, data.city].filter(Boolean).join(', ');
+  const place = data.formatted_address || [data.address, data.neighborhood, data.city, data.country].filter(Boolean).join(', ');
   if (place) list.append(el('li', '', `📍 ${place}`));
+  if (data.address_reference) list.append(el('li', '', `🧭 Ref.: ${data.address_reference}`));
   if (data.phone) { const li = el('li'); const a = el('a', '', data.phone); a.href = `tel:${data.phone}`; li.append('📞 ', a); list.append(li); }
   if (data.social_url && /^https?:\/\//.test(data.social_url)) { const li = el('li'); const a = el('a', '', 'Rede social'); a.href = data.social_url; a.target = '_blank'; a.rel = 'noopener noreferrer'; li.append('🔗 ', a); list.append(li); }
-  const hasCoords = Number.isFinite(data.lat) && Number.isFinite(data.lng);
+  const hasCoords = data.lat !== null && data.lng !== null && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng));
   if (!list.children.length && !hasCoords) return null;
   panel.append(list);
 
@@ -167,7 +170,7 @@ function contactPanel(data) {
     panel.append(tempoEl);
 
     const mapContainer = el('div', 'vis-map-container');
-    const map = el('div'); map.id = 'detailMap'; map.setAttribute('role', 'application'); map.setAttribute('aria-label', 'Mapa com a localização do restaurante');
+    const map = el('div'); map.id = 'detailMap';
     mapContainer.append(map);
     panel.append(mapContainer);
 
@@ -176,34 +179,21 @@ function contactPanel(data) {
     openWithBtn.addEventListener('click', () => openWithApps(data));
     panel.append(openWithBtn);
 
-    setTimeout(() => {
-      if (!window.L) {
-        map.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--muted)">Mapa indisponível sem conexão com a internet.</div>';
-        return;
-      }
-
-      const mapa = window.L.map(map, {
-        zoomControl: true,
-        attributionControl: false,
+    setTimeout(async () => {
+      const viewMap = new RestaurantLocationMap(map, {
+        mode: 'VIEW',
         scrollWheelZoom: false
-      }).setView([data.lat, data.lng], 16);
-
-      window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 18
-      }).addTo(mapa);
-
-      const iconeDestino = window.L.divIcon({
-        html: `<div style="background:#16a34a;color:white;border-radius:50%;width:32px;height:32px;display:flex;align-items:center;justify-content:center;font-size:16px;border:2.5px solid white;box-shadow:0 2px 8px rgba(0,0,0,0.32)">📍</div>`,
-        className: '',
-        iconSize: [32, 32],
-        iconAnchor: [16, 32]
       });
 
-      window.L.marker([data.lat, data.lng], { icon: iconeDestino })
-        .bindPopup(`<b>${data.name}</b><br>${place || ''}`)
-        .addTo(mapa);
+      const ok = await viewMap.init({
+        lat: Number(data.lat),
+        lng: Number(data.lng),
+        zoom: 16,
+        popupHtml: `<b>${data.name}</b><br>${place || ''}`
+      });
+      if (!ok || !viewMap.map) return;
 
-      const invalidate = () => mapa.invalidateSize();
+      const invalidate = () => viewMap.invalidateSize();
       setTimeout(invalidate, 150);
       setTimeout(invalidate, 450);
       window.addEventListener('resize', invalidate);
@@ -216,14 +206,15 @@ function contactPanel(data) {
             const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${origem.lng},${origem.lat};${data.lng},${data.lat}?overview=full&geometries=geojson`;
             const rotaRes = await fetch(osrmUrl);
             const rotaData = await rotaRes.json();
-            if (rotaData.routes && rotaData.routes.length > 0) {
+            if (rotaData.routes && rotaData.routes.length > 0 && window.L) {
               const rota = rotaData.routes[0];
               const duracaoSeg = rota.duration;
               const distanciaM = rota.distance;
               const coords = rota.geometry.coordinates;
               const latLngs = coords.map(c => [c[1], c[0]]);
 
-              const polyline = window.L.polyline(latLngs, { color: '#FF6B00', weight: 5, opacity: 0.85 }).addTo(mapa);
+              const polyline = window.L.polyline(latLngs, { color: '#FF6B00', weight: 5, opacity: 0.85 });
+              viewMap.addAuxiliaryLayer(polyline);
 
               const iconeOrigem = window.L.divIcon({
                 html: `<div style="background:#FF6B00;color:white;border-radius:50%;width:28px;height:28px;display:flex;align-items:center;justify-content:center;font-size:14px;border:2px solid white;box-shadow:0 2px 6px rgba(0,0,0,0.3)">👤</div>`,
@@ -232,11 +223,11 @@ function contactPanel(data) {
                 iconAnchor: [14, 14]
               });
 
-              window.L.marker([origem.lat, origem.lng], { icon: iconeOrigem })
-                .bindPopup('<b>Sua localização</b>')
-                .addTo(mapa);
+              const originMarker = window.L.marker([origem.lat, origem.lng], { icon: iconeOrigem })
+                .bindPopup('<b>Sua localização</b>');
+              viewMap.addAuxiliaryLayer(originMarker);
 
-              mapa.fitBounds(polyline.getBounds(), { padding: [30, 30] });
+              viewMap.map.fitBounds(polyline.getBounds(), { padding: [30, 30] });
 
               const tempoStr = formatarTempo(duracaoSeg);
               const distKm = (distanciaM / 1000).toFixed(1);

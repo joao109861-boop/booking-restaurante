@@ -1,5 +1,7 @@
+import { RestaurantLocationMap } from '/components/restaurant-location-map.js';
+
 const $ = id => document.getElementById(id);
-const state = { q: '', city: '', neighborhood: '', cuisines: new Set(), pulse: '', origin: null, selectedRestaurantId: null };
+const state = { q: '', city: '', neighborhood: '', cuisines: new Set(), pulse: '', origin: null, radiusKm: '', selectedRestaurantId: null };
 let currentRestaurants = [];
 let timer;
 
@@ -169,7 +171,7 @@ function card(item) {
   } else cover.append('⌖');
   const status = item.open_now === true ? ['open', 'Aberto agora'] : item.open_now === false ? ['closed', 'Fechado agora'] : ['unknown', 'Horário não informado'];
   cover.append(el('span', `status-tag ${status[0]}`, status[1]));
-  if (item.distance_km !== null && item.distance_km !== undefined) cover.append(el('span', 'distance-tag', `${item.distance_km.toLocaleString('pt-BR')} km`));
+  if (item.distance_km !== null && item.distance_km !== undefined) cover.append(el('span', 'distance-tag', `~${item.distance_km.toLocaleString('pt-BR')} km`));
 
   const body = el('div', 'card-body');
   const headRow = el('div', 'card-head-row');
@@ -259,7 +261,11 @@ async function load(refreshFilters = true) {
   if (state.neighborhood) params.set('neighborhood', state.neighborhood);
   if (state.pulse) params.set('pulse', state.pulse);
   if (state.cuisines.size) params.set('cuisines', [...state.cuisines].join(','));
-  if (state.origin) { params.set('lat', state.origin.lat); params.set('lng', state.origin.lng); }
+  if (state.origin) {
+    params.set('lat', state.origin.lat);
+    params.set('lng', state.origin.lng);
+    if (state.radiusKm) params.set('radius_km', state.radiusKm);
+  }
   try {
     const response = await fetch(`/api/public/restaurants?${params}`);
     const data = await response.json();
@@ -319,12 +325,26 @@ $('filterNeighborhood').addEventListener('change', event => { state.neighborhood
 $('filterPulse')?.addEventListener('change', event => { state.pulse = event.target.value; load(false); });
 $('nearMe').addEventListener('click', event => {
   const button = event.currentTarget;
-  if (state.origin) { state.origin = null; button.setAttribute('aria-pressed', 'false'); load(false); return; }
+  const radiusSelect = $('filterRadius');
+  if (state.origin) {
+    state.origin = null;
+    state.radiusKm = '';
+    button.setAttribute('aria-pressed', 'false');
+    if (radiusSelect) { radiusSelect.hidden = true; radiusSelect.value = ''; }
+    load(false);
+    return;
+  }
   if (!navigator.geolocation) { notice('Seu navegador não permite obter a localização.'); return; }
   navigator.geolocation.getCurrentPosition(position => {
     state.origin = { lat: position.coords.latitude, lng: position.coords.longitude };
-    button.setAttribute('aria-pressed', 'true'); load(false);
+    button.setAttribute('aria-pressed', 'true');
+    if (radiusSelect) radiusSelect.hidden = false;
+    load(false);
   }, () => notice('Permita o acesso à localização para ver a distância até os restaurantes.'));
+});
+$('filterRadius')?.addEventListener('change', event => {
+  state.radiusKm = event.target.value;
+  if (state.origin) load(false);
 });
 
 $('bottomSheetClose')?.addEventListener('click', closeBottomSheet);
@@ -340,7 +360,7 @@ window.addEventListener('resize', () => {
 });
 
 /* Map Functionality */
-let globalMap = null;
+let globalMapComponent = null;
 
 function escapeHtml(str) {
   if (!str) return '';
@@ -354,16 +374,15 @@ function escapeHtml(str) {
 
 async function initRestaurantsMap() {
   const mapContainer = $('restaurantsMap');
-  if (!mapContainer || typeof L === 'undefined') return;
+  if (!mapContainer) return;
 
   try {
-    // Buscar todos os restaurantes cadastrados (estático no mapa)
     const res = await fetch('/api/public/restaurants');
     const data = await res.json();
     const restaurants = data.restaurants || [];
 
     const validRestaurants = restaurants.filter(
-      r => Number.isFinite(r.lat) && Number.isFinite(r.lng)
+      r => r.lat !== null && r.lng !== null && Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lng))
     );
 
     const badge = $('mapBadgeCount');
@@ -376,77 +395,55 @@ async function initRestaurantsMap() {
       return;
     }
 
-    const initialLat = validRestaurants[0].lat;
-    const initialLng = validRestaurants[0].lng;
+    if (!globalMapComponent) {
+      globalMapComponent = new RestaurantLocationMap(mapContainer, {
+        mode: 'MULTI_MARKER',
+        scrollWheelZoom: false
+      });
+      await globalMapComponent.init({
+        lat: Number(validRestaurants[0].lat),
+        lng: Number(validRestaurants[0].lng),
+        zoom: 13
+      });
+    }
 
-    globalMap = L.map('restaurantsMap', {
-      scrollWheelZoom: false
-    }).setView([initialLat, initialLng], 13);
+    globalMapComponent.setMarkers(validRestaurants, {
+      createPopupHtml: (item) => {
+        const coverHtml = item.cover_url
+          ? `<img src="${escapeHtml(item.cover_url)}" alt="${escapeHtml(item.name)}">`
+          : '<span>⌖</span>';
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
-      maxZoom: 19
-    }).addTo(globalMap);
+        const status = item.open_now === true
+          ? '<span class="status-tag open" style="position:static;font-size:10.5px;padding:2px 8px">Aberto</span>'
+          : item.open_now === false
+          ? '<span class="status-tag closed" style="position:static;font-size:10.5px;padding:2px 8px">Fechado</span>'
+          : '';
 
-    const markerGroup = L.featureGroup().addTo(globalMap);
+        const place = [item.neighborhood, item.city, item.country_code].filter(Boolean).join(' · ') || 'Localização não informada';
 
-    const customPinIcon = L.divIcon({
-      className: 'map-custom-pin',
-      html: '<div class="map-marker-pin"></div>',
-      iconSize: [32, 32],
-      iconAnchor: [16, 32],
-      popupAnchor: [0, -32]
+        const cuisinesHtml = (item.cuisines || [])
+          .slice(0, 3)
+          .map(c => `<span class="map-popup-tag">${escapeHtml(c)}</span>`)
+          .join('');
+
+        return `
+          <div class="map-popup-card">
+            <div class="map-popup-cover">
+              ${coverHtml}
+              ${status ? `<div class="map-popup-badge">${status}</div>` : ''}
+            </div>
+            <div class="map-popup-body">
+              <h4 class="map-popup-title">${escapeHtml(item.name)}</h4>
+              <p class="map-popup-place">📍 ${escapeHtml(place)}</p>
+              ${cuisinesHtml ? `<div class="map-popup-cuisines">${cuisinesHtml}</div>` : ''}
+              <a href="/detalhe.html?slug=${encodeURIComponent(item.slug)}" class="map-popup-btn">Ver detalhes →</a>
+            </div>
+          </div>
+        `;
+      }
     });
 
-    for (const item of validRestaurants) {
-      const marker = L.marker([item.lat, item.lng], { icon: customPinIcon });
-
-      const coverHtml = item.cover_url
-        ? `<img src="${escapeHtml(item.cover_url)}" alt="${escapeHtml(item.name)}">`
-        : '<span>⌖</span>';
-
-      const status = item.open_now === true
-        ? '<span class="status-tag open" style="position:static;font-size:10.5px;padding:2px 8px">Aberto</span>'
-        : item.open_now === false
-        ? '<span class="status-tag closed" style="position:static;font-size:10.5px;padding:2px 8px">Fechado</span>'
-        : '';
-
-      const place = [item.neighborhood, item.city].filter(Boolean).join(' · ') || 'Localização não informada';
-
-      const cuisinesHtml = (item.cuisines || [])
-        .slice(0, 3)
-        .map(c => `<span class="map-popup-tag">${escapeHtml(c)}</span>`)
-        .join('');
-
-      const popupHtml = `
-        <div class="map-popup-card">
-          <div class="map-popup-cover">
-            ${coverHtml}
-            ${status ? `<div class="map-popup-badge">${status}</div>` : ''}
-          </div>
-          <div class="map-popup-body">
-            <h4 class="map-popup-title">${escapeHtml(item.name)}</h4>
-            <p class="map-popup-place">📍 ${escapeHtml(place)}</p>
-            ${cuisinesHtml ? `<div class="map-popup-cuisines">${cuisinesHtml}</div>` : ''}
-            <a href="/detalhe.html?slug=${encodeURIComponent(item.slug)}" class="map-popup-btn">Ver detalhes →</a>
-          </div>
-        </div>
-      `;
-
-      marker.bindPopup(popupHtml, { maxWidth: 280, minWidth: 240 });
-      markerGroup.addLayer(marker);
-    }
-
-    if (validRestaurants.length > 1) {
-      globalMap.fitBounds(markerGroup.getBounds().pad(0.18));
-    } else {
-      globalMap.setView([validRestaurants[0].lat, validRestaurants[0].lng], 14);
-    }
-
-    setTimeout(() => {
-      if (globalMap) globalMap.invalidateSize();
-    }, 250);
-
+    setTimeout(() => globalMapComponent?.invalidateSize(), 250);
   } catch (err) {
     console.error('Erro ao inicializar o mapa:', err);
     if ($('mapBadgeCount')) $('mapBadgeCount').textContent = 'Erro ao carregar';
@@ -458,8 +455,8 @@ $('btnNavMap')?.addEventListener('click', () => {
   const mapSec = $('mapSection');
   if (mapSec) {
     mapSec.scrollIntoView({ behavior: 'smooth' });
-    if (globalMap) {
-      setTimeout(() => globalMap.invalidateSize(), 300);
+    if (globalMapComponent) {
+      setTimeout(() => globalMapComponent.invalidateSize(), 300);
     }
   }
 });
