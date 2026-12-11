@@ -4,12 +4,12 @@ import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { handleRequest } from '../server.js';
 
-function createMockReq(method, url, bodyObj = null) {
+function createMockReq(method, url, bodyObj = null, headers = {}) {
   const payload = bodyObj !== null ? JSON.stringify(bodyObj) : '';
   const stream = Readable.from(payload ? [Buffer.from(payload)] : []);
   stream.method = method;
   stream.url = url;
-  stream.headers = { host: 'localhost:3000' };
+  stream.headers = { host: 'localhost:3000', ...headers };
   stream.socket = { remoteAddress: '127.0.0.1' };
   return stream;
 }
@@ -56,7 +56,26 @@ test('fluxo completo de sinal: pré-reserva, bloqueio KDS, link compartilhado, s
   db.prepare("INSERT INTO product_categories (id,restaurant_id,name,sort_order,active) VALUES (?,?,?,?,1)").run(catId, restId, 'Carnes', 1);
   db.prepare("INSERT INTO products (id,restaurant_id,category_id,name,price,active) VALUES (?,?,?,?,?,1)").run(prodId, restId, catId, 'Bife Ancho', 100000);
 
+  const testEmail = 'deposit-test-cust@test.local';
+  let custToken = null;
   try {
+    // 0. Registrar cliente para autenticar reservas
+    db.prepare('DELETE FROM users WHERE email=?').run(testEmail);
+    const regRes = createMockRes();
+    await handleRequest(
+      createMockReq('POST', '/api/customer/auth/register', {
+        first_name: 'Cliente',
+        last_name: 'Sinal',
+        email: testEmail,
+        password: 'Password123',
+        lgpd_accepted: true
+      }),
+      regRes
+    );
+    assert.equal(regRes.result.statusCode, 201);
+    custToken = regRes.result.json.token;
+    const custHeaders = { Authorization: `Bearer ${custToken}` };
+
     // 1. Criar reserva com prato antecipado -> status 'pending', deposit_status 'pending', 30% = 30.000
     const createRes = createMockRes();
     await handleRequest(
@@ -68,7 +87,7 @@ test('fluxo completo de sinal: pré-reserva, bloqueio KDS, link compartilhado, s
         adults_count: 2,
         table_ids: [tableId],
         advance_dishes: [{ product_id: prodId, quantity: 1, unit_price: 100000 }]
-      }),
+      }, custHeaders),
       createRes
     );
     assert.equal(createRes.result.statusCode, 201);
@@ -146,7 +165,7 @@ test('fluxo completo de sinal: pré-reserva, bloqueio KDS, link compartilhado, s
         adults_count: 2,
         table_ids: [tableId],
         advance_dishes: [{ product_id: prodId, quantity: 1, unit_price: 100000 }]
-      }),
+      }, custHeaders),
       create2Res
     );
     assert.equal(create2Res.result.statusCode, 201);
@@ -176,7 +195,7 @@ test('fluxo completo de sinal: pré-reserva, bloqueio KDS, link compartilhado, s
         table_ids: [tableId],
         payment_method: 'cash',
         advance_dishes: [{ product_id: prodId, quantity: 1, unit_price: 100000 }]
-      }),
+      }, custHeaders),
       create3Res
     );
     assert.equal(create3Res.result.statusCode, 201);
@@ -193,6 +212,7 @@ test('fluxo completo de sinal: pré-reserva, bloqueio KDS, link compartilhado, s
     assert.equal(receptionRes.result.json.payment.approved_by, 'reception');
   } finally {
     db.prepare('DELETE FROM restaurants WHERE id=?').run(restId);
+    db.prepare('DELETE FROM users WHERE email=?').run(testEmail);
     db.close();
   }
 });

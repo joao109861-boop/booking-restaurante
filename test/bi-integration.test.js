@@ -67,6 +67,7 @@ test('Booking BI Integração: RBAC, Multi-Tenant e Cenários Críticos', async 
   const prodNoStock = randomUUID();
   const ownerEmail = `owner-${restAId.slice(0, 6)}@test.local`;
   const waiterEmail = `waiter-${restAId.slice(0, 6)}@test.local`;
+  const custEmail = `cust-${restAId.slice(0, 6)}@test.local`;
 
   try {
     db.prepare("INSERT INTO restaurants (id,slug,name,status,timezone,currency_code,phone,city) VALUES (?,?,?,?,?,?,?,?)")
@@ -216,6 +217,14 @@ test('Booking BI Integração: RBAC, Multi-Tenant e Cenários Críticos', async 
     assert.equal(evDup.json.results[0].deduplicated, true);
 
     // Reserva futura não entra no cálculo de no-show do período atual
+    const custReg = await callApi('POST', '/api/customer/auth/register', {
+      first_name: 'Cliente',
+      last_name: 'Futuro',
+      email: custEmail,
+      password: 'Password123',
+      lgpd_accepted: true
+    });
+    assert.equal(custReg.status, 201);
     const futureDate = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
     await callApi('POST', `/api/public/restaurants/${slugA}/reservations`, {
       customer_name: 'Cliente Futuro',
@@ -223,7 +232,7 @@ test('Booking BI Integração: RBAC, Multi-Tenant e Cenários Críticos', async 
       adults_count: 2,
       reservation_date: futureDate,
       reservation_time: '20:00'
-    });
+    }, { Authorization: `Bearer ${custReg.json.token}` });
     const resMod = await callApi('GET', `/api/analytics/reservations?restaurant_id=${restAId}&period=today`, null, ownerAuth);
     assert.equal(resMod.json.kpis.no_show_rate_pct.available, false);
 
@@ -264,6 +273,6 @@ test('Booking BI Integração: RBAC, Multi-Tenant e Cenários Críticos', async 
     if (prevAuthFlag === undefined) delete process.env.BI_AUTH_REQUIRED;
     else process.env.BI_AUTH_REQUIRED = prevAuthFlag;
     db.prepare('DELETE FROM restaurants WHERE id IN (?, ?)').run(restAId, restBId);
-    db.prepare('DELETE FROM users WHERE email IN (?, ?)').run(ownerEmail, waiterEmail);
+    db.prepare('DELETE FROM users WHERE email IN (?, ?, ?)').run(ownerEmail, waiterEmail, custEmail);
   }
 });

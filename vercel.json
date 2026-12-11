@@ -18,6 +18,14 @@
       "dest": "/home.html"
     },
     {
+      "src": "^/sw\\.js$",
+      "headers": {
+        "Service-Worker-Allowed": "/",
+        "Cache-Control": "no-cache"
+      },
+      "continue": true
+    },
+    {
       "handle": "filesystem"
     }
   ]
