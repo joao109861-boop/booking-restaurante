@@ -1,0 +1,25 @@
+{
+  "name": "Booking Restaurantes",
+  "short_name": "Booking",
+  "description": "Descubra restaurantes, faça reservas, salve favoritos e ative o Modo Viagem.",
+  "start_url": "/home.html",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F7F3E9",
+  "theme_color": "#0F2A26",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

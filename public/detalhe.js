@@ -1101,14 +1101,21 @@ function menuPanel(data) {
       }
       const info = el('div');
       info.append(el('strong', '', product.name));
-      if (product.description) info.append(el('p', '', product.description));
+      const isPriceLocked = Boolean(product.price_hidden || product.price === undefined || product.price === null);
+      if (!isPriceLocked && product.description) info.append(el('p', '', product.description));
       const price = el('div', 'price-line');
-      if (!product.available) price.append(el('span', 'unavailable', 'Indisponível'));
-      else price.textContent = product.price > 0 ? `${Math.round(product.price).toLocaleString('pt-BR')} ${product.currency_code}` : 'Preço sob consulta';
+      if (!product.available) {
+        price.append(el('span', 'unavailable', 'Indisponível'));
+      } else if (isPriceLocked) {
+        const badge = el('span', 'menu-price-locked-pill', '🔒 Preços e ingredientes disponíveis no tablet da mesa');
+        price.append(badge);
+      } else {
+        price.textContent = product.price > 0 ? `${Math.round(product.price).toLocaleString('pt-BR')} ${product.currency_code}` : 'Preço sob consulta';
+      }
       info.append(price);
 
       // If category is pizza, add personalizer button
-      if (isPizzaCategory) {
+      if (isPizzaCategory && !isPriceLocked) {
         const customBtn = el('button', 'button small secondary pizza-customize-btn', '🍕 Personalizar / Montar');
         customBtn.type = 'button';
         customBtn.addEventListener('click', (e) => {
@@ -1594,9 +1601,43 @@ function render(data) {
     head.append(amenBox);
   }
 
-  // Link de Fornecedores & Entregadores
+  // Ações do cliente (Favoritar + Fornecedores)
   const partnersBox = el('div', 'detail-partners-action');
-  partnersBox.style.cssText = 'margin-top:0.75rem;';
+  partnersBox.style.cssText = 'margin-top:0.75rem;display:flex;gap:10px;flex-wrap:wrap;align-items:center;';
+
+  const favBtn = el('button', 'fav-rest-btn', '♡ Favoritar');
+  favBtn.type = 'button';
+  favBtn.id = 'btnFavRestaurant';
+  let isFavorited = false;
+  async function syncFavState() {
+    const acc = window.CustomerAuth?.getAccount?.();
+    if (!acc) { isFavorited = false; favBtn.classList.remove('active'); favBtn.textContent = '♡ Favoritar'; return; }
+    try {
+      const r = await fetch('/api/customer/favorites', { credentials: 'same-origin' });
+      if (!r.ok) return;
+      const j = await r.json();
+      isFavorited = (j.favorites || []).some(f => f.id === data.id);
+      favBtn.classList.toggle('active', isFavorited);
+      favBtn.textContent = isFavorited ? '♥ Favoritado' : '♡ Favoritar';
+    } catch {}
+  }
+  favBtn.addEventListener('click', async () => {
+    const acc = await window.CustomerAuth?.require?.('Entre ou crie sua conta para salvar este restaurante nos favoritos.');
+    if (!acc) return;
+    const method = isFavorited ? 'DELETE' : 'POST';
+    const url = isFavorited ? `/api/customer/favorites/${encodeURIComponent(data.id)}` : '/api/customer/favorites';
+    const res = await fetch(url, {
+      method,
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: isFavorited ? undefined : JSON.stringify({ restaurant_id: data.id })
+    });
+    if (res.ok) await syncFavState();
+  });
+  window.addEventListener('customer-auth:changed', syncFavState);
+  syncFavState();
+  partnersBox.append(favBtn);
+
   const partnersLink = el('a', 'button ghost', '🏢 Fornecedores & Entregadores');
   partnersLink.href = `/fornecedores.html?restaurant_id=${encodeURIComponent(data.id || '')}`;
   partnersLink.style.cssText = 'font-size:0.88rem; text-decoration:none; padding:0.4rem 0.8rem;';

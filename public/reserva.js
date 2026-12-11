@@ -516,23 +516,41 @@ function renderDishesCatalog() {
     return;
   }
 
+  const canSeePrePrices = state.restaurant?.menu_price_visibility === 'pre_reservation';
+  if (!canSeePrePrices) {
+    const gate = document.createElement('div');
+    gate.style.cssText = 'padding:12px 14px;margin-bottom:12px;border:1px solid #f2c997;background:#fff8ef;border-radius:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;';
+    gate.innerHTML = `
+      <span style="font-size:13px;color:#0F2A26;font-weight:600;">🔒 Entre ou crie sua conta para visualizar valores da pré-reserva e antecipar pratos.</span>
+      <button type="button" class="button small" id="btnLoginForPreRes">Entrar / Criar conta</button>
+    `;
+    gate.querySelector('#btnLoginForPreRes').onclick = () => window.CustomerAuth?.openModal?.('login', 'Faça login para visualizar valores de pré-reserva e confirmar sua mesa.');
+    dishesList.appendChild(gate);
+  }
+
   allProducts.forEach(prod => {
     const card = document.createElement('div');
     card.className = 'dish-card';
+    const priceHtml = canSeePrePrices && prod.price !== undefined
+      ? `<span class="dish-price">${formatCurrency(prod.price, state.restaurant?.currency_code)}</span>`
+      : `<span class="dish-price" style="color:#746f67;font-size:12px;">🔒 Login p/ pré-reserva</span>`;
     card.innerHTML = `
       <div class="dish-info">
         <h4>${prod.name}</h4>
         <div class="dish-meta">
-          <span class="dish-price">${formatCurrency(prod.price, state.restaurant?.currency_code)}</span>
+          ${priceHtml}
           <span>⏱ ~25 min preparo</span>
         </div>
       </div>
-      <button type="button" class="button secondary small btn-add-dish" data-id="${prod.id}">+ Adicionar</button>
+      ${canSeePrePrices ? `<button type="button" class="button secondary small btn-add-dish" data-id="${prod.id}">+ Adicionar</button>` : ''}
     `;
 
-    card.querySelector('.btn-add-dish').addEventListener('click', () => {
-      addDishToCart(prod);
-    });
+    const addBtn = card.querySelector('.btn-add-dish');
+    if (addBtn) {
+      addBtn.addEventListener('click', () => {
+        addDishToCart(prod);
+      });
+    }
 
     dishesList.appendChild(card);
   });
@@ -631,12 +649,16 @@ function renderStep5Summary() {
 // Execução da Confirmação da Reserva
 async function submitReservation() {
   notice('');
+  const acc = await window.CustomerAuth?.require?.('Entre ou crie sua conta para confirmar sua reserva.');
+  if (!acc) return;
+  syncCustomerFieldsFromAccount(acc);
+
   const custName = $('custName').value.trim();
   const custPhone = $('custPhone').value.trim();
   const custEmail = $('custEmail').value.trim();
 
   if (!custName) { notice('Por favor, informe seu nome completo.'); return; }
-  if (!custPhone) { notice('Por favor, informe seu telefone de contato.'); return; }
+  if (!custPhone) { notice('Por favor, informe seu telefone/WhatsApp de contato.'); return; }
 
   if (!state.selectedTables.length) {
     await ensureTableAssigned();
@@ -684,11 +706,16 @@ async function submitReservation() {
 
     const res = await fetch(`/api/public/restaurants/${encodeURIComponent(state.slug)}/reservations`, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
 
     const data = await res.json();
+    if (res.status === 401 && data.code === 'LOGIN_REQUIRED') {
+      window.CustomerAuth?.openModal?.('login', data.error);
+      return;
+    }
     if (!res.ok) throw new Error(data.error || 'Não foi possível confirmar a reserva.');
 
     state.confirmedReservation = data.reservation;
@@ -1300,27 +1327,45 @@ async function init() {
     };
   });
 
-  // Carrega dados gerais do restaurante
-  try {
-    const res = await fetch(`/api/public/restaurants/${encodeURIComponent(state.slug)}`);
+  // Carrega dados gerais do restaurante (context=reservation para pré-reserva quando logado)
+  async function loadRestaurantForReservation() {
+    const res = await fetch(`/api/public/restaurants/${encodeURIComponent(state.slug)}?context=reservation`, {
+      credentials: 'same-origin'
+    });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Erro ao carregar restaurante.');
-
     state.restaurant = data;
-    if (preselectedTableIds.length > 0 && data.tables) {
+    if (preselectedTableIds.length > 0 && data.tables && !state.selectedTables.length) {
       state.selectedTables = data.tables.filter(t => preselectedTableIds.includes(t.id));
     }
     $('restaurantName').textContent = data.name;
     $('restaurantAddress').textContent = `${data.address || 'Endereço'}, ${data.neighborhood || ''} — ${data.city || 'Assunção'}`;
     $('btnBackToDetail').href = `/detalhe.html?slug=${encodeURIComponent(state.slug)}`;
-
-    // Comodidades com ícones
     if (data.amenities && data.amenities.length) {
       renderAmenitiesBadges(data.amenities);
     }
+    if (state.step === 4) renderDishesCatalog();
+  }
+
+  try {
+    await loadRestaurantForReservation();
   } catch (err) {
     notice(err.message);
   }
+
+  window.addEventListener('customer-auth:changed', async ev => {
+    syncCustomerFieldsFromAccount(ev.detail);
+    try { await loadRestaurantForReservation(); } catch {}
+  });
+}
+
+function syncCustomerFieldsFromAccount(acc) {
+  if (!acc) return;
+  const fullName = acc.name || `${acc.first_name || ''} ${acc.last_name || ''}`.trim();
+  if ($('custName') && !$('custName').value.trim() && fullName) $('custName').value = fullName;
+  if ($('custEmail') && !$('custEmail').value.trim() && acc.email) $('custEmail').value = acc.email;
+  const phone = acc.profiles?.customer?.phone_e164 || acc.phone || '';
+  if ($('custPhone') && !$('custPhone').value.trim() && phone) $('custPhone').value = phone;
 }
 
 function renderAmenitiesBadges(amenities) {

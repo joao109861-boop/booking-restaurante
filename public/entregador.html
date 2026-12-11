@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0F2A26">
+  <title>Portal do Entregador — Booking Restaurantes</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/customer-auth.css">
+  <link rel="stylesheet" href="/conta.css">
+</head>
+<body class="account-page">
+  <header class="topbar">
+    <a class="brand" href="/home.html">
+      <span class="brand-mark">⌖</span>
+      <span>Booking <small>ENTREGADOR</small></span>
+    </a>
+    <div class="topbar-meta" style="display:flex;gap:8px;align-items:center;">
+      <a href="/home.html" class="button ghost small">← Portal Inicial</a>
+    </div>
+  </header>
+
+  <main class="account-main">
+    <div id="courNotice" role="status" aria-live="polite"></div>
+
+    <div class="account-hero">
+      <div>
+        <p class="eyebrow">LOGÍSTICA &amp; ENTREGAS</p>
+        <h1>Portal do Entregador</h1>
+        <p class="help" style="margin:0">Cadastre-se para prestar serviços de entrega aos restaurantes da plataforma com seu próprio <code>courier_id</code>.</p>
+      </div>
+      <div class="id-badges" id="courIdBadges"></div>
+    </div>
+
+    <section id="courRegisterSection" class="account-card">
+      <h2 id="courFormTitle">Cadastro de Entregador</h2>
+      <p class="help">Crie sua conta de entregador ou ative seu perfil no <code>user_id</code> atual.</p>
+      <form id="courRegisterForm" class="account-form-grid">
+        <div id="courAccountFields" class="account-form-grid">
+          <div class="account-row-2">
+            <label>Nome *
+              <input type="text" id="courFirstName" required>
+            </label>
+            <label>Sobrenome *
+              <input type="text" id="courLastName" required>
+            </label>
+          </div>
+          <div class="account-row-2">
+            <label>E-mail *
+              <input type="email" id="courEmail" required>
+            </label>
+            <label>Senha (8+ caracteres) *
+              <input type="password" id="courPassword" minlength="8" required>
+            </label>
+          </div>
+        </div>
+
+        <div class="account-row-2">
+          <label>Telefone / WhatsApp
+            <input type="text" id="courPhone" placeholder="+55 11 99999-9999">
+          </label>
+          <label>Veículo
+            <select id="courVehicle">
+              <option value="motorcycle">Moto</option>
+              <option value="bike">Bicicleta</option>
+              <option value="car">Carro</option>
+              <option value="on_foot">A pé</option>
+              <option value="other">Outro</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="account-row-2">
+          <label>Cidade de atuação
+            <input type="text" id="courCity" placeholder="São Paulo">
+          </label>
+          <label>País (sigla)
+            <input type="text" id="courCountry" maxlength="2" placeholder="BR">
+          </label>
+        </div>
+
+        <label>Disponibilidade / Turnos
+          <input type="text" id="courAvail" placeholder="Ex.: Almoço e jantar, seg a sáb">
+        </label>
+
+        <label class="cust-check" id="courLgpdWrap">
+          <input type="checkbox" id="courLgpd" required>
+          <span>Aceito os Termos de Parceria e Política de Privacidade (LGPD).</span>
+        </label>
+
+        <div>
+          <button type="submit" class="button" id="courSubmitBtn">Cadastrar como Entregador</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="courProfileSection" class="account-card" hidden>
+      <div class="card-head-row">
+        <div>
+          <h2>Meu Perfil de Entregador</h2>
+          <span class="badge-soon" id="courStatusBadge">Status: pending</span>
+        </div>
+        <a href="/conta.html" class="button ghost small" style="color:#0F2A26;border-color:#0F2A26">Abrir Minha Conta</a>
+      </div>
+      <p class="help">Seu perfil está vinculado ao seu <code>user_id</code> e pronto para futuras rotas e entregas de restaurantes parceiros.</p>
+
+      <form id="courUpdateForm" class="account-form-grid">
+        <div class="account-row-2">
+          <label>Telefone / WhatsApp
+            <input type="text" id="updCourPhone">
+          </label>
+          <label>Veículo
+            <select id="updCourVehicle">
+              <option value="motorcycle">Moto</option>
+              <option value="bike">Bicicleta</option>
+              <option value="car">Carro</option>
+              <option value="on_foot">A pé</option>
+              <option value="other">Outro</option>
+            </select>
+          </label>
+        </div>
+        <div class="account-row-2">
+          <label>Cidade de atuação
+            <input type="text" id="updCourCity">
+          </label>
+          <label>País (sigla)
+            <input type="text" id="updCourCountry" maxlength="2">
+          </label>
+        </div>
+        <label>Disponibilidade / Turnos
+          <input type="text" id="updCourAvail">
+        </label>
+        <div>
+          <button type="submit" class="button">Atualizar dados do Entregador</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <script src="/customer-auth.js"></script>
+  <script src="/entregador.js" type="module"></script>
+</body>
+</html>

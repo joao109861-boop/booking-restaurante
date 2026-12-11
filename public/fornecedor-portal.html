@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0F2A26">
+  <title>Portal do Fornecedor — Booking Restaurantes</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/customer-auth.css">
+  <link rel="stylesheet" href="/conta.css">
+</head>
+<body class="account-page">
+  <header class="topbar">
+    <a class="brand" href="/home.html">
+      <span class="brand-mark">⌖</span>
+      <span>Booking <small>FORNECEDOR</small></span>
+    </a>
+    <div class="topbar-meta" style="display:flex;gap:8px;align-items:center;">
+      <a href="/home.html" class="button ghost small">← Portal Inicial</a>
+      <a href="/fornecedores.html" class="button ghost small">Gestão B2B</a>
+    </div>
+  </header>
+
+  <main class="account-main">
+    <div id="supNotice" role="status" aria-live="polite"></div>
+
+    <div class="account-hero">
+      <div>
+        <p class="eyebrow">PARCEIROS DE SUPRIMENTOS &amp; SERVIÇOS</p>
+        <h1>Portal do Fornecedor</h1>
+        <p class="help" style="margin:0">Cadastre sua empresa para fornecer produtos e serviços aos restaurantes da plataforma com seu próprio <code>supplier_id</code>.</p>
+      </div>
+      <div class="id-badges" id="supIdBadges"></div>
+    </div>
+
+    <section id="supRegisterSection" class="account-card">
+      <h2 id="supFormTitle">Cadastro de Fornecedor</h2>
+      <p class="help" id="supFormHelp">Crie sua conta de parceiro ou ative o perfil de fornecedor no seu <code>user_id</code> atual.</p>
+      <form id="supRegisterForm" class="account-form-grid">
+        <div id="supAccountFields" class="account-form-grid">
+          <div class="account-row-2">
+            <label>Nome do responsável *
+              <input type="text" id="supFirstName" required>
+            </label>
+            <label>Sobrenome *
+              <input type="text" id="supLastName" required>
+            </label>
+          </div>
+          <div class="account-row-2">
+            <label>E-mail corporativo *
+              <input type="email" id="supEmail" required>
+            </label>
+            <label>Senha (8+ caracteres) *
+              <input type="password" id="supPassword" minlength="8" required>
+            </label>
+          </div>
+        </div>
+
+        <div class="account-row-2">
+          <label>Empresa / Razão Social *
+            <input type="text" id="supCompany" required placeholder="Ex.: Distribuidora Central Ltda.">
+          </label>
+          <label>CNPJ / RUC / Documento
+            <input type="text" id="supTaxId" placeholder="Opcional">
+          </label>
+        </div>
+
+        <div class="account-row-2">
+          <label>Telefone / WhatsApp
+            <input type="text" id="supPhone" placeholder="+55 11 99999-9999">
+          </label>
+          <label>Cidade / País
+            <div style="display:grid;grid-template-columns:1fr 90px;gap:8px">
+              <input type="text" id="supCity" placeholder="São Paulo">
+              <input type="text" id="supCountry" maxlength="2" placeholder="BR">
+            </div>
+          </label>
+        </div>
+
+        <label>Categorias fornecidas (separadas por vírgula)
+          <input type="text" id="supCategories" placeholder="Carnes, Hortifruti, Bebidas, Embalagens">
+        </label>
+
+        <label>Descrição dos produtos e serviços
+          <textarea id="supDesc" rows="3" placeholder="Conte brevemente o que sua empresa fornece aos restaurantes..."></textarea>
+        </label>
+
+        <label class="cust-check" id="supLgpdWrap">
+          <input type="checkbox" id="supLgpd" required>
+          <span>Aceito os Termos de Parceria e Política de Privacidade (LGPD).</span>
+        </label>
+
+        <div>
+          <button type="submit" class="button" id="supSubmitBtn">Cadastrar como Fornecedor</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="supProfileSection" class="account-card" hidden>
+      <div class="card-head-row">
+        <div>
+          <h2 id="supProfileCompany">Minha Empresa</h2>
+          <span class="badge-soon" id="supStatusBadge">Status: pending</span>
+        </div>
+        <a href="/conta.html" class="button ghost small" style="color:#0F2A26;border-color:#0F2A26">Abrir Minha Conta</a>
+      </div>
+      <p class="help">Seu perfil de fornecedor está vinculado ao seu <code>user_id</code> e pronto para futuras cotações e pedidos B2B.</p>
+
+      <form id="supUpdateForm" class="account-form-grid">
+        <div class="account-row-2">
+          <label>Empresa / Razão Social *
+            <input type="text" id="updSupCompany" required>
+          </label>
+          <label>CNPJ / RUC
+            <input type="text" id="updSupTaxId">
+          </label>
+        </div>
+        <div class="account-row-2">
+          <label>Telefone / WhatsApp
+            <input type="text" id="updSupPhone">
+          </label>
+          <label>Cidade / País
+            <div style="display:grid;grid-template-columns:1fr 90px;gap:8px">
+              <input type="text" id="updSupCity">
+              <input type="text" id="updSupCountry" maxlength="2">
+            </div>
+          </label>
+        </div>
+        <label>Categorias (separadas por vírgula)
+          <input type="text" id="updSupCategories">
+        </label>
+        <label>Descrição
+          <textarea id="updSupDesc" rows="3"></textarea>
+        </label>
+        <div>
+          <button type="submit" class="button">Atualizar dados do Fornecedor</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <script src="/customer-auth.js"></script>
+  <script src="/fornecedor-portal.js" type="module"></script>
+</body>
+</html>

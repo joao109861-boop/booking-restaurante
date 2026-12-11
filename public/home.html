@@ -5,11 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Booking Restaurantes — Portal Inicial</title>
   <meta name="description" content="Portal de acesso rápido a todas as telas do ecossistema Booking Restaurantes.">
+  <meta name="theme-color" content="#0F2A26">
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/home.css">
+  <link rel="stylesheet" href="/customer-auth.css">
 </head>
 <body class="portal-page">
   <header class="topbar">
@@ -18,7 +21,7 @@
       <span>Booking <small>RESTAURANTES</small></span>
     </a>
     <div class="topbar-meta">
-      <span class="portal-pill">Portal Inicial · 12 telas</span>
+      <span class="portal-pill">Portal Inicial · 15 telas</span>
       <a href="/index.html" class="button ghost small">Cadastro</a>
     </div>
   </header>
@@ -53,7 +56,7 @@
           <p class="eyebrow">EXPERIÊNCIA DO CONSUMIDOR</p>
           <h2 id="sec-cliente">Jornada do Cliente</h2>
         </div>
-        <span class="section-count">5 telas</span>
+        <span class="section-count">6 telas</span>
       </div>
 
       <div class="cards-grid">
@@ -123,6 +126,20 @@
           </div>
           <div class="card-foot">
             <code class="route-badge">/checkout.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+
+        <a class="screen-card" href="/conta.html">
+          <div class="card-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Minha Conta (Cliente)</h3>
+            <p>Perfil, Passkey/Biometria, preferências, Home &amp; Modo Viagem, favoritos, reservas e avisos PWA.</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge">/conta.html</code>
             <span class="card-arrow" aria-hidden="true">→</span>
           </div>
         </a>
@@ -265,12 +282,53 @@
         </a>
       </div>
     </section>
+    <!-- 5. PARCEIROS DO ECOSSISTEMA -->
+    <section class="portal-section" aria-labelledby="sec-parceiros">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">CONTA DE PARCEIROS</p>
+          <h2 id="sec-parceiros">Fornecedores &amp; Entregadores</h2>
+        </div>
+        <span class="section-count">2 telas</span>
+      </div>
+
+      <div class="cards-grid">
+        <a class="screen-card" href="/fornecedor-portal.html">
+          <div class="card-icon icon-copper" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4-9 4-9-4Z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Portal do Fornecedor</h3>
+            <p>Cadastro e perfil de fornecedores de produtos e serviços para restaurantes (supplier_id).</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge">/fornecedor-portal.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+
+        <a class="screen-card" href="/entregador.html">
+          <div class="card-icon icon-forest" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="6" cy="17" r="3"/><circle cx="18" cy="17" r="3"/><path d="M6 17h4l3-7h4l1 4"/><path d="M13 10h-3l-2 4"/></svg>
+          </div>
+          <div class="card-body">
+            <h3>Portal do Entregador</h3>
+            <p>Cadastro e perfil de entregadores parceiros vinculados aos restaurantes (courier_id).</p>
+          </div>
+          <div class="card-foot">
+            <code class="route-badge">/entregador.html</code>
+            <span class="card-arrow" aria-hidden="true">→</span>
+          </div>
+        </a>
+      </div>
+    </section>
   </main>
 
   <footer class="portal-footer">
     <span>Booking Restaurantes · Portal de Navegação</span>
   </footer>
 
+  <script src="/customer-auth.js"></script>
   <script src="/home.js" type="module"></script>
 </body>
 </html>

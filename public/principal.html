@@ -5,15 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Booking Restaurantes — Buscar restaurantes</title>
   <meta name="description" content="Descubra restaurantes publicados por nome, cidade, bairro, especialidade e distância.">
+  <meta name="theme-color" content="#0F2A26">
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/principal.css">
+  <link rel="stylesheet" href="/customer-auth.css">
   <link rel="stylesheet" href="/components/restaurant-location-map.css">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 </head>
 <body class="discover">
   <header class="topbar">
     <a class="brand" href="/principal.html"><span class="brand-mark">⌖</span><span>Booking <small>RESTAURANTES</small></span></a>
-    <a id="goRegister" class="button ghost" href="/index.html">Cadastro</a>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <a id="goRegister" class="button ghost" href="/index.html">Cadastro</a>
+    </div>
   </header>
 
   <main>
@@ -96,6 +101,7 @@
     <button type="button" id="btnNavMap"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.800 12 21 12 21z"></path><circle cx="12" cy="9.500" r="2.500"></circle></svg>Mapa</button>
   </nav>
 
+  <script src="/customer-auth.js"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="/principal.js" type="module"></script>
   <script src="/analytics-tracker.js" defer></script>

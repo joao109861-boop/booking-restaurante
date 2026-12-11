@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0F2A26">
+  <title>Minha Conta — Booking Restaurantes</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/customer-auth.css">
+  <link rel="stylesheet" href="/conta.css">
+</head>
+<body class="account-page">
+  <header class="topbar">
+    <a class="brand" href="/home.html">
+      <span class="brand-mark">⌖</span>
+      <span>Booking <small>MINHA CONTA</small></span>
+    </a>
+    <div class="topbar-meta" style="display:flex;gap:8px;align-items:center;">
+      <a href="/principal.html" class="button ghost small">Buscar Restaurantes</a>
+    </div>
+  </header>
+
+  <main class="account-main">
+    <div id="accountNotice" role="status" aria-live="polite"></div>
+
+    <!-- Fluxo de redefinição de senha via ?reset_token=... -->
+    <section id="resetPasswordCard" class="account-card" hidden>
+      <h2>Criar nova senha</h2>
+      <p class="help">Defina uma nova senha para acessar sua conta.</p>
+      <form id="resetPasswordForm" class="account-form-grid">
+        <label>Nova senha (mínimo 8 caracteres)
+          <input type="password" id="resetNewPassword" minlength="8" required>
+        </label>
+        <button type="submit" class="button">Salvar nova senha</button>
+      </form>
+    </section>
+
+    <!-- Estado visitante (não logado) -->
+    <section id="guestGateCard" class="account-card account-guest" hidden>
+      <p class="eyebrow">ÁREA DO CLIENTE</p>
+      <h1>Entre ou crie sua conta</h1>
+      <p>Centralize suas reservas, favoritos, preferências gastronômicas, Modo Viagem e avisos de promoções e compra coletiva em um único <code>user_id</code>.</p>
+      <div class="account-guest-actions">
+        <button type="button" class="button" id="gateLoginBtn">Entrar na conta</button>
+        <button type="button" class="button secondary" id="gateRegisterBtn">Criar conta gratuita</button>
+      </div>
+    </section>
+
+    <!-- Painel logado -->
+    <section id="accountWorkspace" hidden>
+      <div class="account-hero">
+        <div>
+          <p class="eyebrow">IDENTIDADE &amp; PREFERÊNCIAS DO CLIENTE</p>
+          <h1 id="accHeroName">Olá!</h1>
+          <div class="id-badges" id="accIdBadges"></div>
+        </div>
+        <div class="account-hero-actions">
+          <button type="button" class="button small secondary" id="installPwaBtn" hidden>📲 Instalar App</button>
+        </div>
+      </div>
+
+      <nav class="account-tabs" role="tablist">
+        <button type="button" class="acc-tab active" data-tab="perfil">Perfil &amp; Segurança</button>
+        <button type="button" class="acc-tab" data-tab="viagem">Preferências, Home &amp; Modo Viagem</button>
+        <button type="button" class="acc-tab" data-tab="reservas">Reservas, Favoritos &amp; Métricas</button>
+        <button type="button" class="acc-tab" data-tab="avisos">Avisos, Push PWA &amp; E-mails</button>
+      </nav>
+
+      <!-- ABA 1: PERFIL & SEGURANÇA -->
+      <div class="acc-pane active" data-pane="perfil">
+        <div class="account-grid-2">
+          <article class="account-card">
+            <h2>Dados pessoais &amp; WhatsApp</h2>
+            <p class="help">Seu número é usado para confirmações de reserva e check-in via WhatsApp API.</p>
+            <form id="profileForm" class="account-form-grid">
+              <div class="account-row-2">
+                <label>Nome *
+                  <input type="text" id="profFirst" required>
+                </label>
+                <label>Sobrenome *
+                  <input type="text" id="profLast" required>
+                </label>
+              </div>
+              <label>E-mail
+                <input type="email" id="profEmail" readonly>
+              </label>
+              <label>Telefone / WhatsApp (com DDI e DDD)
+                <input type="text" id="profPhone" placeholder="+55 11 99999-9999">
+              </label>
+              <label class="cust-check">
+                <input type="checkbox" id="profWaOpt">
+                <span>Receber avisos de reservas e check-in no WhatsApp</span>
+              </label>
+              <label class="cust-check">
+                <input type="checkbox" id="profMktOpt">
+                <span>Receber recomendações de pratos, promoções e compra coletiva</span>
+              </label>
+              <button type="submit" class="button">Salvar alterações</button>
+            </form>
+          </article>
+
+          <article class="account-card">
+            <h2>Segurança, Passkey &amp; Biometria</h2>
+            <div class="security-block">
+              <h3>Passkeys (Face ID / Digital / Windows Hello)</h3>
+              <p class="help">Entre sem senha usando a biometria nativa do seu celular ou computador.</p>
+              <div id="passkeyList" class="passkey-list"></div>
+              <button type="button" class="button secondary small" id="addPasskeyBtn">+ Ativar Face ID / Passkey neste aparelho</button>
+            </div>
+
+            <div class="security-block future-face-box">
+              <div class="future-face-head">
+                <strong>Reconhecimento Facial (KYC)</strong>
+                <span class="badge-soon">Em breve</span>
+              </div>
+              <p class="help" style="margin:4px 0 0">A estrutura de fatores biométricos do seu <code>user_id</code> já está preparada para verificação facial por câmera nas próximas etapas.</p>
+            </div>
+
+            <div class="security-block">
+              <h3>Alterar senha</h3>
+              <form id="changePasswordForm" class="account-form-grid">
+                <label>Senha atual
+                  <input type="password" id="curPass" required>
+                </label>
+                <label>Nova senha (8+ caracteres)
+                  <input type="password" id="newPass" minlength="8" required>
+                </label>
+                <button type="submit" class="button ghost small" style="color:#0F2A26;border-color:#0F2A26">Atualizar senha</button>
+              </form>
+            </div>
+          </article>
+        </div>
+      </div>
+
+      <!-- ABA 2: PREFERÊNCIAS, HOME & MODO VIAGEM -->
+      <div class="acc-pane" data-pane="viagem">
+        <div class="account-grid-2">
+          <article class="account-card">
+            <h2>Preferências gastronômicas</h2>
+            <p class="help">Selecione suas cozinhas, restrições e faixa de preferência para futuras recomendações.</p>
+
+            <h3>Cozinhas favoritas</h3>
+            <div id="cuisineChips" class="chips-wrap"></div>
+
+            <h3 style="margin-top:16px">Restrições &amp; estilo</h3>
+            <div id="dietaryChips" class="chips-wrap"></div>
+
+            <h3 style="margin-top:16px">Faixa de valor preferida</h3>
+            <div id="priceChips" class="chips-wrap"></div>
+
+            <div style="margin-top:16px">
+              <button type="button" class="button" id="savePrefsBtn">Salvar preferências</button>
+            </div>
+          </article>
+
+          <article class="account-card">
+            <h2>Localidade Home &amp; Modo Viagem</h2>
+            <p class="help">Defina sua cidade principal (Home) e ative o Modo Viagem para receber sugestões antes e durante suas viagens.</p>
+
+            <form id="homeLocationForm" class="account-form-grid" style="margin-bottom:18px">
+              <div class="account-row-2">
+                <label>Cidade Home *
+                  <input type="text" id="homeCity" required placeholder="Ex.: São Paulo">
+                </label>
+                <label>País (sigla)
+                  <input type="text" id="homeCountry" maxlength="2" placeholder="BR">
+                </label>
+              </div>
+              <button type="submit" class="button small secondary">Salvar cidade Home</button>
+            </form>
+
+            <div class="travel-toggle-bar">
+              <div>
+                <strong>Modo Viagem</strong>
+                <small id="travelModeHint">Ative para descobrir restaurantes e ofertas nos seus próximos destinos.</small>
+              </div>
+              <label class="switch-label">
+                <input type="checkbox" id="travelModeToggle">
+                <span id="travelModeState">Desativado</span>
+              </label>
+            </div>
+
+            <form id="travelDestForm" class="account-form-grid" style="margin-top:14px">
+              <div class="account-row-2">
+                <label>Destino da viagem (Cidade) *
+                  <input type="text" id="travelCity" required placeholder="Ex.: Assunção">
+                </label>
+                <label>País (sigla)
+                  <input type="text" id="travelCountry" maxlength="2" placeholder="PY">
+                </label>
+              </div>
+              <div class="account-row-2">
+                <label>Chegada
+                  <input type="date" id="travelStart">
+                </label>
+                <label>Retorno
+                  <input type="date" id="travelEnd">
+                </label>
+              </div>
+              <button type="submit" class="button small">+ Adicionar destino de viagem</button>
+            </form>
+
+            <h3 style="margin-top:18px">Meus locais &amp; destinos</h3>
+            <div id="locationsList" class="stack-list"></div>
+
+            <h3 style="margin-top:18px">Sugestões para suas viagens</h3>
+            <div id="travelSuggestionsList" class="stack-list"></div>
+          </article>
+        </div>
+      </div>
+
+      <!-- ABA 3: RESERVAS, FAVORITOS & MÉTRICAS -->
+      <div class="acc-pane" data-pane="reservas">
+        <div class="metrics-strip" id="metricsStrip"></div>
+        <div class="account-grid-2" style="margin-top:18px">
+          <article class="account-card">
+            <h2>Minhas Reservas</h2>
+            <div id="reservationsList" class="stack-list"></div>
+          </article>
+          <article class="account-card">
+            <h2>Restaurantes Favoritos</h2>
+            <div id="favoritesList" class="stack-list"></div>
+          </article>
+        </div>
+      </div>
+
+      <!-- ABA 4: AVISOS, PUSH PWA & E-MAILS -->
+      <div class="acc-pane" data-pane="avisos">
+        <div class="account-grid-2">
+          <article class="account-card">
+            <div class="card-head-row">
+              <h2>Avisos &amp; Push no Celular (PWA)</h2>
+              <button type="button" class="button ghost small" id="markAllReadBtn" style="color:#0F2A26;border-color:#0F2A26">Marcar todas como lidas</button>
+            </div>
+            <div class="push-box">
+              <div>
+                <strong>Notificações Push neste aparelho</strong>
+                <small id="pushStatusText">Receba alertas de Modo Viagem, promoções e reservas.</small>
+              </div>
+              <button type="button" class="button small" id="enablePushBtn">Ativar Push</button>
+            </div>
+            <div id="notificationsList" class="stack-list" style="margin-top:14px"></div>
+          </article>
+
+          <article class="account-card">
+            <h2>Histórico de E-mails Enviados</h2>
+            <p class="help">Registro de todos os e-mails disparados ou simulados para a sua conta.</p>
+            <div id="emailLogsList" class="stack-list"></div>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/customer-auth.js"></script>
+  <script src="/conta.js" type="module"></script>
+</body>
+</html>
