@@ -264,6 +264,57 @@ test('Booking BI Integração: RBAC, Multi-Tenant e Cenários Críticos', async 
     assert.equal(tblDrillRes.status, 200);
     assert.equal(tblDrillRes.json.rows.length, 2);
 
+    // Metas financeiras de mesa: padrão per_guest, específica por mesa e edição sem duplicação
+    const gDefRes = await callApi('POST', '/api/analytics/goals', {
+      restaurant_id: restAId,
+      kind: 'table',
+      scope_type: 'per_guest',
+      target_per_guest: 80000,
+      threshold_red_pct: 50,
+      threshold_yellow_pct: 100,
+      grace_period_min: 15
+    }, ownerAuth);
+    assert.equal(gDefRes.status, 201);
+
+    const gTbl1Res = await callApi('POST', '/api/analytics/goals', {
+      restaurant_id: restAId,
+      kind: 'table',
+      scope_type: 'table',
+      table_id: tableA1,
+      target_amount: 350000,
+      threshold_red_pct: 40,
+      threshold_yellow_pct: 100,
+      grace_period_min: 10
+    }, ownerAuth);
+    assert.equal(gTbl1Res.status, 201);
+
+    const gTbl1UpdateRes = await callApi('POST', '/api/analytics/goals', {
+      id: gTbl1Res.json.id,
+      restaurant_id: restAId,
+      kind: 'table',
+      scope_type: 'table',
+      table_id: tableA1,
+      target_amount: 420000,
+      threshold_red_pct: 45,
+      threshold_yellow_pct: 105,
+      grace_period_min: 12
+    }, ownerAuth);
+    assert.equal(gTbl1UpdateRes.status, 201);
+    assert.equal(gTbl1UpdateRes.json.id, gTbl1Res.json.id);
+
+    const tblGoalsAfter = await callApi('GET', `/api/analytics/tables?restaurant_id=${restAId}&period=30d`, null, ownerAuth);
+    assert.equal(tblGoalsAfter.status, 200);
+    const m1Goal = tblGoalsAfter.json.tables.find(t => t.table_id === tableA1).goal_config;
+    const m2Goal = tblGoalsAfter.json.tables.find(t => t.table_id === tableA2).goal_config;
+    assert.equal(m1Goal.is_custom, true);
+    assert.equal(m1Goal.target_amount, 420000);
+    assert.equal(m1Goal.threshold_red_pct, 45);
+    assert.equal(m2Goal.is_custom, false);
+    assert.equal(m2Goal.source, 'per_guest');
+    assert.equal(m2Goal.target_per_guest, 80000);
+    const m1ActiveGoals = db.prepare("SELECT COUNT(*) AS cnt FROM table_goals WHERE restaurant_id=? AND scope_type='table' AND table_id=? AND active=1").get(restAId, tableA1);
+    assert.equal(Number(m1ActiveGoals.cnt), 1);
+
     const wtrRes = await callApi('GET', `/api/analytics/waiters?restaurant_id=${restAId}&period=30d`, null, waiterAuth);
     assert.equal(wtrRes.status, 200);
     assert.ok(wtrRes.json.ranking.every(w => w.waiter_id === waiter1Id));

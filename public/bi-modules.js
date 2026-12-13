@@ -321,30 +321,100 @@ export function renderTablesTab(container, data, { currentLayer = 'financial', s
       </div>
     </div>
 
-    <div class="bi-two-cols">
-      <div class="bi-panel">
-        <h3>RevPASH por Ambiente</h3>
-        <div class="bi-table-wrap">
-          <table class="bi-data-table">
-            <thead><tr><th>Ambiente</th><th>Mesas</th><th>Lugares</th><th>Receita</th><th>RevPASH</th></tr></thead>
-            <tbody>
-              ${(data.revpash_by_area || []).map(a => `<tr><td>${escapeHtml(a.area_name)}</td><td>${a.tables}</td><td>${a.seats}</td><td>${formatPYG(a.revenue, cur)}</td><td>${formatMetricObj(a.revpash, v => formatPYG(v, cur))}</td></tr>`).join('')}
-            </tbody>
-          </table>
-        </div>
+    <div class="bi-panel">
+      <h3>RevPASH por Ambiente</h3>
+      <div class="bi-table-wrap">
+        <table class="bi-data-table">
+          <thead><tr><th>Ambiente</th><th>Mesas</th><th>Lugares</th><th>Receita</th><th>RevPASH</th></tr></thead>
+          <tbody>
+            ${(data.revpash_by_area || []).map(a => `<tr><td>${escapeHtml(a.area_name)}</td><td>${a.tables}</td><td>${a.seats}</td><td>${formatPYG(a.revenue, cur)}</td><td>${formatMetricObj(a.revpash, v => formatPYG(v, cur))}</td></tr>`).join('')}
+          </tbody>
+        </table>
       </div>
+    </div>
 
-      <form id="biFormTableGoal" class="bi-panel bi-form-panel">
-        <h3>Configurar Meta Financeira de Mesa</h3>
+    <div class="bi-panel">
+      <form id="biFormTableGoal" class="bi-form-panel">
+        <div class="bi-panel-head">
+          <h3>Configurar Meta Financeira de Mesa</h3>
+        </div>
+        <div id="biTableGoalEditBanner" class="bi-goal-edit-banner" hidden>
+          <span id="biTableGoalEditText">Editando meta da mesa</span>
+          <button type="button" id="biCancelTableGoalEdit" class="button ghost small">Cancelar edição</button>
+        </div>
+        <input type="hidden" name="id" value="">
         <div class="bi-form-grid">
-          <label>Escopo<select name="scope_type"><option value="per_guest">Por Pessoa</option><option value="default">Padrão Mesa</option><option value="table">Mesa Específica</option></select></label>
-          <label>Meta por Pessoa (${escapeHtml(cur)})<input type="number" name="target_per_guest" min="0" step="5000" value="100000"></label>
+          <label>Escopo
+            <select name="scope_type">
+              <option value="per_guest">Padrão — Por Pessoa</option>
+              <option value="default">Padrão — Fixo por Mesa</option>
+              <option value="table">Mesa Específica</option>
+            </select>
+          </label>
+          <label id="biTableGoalTableWrap" hidden>Mesa
+            <select name="table_id">
+              <option value="">Selecione a mesa</option>
+              ${[...(data.tables || [])]
+                .sort((a, b) => String(a.table_code).localeCompare(String(b.table_code), 'pt-BR', { numeric: true }))
+                .map(t => `<option value="${escapeHtml(t.table_id)}">${escapeHtml(t.table_code)} (${escapeHtml(t.area_name || 'Salão')})</option>`)
+                .join('')}
+            </select>
+          </label>
+          <label>Meta Fixa da Mesa (${escapeHtml(cur)})<input type="number" name="target_amount" min="0" step="5000" placeholder="Opcional"></label>
+          <label>Meta por Pessoa (${escapeHtml(cur)})<input type="number" name="target_per_guest" min="0" step="5000" value="100000" placeholder="Opcional"></label>
           <label>Vermelho abaixo (%)<input type="number" name="threshold_red_pct" min="5" max="95" value="50"></label>
           <label>Amarelo até (%)<input type="number" name="threshold_yellow_pct" min="20" max="150" value="100"></label>
           <label>Carência Inicial (min)<input type="number" name="grace_period_min" min="0" max="60" value="15"></label>
         </div>
-        <button type="submit" class="button secondary small">Salvar Regra de Mesa</button>
+        <div class="bi-filter-actions">
+          <button type="submit" id="biTableGoalSubmitBtn" class="button secondary small">Salvar Regra de Mesa</button>
+        </div>
       </form>
+
+      <h4 class="bi-goal-subhead">Metas Ajustadas por Mesa Cadastrada</h4>
+      <div class="bi-table-wrap">
+        <table class="bi-data-table" id="biTableGoalsList">
+          <thead>
+            <tr>
+              <th>Mesa</th>
+              <th>Ambiente</th>
+              <th>Lugares</th>
+              <th>Origem</th>
+              <th>Meta Fixa</th>
+              <th>Meta / Pessoa</th>
+              <th>Faixas (🔴 / 🟡)</th>
+              <th>Carência</th>
+              <th>Editar</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${[...(data.tables || [])]
+              .sort((a, b) => String(a.table_code).localeCompare(String(b.table_code), 'pt-BR', { numeric: true }))
+              .map(t => {
+                const gc = t.goal_config || {};
+                const src = gc.source || 'none';
+                const srcLabel = src === 'table'
+                  ? 'Específica'
+                  : (src === 'area' ? 'Ambiente' : ((src === 'default' || src === 'per_guest') ? 'Padrão' : 'Sem meta'));
+                return `
+                  <tr data-goal-row-table="${escapeHtml(t.table_id)}">
+                    <td><strong>${escapeHtml(t.table_code)}</strong></td>
+                    <td>${escapeHtml(t.area_name || 'Salão')}</td>
+                    <td>${t.capacity_max}</td>
+                    <td><span class="bi-goal-badge src-${escapeHtml(src)}">${escapeHtml(srcLabel)}</span></td>
+                    <td>${gc.target_amount !== null && gc.target_amount !== undefined ? formatPYG(gc.target_amount, cur) : '—'}</td>
+                    <td>${gc.target_per_guest !== null && gc.target_per_guest !== undefined ? formatPYG(gc.target_per_guest, cur) : '—'}</td>
+                    <td>&lt; ${gc.threshold_red_pct ?? 50}% / ${gc.threshold_yellow_pct ?? 100}%</td>
+                    <td>${gc.grace_period_min ?? 15} min</td>
+                    <td>
+                      <button type="button" class="button ghost small bi-edit-goal-btn" data-edit-table-goal="${escapeHtml(t.table_id)}" title="Editar meta da mesa ${escapeHtml(t.table_code)}" aria-label="Editar meta da mesa ${escapeHtml(t.table_code)}">✏️ Editar</button>
+                    </td>
+                  </tr>
+                `;
+              }).join('') || '<tr><td colspan="9">Nenhuma mesa cadastrada.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <div class="bi-panel">
@@ -357,7 +427,84 @@ export function renderTablesTab(container, data, { currentLayer = 'financial', s
   container.querySelector('#tableSortSelect')?.addEventListener('change', e => onSortChange && onSortChange(e.target.value));
   container.querySelectorAll('[data-drill-table]').forEach(btn => btn.addEventListener('click', () => onDrilldown('table_sessions', btn.dataset.drillTable, btn.dataset.drillLabel)));
   container.querySelectorAll('[data-drill-table-res]').forEach(btn => btn.addEventListener('click', () => onDrilldown('table_reservations', btn.dataset.drillTableRes, btn.dataset.drillLabel)));
-  container.querySelector('#biFormTableGoal')?.addEventListener('submit', e => { e.preventDefault(); onSaveTableGoal(Object.fromEntries(new FormData(e.target))); });
+
+  const goalForm = container.querySelector('#biFormTableGoal');
+  const scopeSelect = goalForm?.querySelector('select[name="scope_type"]');
+  const tableWrap = goalForm?.querySelector('#biTableGoalTableWrap');
+  const tableSelect = goalForm?.querySelector('select[name="table_id"]');
+  const editBanner = goalForm?.querySelector('#biTableGoalEditBanner');
+  const editText = goalForm?.querySelector('#biTableGoalEditText');
+  const submitBtn = goalForm?.querySelector('#biTableGoalSubmitBtn');
+  const cancelEditBtn = goalForm?.querySelector('#biCancelTableGoalEdit');
+
+  function syncGoalScopeUi() {
+    const isTable = scopeSelect?.value === 'table';
+    if (tableWrap) tableWrap.hidden = !isTable;
+    if (tableSelect) tableSelect.required = isTable;
+  }
+
+  function clearRowHighlight() {
+    container.querySelectorAll('#biTableGoalsList tr.bi-row-editing').forEach(tr => tr.classList.remove('bi-row-editing'));
+  }
+
+  function resetGoalForm() {
+    if (!goalForm) return;
+    goalForm.elements.id.value = '';
+    if (scopeSelect) scopeSelect.value = 'per_guest';
+    if (tableSelect) tableSelect.value = '';
+    goalForm.elements.target_amount.value = '';
+    goalForm.elements.target_per_guest.value = '100000';
+    goalForm.elements.threshold_red_pct.value = '50';
+    goalForm.elements.threshold_yellow_pct.value = '100';
+    goalForm.elements.grace_period_min.value = '15';
+    if (editBanner) editBanner.hidden = true;
+    if (submitBtn) submitBtn.textContent = 'Salvar Regra de Mesa';
+    clearRowHighlight();
+    syncGoalScopeUi();
+  }
+
+  scopeSelect?.addEventListener('change', () => {
+    if (scopeSelect.value !== 'table' && goalForm) {
+      goalForm.elements.id.value = '';
+      if (editBanner) editBanner.hidden = true;
+      if (submitBtn) submitBtn.textContent = 'Salvar Regra de Mesa';
+      clearRowHighlight();
+    }
+    syncGoalScopeUi();
+  });
+
+  cancelEditBtn?.addEventListener('click', resetGoalForm);
+
+  container.querySelectorAll('[data-edit-table-goal]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!goalForm) return;
+      const tbl = (data.tables || []).find(item => item.table_id === btn.dataset.editTableGoal);
+      if (!tbl) return;
+      const gc = tbl.goal_config || {};
+      goalForm.elements.id.value = gc.is_custom && gc.rule_id ? gc.rule_id : '';
+      if (scopeSelect) scopeSelect.value = 'table';
+      syncGoalScopeUi();
+      if (tableSelect) tableSelect.value = tbl.table_id;
+      goalForm.elements.target_amount.value = gc.target_amount !== null && gc.target_amount !== undefined ? gc.target_amount : '';
+      goalForm.elements.target_per_guest.value = gc.target_per_guest !== null && gc.target_per_guest !== undefined ? gc.target_per_guest : '';
+      goalForm.elements.threshold_red_pct.value = gc.threshold_red_pct ?? 50;
+      goalForm.elements.threshold_yellow_pct.value = gc.threshold_yellow_pct ?? 100;
+      goalForm.elements.grace_period_min.value = gc.grace_period_min ?? 15;
+
+      if (editText) editText.textContent = `Editando meta financeira da Mesa ${tbl.table_code}`;
+      if (editBanner) editBanner.hidden = false;
+      if (submitBtn) submitBtn.textContent = `Atualizar Meta — ${tbl.table_code}`;
+      clearRowHighlight();
+      container.querySelector(`#biTableGoalsList tr[data-goal-row-table="${CSS.escape(tbl.table_id)}"]`)?.classList.add('bi-row-editing');
+      goalForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      goalForm.elements.target_amount.focus();
+    });
+  });
+
+  goalForm?.addEventListener('submit', e => {
+    e.preventDefault();
+    onSaveTableGoal(Object.fromEntries(new FormData(e.target)));
+  });
 }
 
 function computeNextWaiterCodeFallback(ranking = []) {
