@@ -1,4 +1,5 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
   "framework": null,
   "outputDirectory": "public",
@@ -6,11 +7,25 @@
     "api/index.js": {
       "maxDuration": 30,
       "includeFiles": "{server.js,db-adapter.js,lib/**,ingredient-catalog-seed.js,drinks-catalog-seed.js,pizza-catalog.csv,catalogo_pizzas_completo.csv}"
+    },
+    "api/schedules/daily-restaurant.js": {
+      "maxDuration": 60,
+      "includeFiles": "{db-adapter.js,lib/agents/**}",
+      "experimentalTriggers": [
+        { "type": "schedule/v1beta" }
+      ]
+    }
+  },
+  "schedules": {
+    "daily-fictional-restaurant": {
+      "schedule": "0 8 * * *",
+      "timezone": "America/Asuncion",
+      "function": "api/schedules/daily-restaurant"
     }
   },
   "routes": [
     {
-      "src": "^/api/(.*)$",
+      "src": "^/api/(?!schedules/)(.*)$",
       "dest": "/api/index.js"
     },
     {
