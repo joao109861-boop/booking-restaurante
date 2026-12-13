@@ -177,6 +177,8 @@ describe('AI Concierge unit & agent tests', () => {
       'AI_QUOTA_EXCEEDED'
     );
     assert.equal(classifyAiError({ statusCode: 429 }).code, 'AI_RATE_LIMITED');
+    assert.equal(classifyAiError({ statusCode: 403, message: 'Free tier users do not have access to this model.' }).code, 'AI_MODEL_FREE_TIER_RESTRICTED');
+    assert.equal(classifyAiError({ statusCode: 403, message: 'To use free AI Gateway credit, add a credit card' }).code, 'AI_VERIFICATION_REQUIRED');
   });
 
   test('ToolLoopAgent runs multi-step tools (search + details) and hydrates DB cards without leaking prices', async () => {
