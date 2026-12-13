@@ -27,51 +27,71 @@
       <p>Sabores que aproximam. Busque por nome, especialidade ou perto de você.</p>
     </section>
 
-    <section class="search-panel" aria-label="Busca de restaurantes e cardápio">
-      <label class="search-field" for="searchText">
-        <span class="visually-hidden">Buscar restaurante ou prato</span>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-        <input id="searchText" type="search" placeholder="Buscar restaurante, prato ou categoria do cardápio..." autocomplete="off">
-      </label>
-      <div class="filter-row">
-        <label>Cidade<select id="filterCity"><option value="">Todas</option></select></label>
-        <label>Bairro<select id="filterNeighborhood"><option value="">Todos</option></select></label>
-        <label>Movimento (Pulse)
-          <select id="filterPulse">
-            <option value="">Todos os movimentos</option>
-            <option value="tranquilo">Tranquilo (0% a 25%)</option>
-            <option value="moderado">Moderado (25% a 50%)</option>
-            <option value="intenso">Intenso (50% a 80%)</option>
-            <option value="alta_demanda">Alta demanda (80% a 100%)</option>
-            <option value="available_tables">Com mesas disponíveis</option>
-            <option value="open_now">Aberto agora</option>
-          </select>
+    <section id="searchPanel" class="search-panel" aria-label="Busca de restaurantes e cardápio">
+      <div class="search-bar-unified">
+        <label class="search-field" for="searchText">
+          <span class="visually-hidden">Buscar restaurante ou prato</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+          <input id="searchText" type="search" placeholder="Buscar restaurante, prato ou categoria do cardápio..." autocomplete="off">
         </label>
-        <div class="near-me-group">
-          <button type="button" id="nearMe" class="button secondary near-me" aria-pressed="false">⌖ Perto de mim</button>
-          <select id="filterRadius" aria-label="Raio de distância em linha reta" hidden>
-            <option value="">Qualquer distância</option>
-            <option value="1">Até 1 km</option>
-            <option value="3">Até 3 km</option>
-            <option value="5">Até 5 km</option>
-            <option value="10">Até 10 km</option>
-            <option value="25">Até 25 km</option>
-            <option value="50">Até 50 km</option>
-          </select>
+        <span class="search-bar-divider" aria-hidden="true"></span>
+        <button type="button" id="toggleFiltersBtn" class="filters-toggle-btn" aria-expanded="false" aria-controls="filtersDrawer">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"></line><line x1="4" y1="17" x2="20" y2="17"></line><circle cx="9" cy="7" r="2.5"></circle><circle cx="15" cy="17" r="2.5"></circle></svg>
+          <span class="filters-toggle-label">Filtros</span>
+          <span id="activeFiltersBadge" class="filters-badge" hidden>0</span>
+          <svg class="filters-toggle-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+        </button>
+      </div>
+
+      <div id="activeFiltersBar" class="active-filters-bar" hidden aria-label="Filtros ativos"></div>
+
+      <div id="filtersDrawer" class="filters-drawer" aria-hidden="true">
+        <div class="filters-drawer-inner">
+          <div class="filter-row">
+            <label>Cidade<select id="filterCity"><option value="">Todas</option></select></label>
+            <label>Bairro<select id="filterNeighborhood"><option value="">Todos</option></select></label>
+            <label>Movimento (Pulse)
+              <select id="filterPulse">
+                <option value="">Todos os movimentos</option>
+                <option value="tranquilo">Tranquilo (0% a 25%)</option>
+                <option value="moderado">Moderado (25% a 50%)</option>
+                <option value="intenso">Intenso (50% a 80%)</option>
+                <option value="alta_demanda">Alta demanda (80% a 100%)</option>
+                <option value="available_tables">Com mesas disponíveis</option>
+                <option value="open_now">Aberto agora</option>
+              </select>
+            </label>
+            <div class="near-me-group">
+              <button type="button" id="nearMe" class="button secondary near-me" aria-pressed="false">⌖ Perto de mim</button>
+              <select id="filterRadius" aria-label="Raio de distância em linha reta" hidden>
+                <option value="">Qualquer distância</option>
+                <option value="1">Até 1 km</option>
+                <option value="3">Até 3 km</option>
+                <option value="5">Até 5 km</option>
+                <option value="10">Até 10 km</option>
+                <option value="25">Até 25 km</option>
+                <option value="50">Até 50 km</option>
+              </select>
+            </div>
+          </div>
+          <div id="locationContextBar" class="location-context-bar">
+            <span id="activeOriginPill" class="location-origin-pill">📍 Obtendo sua localização...</span>
+            <div class="location-origin-controls">
+              <label class="visually-hidden" for="originSelector">Origem da localização</label>
+              <select id="originSelector" class="origin-selector" aria-label="Escolher origem de localização">
+                <option value="gps">📍 Usar localização atual (GPS)</option>
+                <option value="none">🌐 Sem referência de distância</option>
+              </select>
+              <a id="configureHomeLink" class="origin-config-link" href="/conta.html#viagem">Configurar Home / Viagem</a>
+            </div>
+          </div>
+          <div id="cuisineChips" class="chips" role="group" aria-label="Filtrar por especialidade"></div>
+          <div class="filters-drawer-footer">
+            <button type="button" id="clearFiltersBtn" class="filters-clear-btn" hidden>Limpar filtros</button>
+            <button type="button" id="closeFiltersBtn" class="button small secondary filters-done-btn">Fechar filtros</button>
+          </div>
         </div>
       </div>
-      <div id="locationContextBar" class="location-context-bar">
-        <span id="activeOriginPill" class="location-origin-pill">📍 Obtendo sua localização...</span>
-        <div class="location-origin-controls">
-          <label class="visually-hidden" for="originSelector">Origem da localização</label>
-          <select id="originSelector" class="origin-selector" aria-label="Escolher origem de localização">
-            <option value="gps">📍 Usar localização atual (GPS)</option>
-            <option value="none">🌐 Sem referência de distância</option>
-          </select>
-          <a id="configureHomeLink" class="origin-config-link" href="/conta.html#viagem">Configurar Home / Viagem</a>
-        </div>
-      </div>
-      <div id="cuisineChips" class="chips" role="group" aria-label="Filtrar por especialidade"></div>
     </section>
 
     <div id="notice" role="status" aria-live="polite"></div>

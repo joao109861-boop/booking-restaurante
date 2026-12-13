@@ -28,6 +28,141 @@ let timer;
 let globalMapComponent = null;
 let globalMapReady = false;
 let globalMapInitPromise = null;
+let filtersOpen = false;
+const cuisineNameBySlug = new Map();
+const PULSE_LABELS = {
+  tranquilo: 'Tranquilo',
+  moderado: 'Moderado',
+  intenso: 'Intenso',
+  alta_demanda: 'Alta demanda',
+  available_tables: 'Com mesas disponíveis',
+  open_now: 'Aberto agora'
+};
+
+function setFiltersOpen(open) {
+  filtersOpen = Boolean(open);
+  const panel = $('searchPanel');
+  const toggleBtn = $('toggleFiltersBtn');
+  const drawer = $('filtersDrawer');
+  if (panel) panel.classList.toggle('is-filters-open', filtersOpen);
+  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(filtersOpen));
+  if (drawer) drawer.setAttribute('aria-hidden', String(!filtersOpen));
+  updateActiveFiltersUi();
+}
+
+function getActiveFilterItems() {
+  const items = [];
+  if (state.city) {
+    items.push({
+      label: `Cidade: ${state.city}`,
+      remove: () => {
+        state.city = '';
+        state.neighborhood = '';
+        if ($('filterCity')) $('filterCity').value = '';
+        if ($('filterNeighborhood')) $('filterNeighborhood').value = '';
+        load(false);
+      }
+    });
+  }
+  if (state.neighborhood) {
+    items.push({
+      label: `Bairro: ${state.neighborhood}`,
+      remove: () => {
+        state.neighborhood = '';
+        if ($('filterNeighborhood')) $('filterNeighborhood').value = '';
+        load(false);
+      }
+    });
+  }
+  if (state.pulse) {
+    items.push({
+      label: PULSE_LABELS[state.pulse] || state.pulse,
+      remove: () => {
+        state.pulse = '';
+        if ($('filterPulse')) $('filterPulse').value = '';
+        load(false);
+      }
+    });
+  }
+  if (state.origin && state.radiusKm) {
+    items.push({
+      label: `Até ${state.radiusKm} km`,
+      remove: () => {
+        state.radiusKm = '';
+        if ($('filterRadius')) $('filterRadius').value = '';
+        load(false);
+      }
+    });
+  }
+  for (const slug of state.cuisines) {
+    items.push({
+      label: cuisineNameBySlug.get(slug) || slug,
+      remove: () => {
+        state.cuisines.delete(slug);
+        load(false);
+      }
+    });
+  }
+  return items;
+}
+
+function clearAllFilters() {
+  state.city = '';
+  state.neighborhood = '';
+  state.pulse = '';
+  state.radiusKm = '';
+  state.cuisines.clear();
+  if ($('filterCity')) $('filterCity').value = '';
+  if ($('filterNeighborhood')) $('filterNeighborhood').value = '';
+  if ($('filterPulse')) $('filterPulse').value = '';
+  if ($('filterRadius')) $('filterRadius').value = '';
+  $('cuisineChips')?.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', 'false'));
+  updateActiveFiltersUi();
+  load(false);
+}
+
+function updateActiveFiltersUi() {
+  const items = getActiveFilterItems();
+  const count = items.length;
+  const badge = $('activeFiltersBadge');
+  const toggleBtn = $('toggleFiltersBtn');
+  const bar = $('activeFiltersBar');
+  const clearBtn = $('clearFiltersBtn');
+  const panel = $('searchPanel');
+
+  if (badge) {
+    badge.textContent = String(count);
+    badge.hidden = count === 0;
+  }
+  if (toggleBtn) toggleBtn.classList.toggle('has-active-filters', count > 0);
+  if (clearBtn) clearBtn.hidden = count === 0;
+
+  const showBar = !filtersOpen && count > 0;
+  if (panel) panel.classList.toggle('has-active-tags', showBar);
+  if (!bar) return;
+
+  bar.replaceChildren();
+  bar.hidden = !showBar;
+  if (!showBar) return;
+
+  for (const item of items) {
+    const tag = el('span', 'active-filter-tag');
+    const txt = el('span', '', item.label);
+    const rm = el('button', 'active-filter-remove', '×');
+    rm.type = 'button';
+    rm.setAttribute('aria-label', `Remover filtro ${item.label}`);
+    rm.addEventListener('click', () => {
+      item.remove();
+      updateActiveFiltersUi();
+    });
+    tag.append(txt, rm);
+    bar.append(tag);
+  }
+  const clearAllLink = el('button', 'active-filters-clear-link', 'Limpar tudo');
+  clearAllLink.type = 'button';
+  clearAllLink.addEventListener('click', clearAllFilters);
+  bar.append(clearAllLink);
+}
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -375,15 +510,18 @@ function renderFilters(filters) {
   const chips = $('cuisineChips');
   chips.replaceChildren();
   for (const cuisine of filters.cuisines) {
+    cuisineNameBySlug.set(cuisine.slug, cuisine.name);
     const chip = el('button', 'chip', cuisine.name);
     chip.type = 'button'; chip.setAttribute('aria-pressed', String(state.cuisines.has(cuisine.slug)));
     chip.addEventListener('click', () => {
       if (state.cuisines.has(cuisine.slug)) state.cuisines.delete(cuisine.slug); else state.cuisines.add(cuisine.slug);
       chip.setAttribute('aria-pressed', String(state.cuisines.has(cuisine.slug)));
+      updateActiveFiltersUi();
       load(false);
     });
     chips.append(chip);
   }
+  updateActiveFiltersUi();
 }
 
 function renderResults(data) {
@@ -410,19 +548,23 @@ function renderResults(data) {
   syncRestaurantsMap(currentRestaurants);
 }
 
+$('toggleFiltersBtn')?.addEventListener('click', () => setFiltersOpen(!filtersOpen));
+$('closeFiltersBtn')?.addEventListener('click', () => setFiltersOpen(false));
+$('clearFiltersBtn')?.addEventListener('click', clearAllFilters);
 $('searchText').addEventListener('input', event => {
   clearTimeout(timer);
   timer = setTimeout(() => { state.q = event.target.value.trim(); load(false); }, 250);
 });
-$('filterCity').addEventListener('change', event => { state.city = event.target.value; state.neighborhood = ''; load(false); });
-$('filterNeighborhood').addEventListener('change', event => { state.neighborhood = event.target.value; load(false); });
-$('filterPulse')?.addEventListener('change', event => { state.pulse = event.target.value; load(false); });
+$('filterCity').addEventListener('change', event => { state.city = event.target.value; state.neighborhood = ''; updateActiveFiltersUi(); load(false); });
+$('filterNeighborhood').addEventListener('change', event => { state.neighborhood = event.target.value; updateActiveFiltersUi(); load(false); });
+$('filterPulse')?.addEventListener('change', event => { state.pulse = event.target.value; updateActiveFiltersUi(); load(false); });
 $('nearMe').addEventListener('click', async () => {
   if (state.origin) {
     state.origin = null;
     state.radiusKm = '';
     setSessionOriginOverride({ type: 'none' });
     updateLocationContextUi();
+    updateActiveFiltersUi();
     load(false);
     return;
   }
@@ -436,6 +578,7 @@ $('nearMe').addEventListener('click', async () => {
   state.origin = gps;
   notice('');
   updateLocationContextUi();
+  updateActiveFiltersUi();
   load(false);
 });
 $('originSelector')?.addEventListener('change', async event => {
@@ -445,6 +588,7 @@ $('originSelector')?.addEventListener('change', async event => {
     state.radiusKm = '';
     setSessionOriginOverride({ type: 'none' });
     updateLocationContextUi();
+    updateActiveFiltersUi();
     load(false);
     return;
   }
@@ -459,6 +603,7 @@ $('originSelector')?.addEventListener('change', async event => {
     state.origin = gps;
     notice('');
     updateLocationContextUi();
+    updateActiveFiltersUi();
     load(false);
     return;
   }
@@ -467,6 +612,7 @@ $('originSelector')?.addEventListener('change', async event => {
     setSessionOriginOverride(state.origin);
     notice('');
     updateLocationContextUi();
+    updateActiveFiltersUi();
     load(false);
     return;
   }
@@ -478,12 +624,14 @@ $('originSelector')?.addEventListener('change', async event => {
       setSessionOriginOverride(found);
       notice('');
       updateLocationContextUi();
+      updateActiveFiltersUi();
       load(false);
     }
   }
 });
 $('filterRadius')?.addEventListener('change', event => {
   state.radiusKm = event.target.value;
+  updateActiveFiltersUi();
   if (state.origin) load(false);
 });
 
