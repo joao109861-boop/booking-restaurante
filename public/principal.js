@@ -1,4 +1,5 @@
 import { RestaurantLocationMap } from '/components/restaurant-location-map.js';
+import { createAiConcierge } from '/components/ai-concierge.js';
 import {
   clearSessionOriginOverride,
   estimateTravelMinutes,
@@ -29,6 +30,7 @@ let globalMapComponent = null;
 let globalMapReady = false;
 let globalMapInitPromise = null;
 let filtersOpen = false;
+let aiConcierge = null;
 const cuisineNameBySlug = new Map();
 const PULSE_LABELS = {
   tranquilo: 'Tranquilo',
@@ -204,6 +206,7 @@ function updateLocationContextUi() {
     if (!hasOrigin) radiusSelect.value = '';
   }
   if (legend) legend.hidden = !hasOrigin;
+  aiConcierge?.updateContext?.();
 
   if (pill) {
     pill.classList.toggle('is-active', hasOrigin);
@@ -828,6 +831,73 @@ window.addEventListener('customer-auth:changed', async () => {
     }
   }
   updateLocationContextUi();
+});
+
+aiConcierge = createAiConcierge({
+  triggerBtn: $('voiceAiBtn'),
+  modal: $('aiConciergeModal'),
+  backdrop: $('aiConciergeBackdrop'),
+  closeBtn: $('aiConciergeClose'),
+  resetBtn: $('aiConciergeReset'),
+  subtitleEl: $('aiConciergeSubtitle'),
+  messagesEl: $('aiConciergeMessages'),
+  voiceBannerEl: $('aiVoiceBanner'),
+  voiceStatusTextEl: $('aiVoiceStatusText'),
+  voiceCancelBtn: $('aiVoiceCancelBtn'),
+  formEl: $('aiConciergeForm'),
+  inputEl: $('aiChatInput'),
+  micBtn: $('aiChatMicBtn'),
+  sendBtn: $('aiChatSendBtn'),
+  formatDistanceKm,
+  getContext: () => ({
+    origin: state.origin,
+    activeFilters: {
+      q: state.q,
+      city: state.city,
+      neighborhood: state.neighborhood,
+      pulse: state.pulse,
+      cuisines: [...state.cuisines],
+      radiusKm: state.radiusKm
+    },
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Asuncion'
+  }),
+  onApplyFilters: filters => {
+    if (!filters) return;
+    state.q = filters.q || '';
+    state.city = filters.city || '';
+    state.neighborhood = filters.neighborhood || '';
+    state.pulse = filters.pulse || '';
+    state.radiusKm = state.origin && filters.radius_km ? String(filters.radius_km) : '';
+    state.cuisines = new Set(Array.isArray(filters.cuisines) ? filters.cuisines : []);
+    if ($('searchText')) $('searchText').value = state.q;
+    if ($('filterCity')) $('filterCity').value = state.city;
+    if ($('filterNeighborhood')) $('filterNeighborhood').value = state.neighborhood;
+    if ($('filterPulse')) $('filterPulse').value = state.pulse;
+    if ($('filterRadius')) $('filterRadius').value = state.radiusKm;
+    $('cuisineChips')?.querySelectorAll('.chip').forEach(chip => {
+      const slug = [...cuisineNameBySlug.entries()].find(([, name]) => name === chip.textContent)?.[0];
+      chip.setAttribute('aria-pressed', String(Boolean(slug && state.cuisines.has(slug))));
+    });
+    updateActiveFiltersUi();
+    load(false);
+    $('searchPanel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  },
+  onSelectRestaurant: item => {
+    const existing = currentRestaurants.find(r => r.slug === item.slug || r.id === item.id) || item;
+    selectRestaurant(existing);
+    const cardEl = document.querySelector(`.card[data-restaurant-id="${existing.id}"]`);
+    if (cardEl) cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  },
+  onFocusOnMap: item => {
+    const mapSec = $('mapSection');
+    if (mapSec) mapSec.scrollIntoView({ behavior: 'smooth' });
+    if (globalMapComponent?.map && Number.isFinite(Number(item.lat)) && Number.isFinite(Number(item.lng))) {
+      setTimeout(() => {
+        globalMapComponent.invalidateSize();
+        globalMapComponent.setView(Number(item.lat), Number(item.lng), 15);
+      }, 320);
+    }
+  }
 });
 
 bootstrapDiscover();

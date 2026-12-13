@@ -29,11 +29,13 @@
 
     <section id="searchPanel" class="search-panel" aria-label="Busca de restaurantes e cardápio">
       <div class="search-bar-unified">
-        <label class="search-field" for="searchText">
-          <span class="visually-hidden">Buscar restaurante ou prato</span>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-          <input id="searchText" type="search" placeholder="Buscar restaurante, prato ou categoria do cardápio..." autocomplete="off">
-        </label>
+        <div class="search-field">
+          <button type="button" id="voiceAiBtn" class="voice-ai-btn" aria-label="Falar com a IA para recomendação de restaurantes" title="Toque para falar com a IA e receber recomendações">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11" rx="3"></rect><path d="M5.5 10.5a6.5 6.5 0 0 0 13 0"></path><line x1="12" y1="17" x2="12" y2="21"></line><line x1="8.5" y1="21" x2="15.5" y2="21"></line></svg>
+          </button>
+          <label class="visually-hidden" for="searchText">Buscar restaurante ou prato</label>
+          <input id="searchText" type="search" placeholder="Buscar restaurante, prato ou fale no microfone..." autocomplete="off">
+        </div>
         <span class="search-bar-divider" aria-hidden="true"></span>
         <button type="button" id="toggleFiltersBtn" class="filters-toggle-btn" aria-expanded="false" aria-controls="filtersDrawer">
           <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"></line><line x1="4" y1="17" x2="20" y2="17"></line><circle cx="9" cy="7" r="2.5"></circle><circle cx="15" cy="17" r="2.5"></circle></svg>
@@ -130,6 +132,50 @@
         <button type="button" class="bottom-sheet-close" id="bottomSheetClose" aria-label="Fechar">✕</button>
       </div>
       <div id="bottomSheetBody" class="bottom-sheet-body"></div>
+    </div>
+  </div>
+
+  <div id="aiConciergeModal" class="ai-concierge-modal" hidden role="dialog" aria-modal="true" aria-labelledby="aiConciergeTitle">
+    <div class="ai-concierge-backdrop" id="aiConciergeBackdrop"></div>
+    <div class="ai-concierge-panel">
+      <div class="ai-concierge-handle" aria-hidden="true"></div>
+      <header class="ai-concierge-head">
+        <div class="ai-concierge-title-wrap">
+          <span class="ai-concierge-avatar" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="11" rx="3"></rect><path d="M5.5 10.5a6.5 6.5 0 0 0 13 0"></path><line x1="12" y1="17" x2="12" y2="21"></line><line x1="8.5" y1="21" x2="15.5" y2="21"></line></svg>
+          </span>
+          <div class="ai-concierge-title-meta">
+            <div class="ai-concierge-title-row">
+              <h3 id="aiConciergeTitle">Concierge IA</h3>
+              <span class="ai-concierge-badge">Ao vivo</span>
+            </div>
+            <p id="aiConciergeSubtitle" class="ai-concierge-subtitle">Fale ou digite o que você procura hoje</p>
+          </div>
+        </div>
+        <div class="ai-concierge-head-actions">
+          <button type="button" id="aiConciergeReset" class="ai-concierge-icon-btn" title="Nova conversa" aria-label="Iniciar nova conversa">↺</button>
+          <button type="button" id="aiConciergeClose" class="ai-concierge-icon-btn" title="Fechar" aria-label="Fechar assistente">✕</button>
+        </div>
+      </header>
+
+      <div id="aiConciergeMessages" class="ai-concierge-messages" aria-live="polite"></div>
+
+      <div id="aiVoiceBanner" class="ai-voice-banner" hidden role="status" aria-live="polite">
+        <span class="ai-voice-dot" aria-hidden="true"></span>
+        <span id="aiVoiceStatusText" class="ai-voice-status-text">Ouvindo... fale o que deseja comer</span>
+        <button type="button" id="aiVoiceCancelBtn" class="ai-voice-cancel-btn">Cancelar</button>
+      </div>
+
+      <form id="aiConciergeForm" class="ai-concierge-composer">
+        <button type="button" id="aiChatMicBtn" class="ai-composer-mic-btn" aria-label="Falar mensagem por voz" aria-pressed="false" title="Falar por voz">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11" rx="3"></rect><path d="M5.5 10.5a6.5 6.5 0 0 0 13 0"></path><line x1="12" y1="17" x2="12" y2="21"></line><line x1="8.5" y1="21" x2="15.5" y2="21"></line></svg>
+        </button>
+        <label class="visually-hidden" for="aiChatInput">Digite ou fale sua preferência de restaurante</label>
+        <textarea id="aiChatInput" class="ai-composer-input" rows="1" placeholder="Fale no microfone ou digite aqui..." autocomplete="off"></textarea>
+        <button type="submit" id="aiChatSendBtn" class="ai-composer-send-btn" aria-label="Enviar mensagem" title="Enviar">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2 11 13"></path><path d="M22 2 15 22l-4-9-9-4 20-7z"></path></svg>
+        </button>
+      </form>
     </div>
   </div>
 

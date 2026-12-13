@@ -2,7 +2,7 @@
 body.discover main{padding-bottom:40px}
 .search-panel{background:#fffdf9;border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:10px 12px;display:grid;gap:0;transition:padding .22s ease}
 .search-panel.is-filters-open,.search-panel.has-active-tags{padding:14px 16px}
-.search-bar-unified{display:flex;align-items:center;gap:0;border:1px solid #cfc8bb;border-radius:999px;background:#fff;padding:4px 6px 4px 16px;transition:border-color .15s,box-shadow .15s}
+.search-bar-unified{display:flex;align-items:center;gap:0;border:1px solid #cfc8bb;border-radius:999px;background:#fff;padding:4px 6px 4px 6px;transition:border-color .15s,box-shadow .15s}
 .search-bar-unified:focus-within{outline:3px solid rgba(230,126,34,.18);border-color:var(--copper)}
 .search-field{flex:1;min-width:0;display:flex;align-items:center;gap:10px;border:0;border-radius:0;background:transparent;padding:0 8px 0 0}
 .search-field:focus-within{outline:0;border-color:transparent}
@@ -162,7 +162,7 @@ body.discover main{padding-bottom:40px}
 @media(max-width:480px){
   .search-panel{padding:8px 10px}
   .search-panel.is-filters-open,.search-panel.has-active-tags{padding:12px}
-  .search-bar-unified{padding:3px 4px 3px 12px}
+  .search-bar-unified{padding:3px 4px 3px 5px}
   .search-field{gap:7px;padding-right:4px}
   .search-field input{min-height:40px;font-size:14px}
   .search-bar-divider{margin:0 4px}
@@ -408,4 +408,116 @@ body.discover main{padding-bottom:40px}
   .map-title {
     font-size: 20px;
   }
+}
+
+/* Voice AI Trigger inside Unified Search Bar */
+.voice-ai-btn{width:40px;height:40px;border-radius:50%;border:1px solid #f2d4b6;background:#fff5eb;color:var(--copper);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 auto;padding:0;transition:background .16s ease,color .16s ease,border-color .16s ease,transform .15s ease,box-shadow .16s ease}
+.search-field .voice-ai-btn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;color:currentColor}
+.voice-ai-btn:hover{background:var(--copper);border-color:var(--copper);color:#fff;transform:scale(1.04);box-shadow:0 4px 14px rgba(230,126,34,.28)}
+.voice-ai-btn:focus-visible{outline:3px solid rgba(230,126,34,.35);outline-offset:2px}
+.voice-ai-btn.is-listening,.ai-composer-mic-btn.is-listening{background:#dc2626;border-color:#dc2626;color:#fff;animation:voicePulseRing 1.4s infinite}
+@keyframes voicePulseRing{0%{box-shadow:0 0 0 0 rgba(220,38,38,.45)}70%{box-shadow:0 0 0 10px rgba(220,38,38,0)}100%{box-shadow:0 0 0 0 rgba(220,38,38,0)}}
+
+/* Conversational AI Concierge Drawer / Bottom-Sheet Modal */
+.ai-concierge-modal{position:fixed;inset:0;z-index:80;display:flex;justify-content:flex-end;align-items:stretch}
+.ai-concierge-modal[hidden]{display:none}
+.ai-concierge-backdrop{position:fixed;inset:0;background:rgba(15,42,38,.58);backdrop-filter:blur(2px);animation:fadeIn .2s ease}
+.ai-concierge-panel{position:relative;z-index:81;width:min(480px,94vw);height:100vh;height:100dvh;background:#fffdf9;border-left:1px solid var(--line);box-shadow:-12px 0 42px rgba(15,42,38,.26);display:flex;flex-direction:column;overflow:hidden;animation:slideInRight .24s ease-out}
+@keyframes slideInRight{from{transform:translateX(100%)}to{transform:translateX(0)}}
+.ai-concierge-handle{display:none;width:46px;height:5px;border-radius:999px;background:#d8d0c1;margin:10px auto 2px;flex-shrink:0}
+.ai-concierge-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;background:var(--forest);color:#fff;flex-shrink:0}
+.ai-concierge-title-wrap{display:flex;align-items:center;gap:11px;min-width:0}
+.ai-concierge-avatar{width:40px;height:40px;border-radius:12px;background:rgba(230,126,34,.2);border:1px solid rgba(230,126,34,.55);color:var(--copper);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.ai-concierge-avatar svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ai-concierge-title-meta{min-width:0}
+.ai-concierge-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ai-concierge-head h3{margin:0;font-size:17px;color:#fff;font-family:Montserrat,Arial,sans-serif}
+.ai-concierge-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:rgba(230,126,34,.22);border:1px solid rgba(230,126,34,.5);color:#ffd8b5;font-size:11px;font-weight:750}
+.ai-concierge-subtitle{margin:3px 0 0;font-size:12px;color:#d6d2c7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:300px}
+.ai-concierge-head-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.ai-concierge-icon-btn{width:34px;height:34px;border-radius:50%;border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.1);color:#fff;font-size:15px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background .15s}
+.ai-concierge-icon-btn:hover{background:rgba(255,255,255,.22)}
+
+.ai-concierge-messages{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:16px;display:flex;flex-direction:column;gap:14px;background:#f9f6ef}
+.ai-msg{display:flex;flex-direction:column;gap:9px;max-width:94%}
+.ai-msg-user{align-self:flex-end;align-items:flex-end}
+.ai-msg-assistant{align-self:flex-start;align-items:flex-start;width:100%}
+.ai-msg-bubble{padding:11px 14px;border-radius:16px;font-size:14px;line-height:1.5;word-break:break-word}
+.ai-msg-bubble p{margin:0 0 8px}
+.ai-msg-bubble p:last-child{margin-bottom:0}
+.ai-msg-user .ai-msg-bubble{background:var(--forest);color:#fff;border-bottom-right-radius:4px;box-shadow:0 3px 12px rgba(15,42,38,.14)}
+.ai-msg-assistant .ai-msg-bubble{background:#fff;color:var(--graphite);border:1px solid #e5dfd2;border-bottom-left-radius:4px;box-shadow:0 2px 10px rgba(15,42,38,.05)}
+.ai-msg.is-error .ai-msg-bubble{background:#fef2f2;border-color:#fecaca;color:#991b1b}
+.ai-inline-notice{font-size:12.5px;color:#8a460b;background:#fff4e6;border:1px solid #f4cfa6;border-radius:11px;padding:8px 12px;line-height:1.4}
+.ai-retry-btn{border:1px solid #f5b5b0;background:#fff;color:var(--danger);border-radius:999px;padding:6px 12px;font:700 12.5px/1 Inter,Arial,sans-serif;cursor:pointer}
+.ai-retry-btn:hover{background:#fef2f2}
+
+.ai-thinking-dots{display:inline-flex;align-items:center;gap:4px;margin-right:8px;vertical-align:middle}
+.ai-thinking-dots span{width:6px;height:6px;border-radius:50%;background:var(--copper);animation:aiBounce 1.2s infinite ease-in-out}
+.ai-thinking-dots span:nth-child(2){animation-delay:.18s}
+.ai-thinking-dots span:nth-child(3){animation-delay:.36s}
+@keyframes aiBounce{0%,80%,100%{opacity:.3;transform:scale(.8)}40%{opacity:1;transform:scale(1.15)}}
+.ai-thinking-label{font-size:13px;color:var(--muted);font-weight:600}
+
+.ai-suggestions{display:flex;flex-wrap:wrap;gap:7px}
+.ai-suggestion-chip{border:1px solid #ddd4c3;background:#fff;color:var(--forest);border-radius:999px;padding:7px 12px;font:650 12.5px/1.25 Inter,Arial,sans-serif;cursor:pointer;text-align:left;transition:border-color .15s,background .15s}
+.ai-suggestion-chip:hover{border-color:var(--copper);background:#fff7ef;color:#9a4408}
+.ai-apply-filters-btn{border:1px solid var(--copper);background:#fff5eb;color:#a84b00;border-radius:999px;padding:7px 13px;font:700 12.5px/1.2 Inter,Arial,sans-serif;cursor:pointer;align-self:flex-start;transition:background .15s,color .15s}
+.ai-apply-filters-btn:hover{background:var(--copper);color:#fff}
+
+/* Recommended restaurant cards inside AI drawer */
+.ai-rec-list{display:grid;gap:10px;width:100%}
+.ai-rec-card{background:#fff;border:1px solid #e4ddd0;border-radius:14px;padding:11px;display:grid;gap:8px;box-shadow:0 3px 12px rgba(15,42,38,.06)}
+.ai-rec-top{display:flex;gap:10px;align-items:flex-start}
+.ai-rec-thumb{width:64px;height:64px;border-radius:10px;overflow:hidden;background:linear-gradient(135deg,var(--forest),#1d4a43);display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.45);font-size:24px;flex-shrink:0}
+.ai-rec-thumb img{width:100%;height:100%;object-fit:cover}
+.ai-rec-info{flex:1;min-width:0;display:grid;gap:3px}
+.ai-rec-title-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ai-rec-info h4{margin:0;font-size:15px;color:var(--forest);font-family:Montserrat,Arial,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ai-rec-price{color:var(--copper);font-size:12.5px;font-weight:800;letter-spacing:1px;flex-shrink:0}
+.ai-rec-place{margin:0;font-size:12px;color:var(--muted)}
+.ai-rec-badges{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
+.ai-rec-status{font-size:11px;font-weight:750;padding:2px 7px;border-radius:999px}
+.ai-rec-status.open{background:#e6f6ea;color:#157f3d}
+.ai-rec-status.closed{background:#fce9e7;color:#b42318}
+.ai-rec-dist{font-size:11px;font-weight:700;color:var(--forest);background:#f3ede1;padding:2px 7px;border-radius:999px}
+.ai-rec-pulse{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;border:1px solid transparent}
+.ai-rec-reason{margin:0;font-size:12.5px;line-height:1.4;color:#4a4742;background:#fbf8f2;border-radius:9px;padding:7px 9px;border:1px solid #efe8db}
+.ai-rec-tags{display:flex;flex-wrap:wrap;gap:5px}
+.ai-rec-tags span{background:#f4ede2;color:var(--forest);border-radius:999px;padding:2px 8px;font-size:11px;font-weight:650}
+.ai-rec-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.ai-rec-btn{display:inline-flex;align-items:center;justify-content:center;min-height:31px;padding:0 11px;border-radius:999px;font:700 12px/1 Inter,Arial,sans-serif;text-decoration:none;cursor:pointer;border:1px solid transparent}
+.ai-rec-btn.primary{background:var(--copper);color:#fff}
+.ai-rec-btn.primary:hover{filter:brightness(.94)}
+.ai-rec-btn.secondary{background:var(--forest);color:#fff}
+.ai-rec-btn.secondary:hover{filter:brightness(1.08)}
+.ai-rec-btn.ghost{background:#fff;border-color:#d8d0c1;color:var(--forest)}
+.ai-rec-btn.ghost:hover{border-color:var(--copper);color:var(--copper)}
+
+/* Voice recording banner & Composer */
+.ai-voice-banner{display:flex;align-items:center;gap:10px;padding:9px 14px;background:#fef2f2;border-top:1px solid #fecaca;color:#991b1b;font-size:13px;font-weight:650;flex-shrink:0}
+.ai-voice-banner[hidden]{display:none}
+.ai-voice-dot{width:10px;height:10px;border-radius:50%;background:#dc2626;flex-shrink:0;animation:voicePulseRing 1.2s infinite}
+.ai-voice-status-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ai-voice-cancel-btn{border:1px solid #fca5a5;background:#fff;color:#b91c1c;border-radius:999px;padding:4px 10px;font:700 12px/1 Inter,Arial,sans-serif;cursor:pointer;flex-shrink:0}
+.ai-concierge-composer{display:flex;align-items:flex-end;gap:8px;padding:11px 12px calc(11px + env(safe-area-inset-bottom, 0px));background:#fffdf9;border-top:1px solid var(--line);flex-shrink:0}
+.ai-composer-mic-btn,.ai-composer-send-btn{width:42px;height:42px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;padding:0;transition:background .15s,color .15s,border-color .15s,transform .12s}
+.ai-composer-mic-btn{border:1px solid #f2d4b6;background:#fff5eb;color:var(--copper)}
+.ai-composer-mic-btn:hover:not(:disabled){background:var(--copper);border-color:var(--copper);color:#fff}
+.ai-composer-send-btn{border:0;background:var(--forest);color:#fff}
+.ai-composer-send-btn:hover:not(:disabled){background:var(--copper)}
+.ai-composer-mic-btn:disabled,.ai-composer-send-btn:disabled{opacity:.48;cursor:not-allowed}
+.ai-composer-mic-btn svg,.ai-composer-send-btn svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ai-composer-input{flex:1;min-width:0;margin:0;min-height:42px;max-height:112px;padding:10px 14px;border:1px solid #cfc8bb;border-radius:21px;background:#fff;font:inherit;font-size:14.5px;line-height:1.35;resize:none;overflow-y:auto}
+.ai-composer-input:focus{outline:3px solid rgba(230,126,34,.18);border-color:var(--copper)}
+
+@media(max-width:800px){
+  .ai-concierge-modal{align-items:flex-end;justify-content:center}
+  .ai-concierge-panel{width:100%;height:88dvh;max-height:88vh;border-left:0;border-top:1px solid var(--line);border-radius:22px 22px 0 0;box-shadow:0 -10px 36px rgba(15,42,38,.32);animation:slideUp .25s ease-out}
+  .ai-concierge-handle{display:block}
+  .ai-concierge-subtitle{max-width:220px}
+}
+@media(max-width:480px){
+  .voice-ai-btn{width:36px;height:36px}
+  .search-field .voice-ai-btn svg{width:18px;height:18px}
 }
