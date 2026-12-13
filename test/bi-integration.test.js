@@ -236,8 +236,34 @@ test('Booking BI Integração: RBAC, Multi-Tenant e Cenários Críticos', async 
     const resMod = await callApi('GET', `/api/analytics/reservations?restaurant_id=${restAId}&period=today`, null, ownerAuth);
     assert.equal(resMod.json.kpis.no_show_rate_pct.available, false);
 
-    // Demais módulos + RBAC do garçom + Exportação CSV/XLSX/PDF
-    assert.equal((await callApi('GET', `/api/analytics/tables?restaurant_id=${restAId}&period=30d`, null, ownerAuth)).status, 200);
+    // Demais módulos + Ranking de Reservas por Mesa + RBAC do garçom + Exportação CSV/XLSX/PDF
+    const todayAsuncion = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Asuncion' }).format(new Date());
+    const rTable1 = randomUUID();
+    const rTable2 = randomUUID();
+    const rTable3 = randomUUID();
+    db.prepare('INSERT INTO reservations (id,restaurant_id,customer_name,customer_phone,adults_count,reservation_date,reservation_time,status) VALUES (?,?,?,?,?,?,?,?)')
+      .run(rTable1, restAId, 'Res M1 A', '595981111111', 2, todayAsuncion, '19:30', 'confirmed');
+    db.prepare('INSERT INTO reservations (id,restaurant_id,customer_name,customer_phone,adults_count,reservation_date,reservation_time,status) VALUES (?,?,?,?,?,?,?,?)')
+      .run(rTable2, restAId, 'Res M1 B', '595981111112', 2, todayAsuncion, '20:30', 'checked_in');
+    db.prepare('INSERT INTO reservations (id,restaurant_id,customer_name,customer_phone,adults_count,reservation_date,reservation_time,status) VALUES (?,?,?,?,?,?,?,?)')
+      .run(rTable3, restAId, 'Res M2 A', '595981111113', 2, todayAsuncion, '21:00', 'confirmed');
+    db.prepare('INSERT INTO reservation_tables (reservation_id, table_id) VALUES (?, ?)').run(rTable1, tableA1);
+    db.prepare('INSERT INTO reservation_tables (reservation_id, table_id) VALUES (?, ?)').run(rTable2, tableA1);
+    db.prepare('INSERT INTO reservation_tables (reservation_id, table_id) VALUES (?, ?)').run(rTable3, tableA2);
+
+    const tblRes = await callApi('GET', `/api/analytics/tables?restaurant_id=${restAId}&period=30d`, null, ownerAuth);
+    assert.equal(tblRes.status, 200);
+    assert.equal(tblRes.json.kpis.total_table_reservations, 3);
+    assert.equal(tblRes.json.kpis.most_reserved_table.table_code, 'M1');
+    assert.equal(tblRes.json.kpis.most_reserved_table.count, 2);
+    assert.equal(tblRes.json.kpis.least_reserved_table.table_code, 'M3');
+    assert.equal(tblRes.json.kpis.least_reserved_table.count, 0);
+    assert.deepEqual(tblRes.json.reservations_ranking.map(r => r.table_code), ['M1', 'M2', 'M3']);
+
+    const tblDrillRes = await callApi('GET', `/api/analytics/drilldown?restaurant_id=${restAId}&period=30d&metric=table_reservations&entity_id=${tableA1}`, null, ownerAuth);
+    assert.equal(tblDrillRes.status, 200);
+    assert.equal(tblDrillRes.json.rows.length, 2);
+
     const wtrRes = await callApi('GET', `/api/analytics/waiters?restaurant_id=${restAId}&period=30d`, null, waiterAuth);
     assert.equal(wtrRes.status, 200);
     assert.ok(wtrRes.json.ranking.every(w => w.waiter_id === waiter1Id));

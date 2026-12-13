@@ -20,6 +20,7 @@ let biActiveTab = 'overview';
 let biUser = null;
 let biPermissions = null;
 let biTableLayer = 'financial';
+let biTableSort = 'code';
 let biWaiterSort = 'revenue';
 let biMenuSort = 'revenue';
 let biMenuDir = 'desc';
@@ -387,6 +388,10 @@ const DRILLDOWN_META = {
     title: () => 'Reservas com No-Show',
     subtitle: () => 'Reservas marcadas como não comparecimento no período selecionado.'
   },
+  table_reservations: {
+    title: label => (label ? `Reservas da Mesa — ${label}` : 'Reservas por Mesa'),
+    subtitle: () => 'Reservas vinculadas a esta mesa no período selecionado.'
+  },
   digital_events: {
     title: () => 'Eventos de Engajamento Digital',
     subtitle: () => 'Registro cronológico de visualizações, cliques e interações capturadas no site.'
@@ -595,7 +600,9 @@ async function loadBiActiveTab() {
     } else if (biActiveTab === 'tables') {
       renderTablesTab($('biTabTables'), data, {
         currentLayer: biTableLayer,
+        sortBy: biTableSort,
         onLayerChange: layer => { biTableLayer = layer; loadBiActiveTab(); },
+        onSortChange: sort => { biTableSort = sort; loadBiActiveTab(); },
         onDrilldown: openDrilldown,
         onSaveTableGoal: form => postBiJson('/api/analytics/goals', { ...form, kind: 'table' }, 'Regra de meta de mesa salva!')
       });

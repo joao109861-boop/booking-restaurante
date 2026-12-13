@@ -593,6 +593,9 @@
 }
 .bi-panel h3 { margin: 0; font-size: 16px; color: var(--forest); font-family: Montserrat, Arial, sans-serif; }
 .bi-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.bi-panel-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.bi-sort-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--forest); }
+.bi-sort-inline select { font-size: 12.5px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: #fff; min-height: auto; margin-top: 0; width: auto; }
 .bi-two-cols { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
 .bi-tab-panel { display: flex; flex-direction: column; gap: 18px; }
 .bi-tab-panel[hidden] { display: none !important; }

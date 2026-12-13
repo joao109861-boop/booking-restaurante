@@ -22,6 +22,7 @@ import {
   classifyMenuEngineering,
   calcProductAffinity
 } from '../lib/analytics/formulas.js';
+import { computeNextWaiterCode } from '../lib/analytics/modules/waiters.js';
 
 test('safeDivide trata divisão por zero e valores não finitos', () => {
   assert.equal(safeDivide(100, 0), null);
@@ -125,4 +126,13 @@ test('Associação de produtos calcula co-ocorrência e probabilidade condiciona
   assert.equal(pairs.length, 1);
   assert.equal(pairs[0].co_occurrences, 2);
   assert.equal(pairs[0].prob_a_given_b_pct, 100);
+});
+
+test('computeNextWaiterCode sugere próximo código livre no padrão G01..G99', () => {
+  assert.equal(computeNextWaiterCode([]), 'G01');
+  assert.equal(computeNextWaiterCode(['CA01', 'AN01']), 'G01');
+  assert.equal(computeNextWaiterCode(['G01', 'G02']), 'G03');
+  assert.equal(computeNextWaiterCode(['G01', 'G03']), 'G02');
+  assert.equal(computeNextWaiterCode(['g1', 'G02']), 'G03');
+  assert.equal(computeNextWaiterCode(['G01', 'G02', 'G03', 'G04', 'G05', 'G06', 'G07', 'G08', 'G09']), 'G10');
 });

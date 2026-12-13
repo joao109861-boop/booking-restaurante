@@ -205,9 +205,28 @@ export function renderFinancialTab(container, data, { onDrilldown, onSaveGoal, o
   container.querySelector('#biFormOpSession')?.addEventListener('submit', e => { e.preventDefault(); onOperatingSession(Object.fromEntries(new FormData(e.target))); });
 }
 
-export function renderTablesTab(container, data, { currentLayer = 'financial', onLayerChange, onDrilldown, onTableAction, onSaveTableGoal }) {
+export function renderTablesTab(container, data, { currentLayer = 'financial', sortBy = 'code', onLayerChange, onSortChange, onDrilldown, onTableAction, onSaveTableGoal }) {
   const k = data.kpis;
   const cur = data.currency_code || 'PYG';
+  const sortedTables = [...(data.tables || [])].sort((a, b) => {
+    const byCode = String(a.table_code).localeCompare(String(b.table_code), 'pt-BR', { numeric: true });
+    if (sortBy === 'reservations_desc') {
+      return ((b.metrics?.reservations_count ?? 0) - (a.metrics?.reservations_count ?? 0)) || byCode;
+    }
+    if (sortBy === 'reservations_asc') {
+      return ((a.metrics?.reservations_count ?? 0) - (b.metrics?.reservations_count ?? 0)) || byCode;
+    }
+    if (sortBy === 'revenue_desc') {
+      return ((b.metrics?.revenue ?? 0) - (a.metrics?.revenue ?? 0)) || byCode;
+    }
+    if (sortBy === 'turnover_desc') {
+      return ((b.metrics?.turnover_count ?? 0) - (a.metrics?.turnover_count ?? 0)) || byCode;
+    }
+    return byCode;
+  });
+  const mostRes = k.most_reserved_table;
+  const leastRes = k.least_reserved_table;
+  const resRanking = data.reservations_ranking || [];
 
   const statusBadge = (tbl) => {
     if (currentLayer === 'financial') {
@@ -229,20 +248,32 @@ export function renderTablesTab(container, data, { currentLayer = 'financial', o
       <article class="bi-kpi"><span>RevPASH Geral</span><strong>${formatMetricObj(k.revpash, v => formatPYG(v, cur))}</strong><small>Receita por assento-hora disponível</small></article>
       <article class="bi-kpi"><span>Giro & Permanência</span><strong>${k.total_turnover} sessões</strong><small>Média/mesa: ${k.avg_turnover_per_table} · Permanência: ${k.avg_stay_min ?? 'Indisponível'} min</small></article>
       <article class="bi-kpi"><span>Tempos Operacionais</span><strong>1º Pedido: ${k.avg_time_to_first_order_min ?? '—'} min</strong><small>Fechamento: ${k.avg_bill_closing_min ?? '—'} min · Limpeza: ${k.avg_cleaning_min ?? '—'} min</small></article>
+      <article class="bi-kpi"><span>Reservas por Mesa</span><strong>${mostRes ? `${escapeHtml(mostRes.table_code)} (${mostRes.count})` : 'Sem reservas'}</strong><small>${leastRes ? `Menos reservada: ${escapeHtml(leastRes.table_code)} (${leastRes.count}) · ` : ''}Total: ${k.total_table_reservations ?? 0} reservas</small></article>
     </div>
 
     <div class="bi-panel">
       <div class="bi-panel-head">
         <h3>Mapa Inteligente de Mesas</h3>
-        <div class="period-pills">
-          <button type="button" class="period-btn ${currentLayer === 'operational' ? 'active' : ''}" data-layer="operational">Mapa Operacional</button>
-          <button type="button" class="period-btn ${currentLayer === 'financial' ? 'active' : ''}" data-layer="financial">Mapa Financeiro</button>
-          <button type="button" class="period-btn ${currentLayer === 'time' ? 'active' : ''}" data-layer="time">Mapa de Tempo</button>
+        <div class="bi-panel-controls">
+          <label class="bi-sort-inline">Ordenar:
+            <select id="tableSortSelect">
+              <option value="code" ${sortBy === 'code' ? 'selected' : ''}>Código da mesa</option>
+              <option value="reservations_desc" ${sortBy === 'reservations_desc' ? 'selected' : ''}>Mais reservada → Menos reservada</option>
+              <option value="reservations_asc" ${sortBy === 'reservations_asc' ? 'selected' : ''}>Menos reservada → Mais reservada</option>
+              <option value="revenue_desc" ${sortBy === 'revenue_desc' ? 'selected' : ''}>Maior faturamento</option>
+              <option value="turnover_desc" ${sortBy === 'turnover_desc' ? 'selected' : ''}>Maior giro (sessões)</option>
+            </select>
+          </label>
+          <div class="period-pills">
+            <button type="button" class="period-btn ${currentLayer === 'operational' ? 'active' : ''}" data-layer="operational">Mapa Operacional</button>
+            <button type="button" class="period-btn ${currentLayer === 'financial' ? 'active' : ''}" data-layer="financial">Mapa Financeiro</button>
+            <button type="button" class="period-btn ${currentLayer === 'time' ? 'active' : ''}" data-layer="time">Mapa de Tempo</button>
+          </div>
         </div>
       </div>
 
       <div class="bi-table-map-grid">
-        ${(data.tables || []).map(t => `
+        ${sortedTables.map(t => `
           <div class="bi-table-card map-border-${escapeHtml(currentLayer === 'financial' ? t.financial_map.color : 'neutral')}">
             <div class="bi-table-card-head">
               <strong>${escapeHtml(t.table_code)}</strong>
@@ -255,10 +286,38 @@ export function renderTablesTab(container, data, { currentLayer = 'financial', o
               <span>Meta: <strong>${t.live_session?.target_amount ? formatPYG(t.live_session.target_amount, cur) : '—'}</strong></span>
               <span>Fat. período: <strong>${formatPYG(t.metrics.revenue, cur)}</strong></span>
               <span>RevPASH: <strong>${formatMetricObj(t.metrics.revpash, v => formatPYG(v, cur))}</strong></span>
+              <span>Reservas período: <strong>${t.metrics.reservations_count ?? 0}</strong></span>
             </div>
             <button type="button" class="button ghost small" data-drill-table="${escapeHtml(t.table_id)}" data-drill-label="${escapeHtml(t.table_code)}">Ver sessões</button>
           </div>
         `).join('')}
+      </div>
+    </div>
+
+    <div class="bi-panel">
+      <div class="bi-panel-head">
+        <h3>Ranking de Mesas por Reservas (Mais → Menos Reservada)</h3>
+      </div>
+      <div class="bi-table-wrap">
+        <table class="bi-data-table">
+          <thead><tr><th>#</th><th>Mesa</th><th>Ambiente</th><th>Lugares</th><th>Reservas</th><th>Check-ins</th><th>No-Show</th><th>Canceladas</th><th>% Total</th><th></th></tr></thead>
+          <tbody>
+            ${resRanking.map((r, idx) => `
+              <tr>
+                <td>${idx + 1}</td>
+                <td><strong>${escapeHtml(r.table_code)}</strong></td>
+                <td>${escapeHtml(r.area_name)}</td>
+                <td>${r.capacity_max}</td>
+                <td><strong>${r.reservations_count}</strong></td>
+                <td>${r.checked_in_count}</td>
+                <td>${r.no_show_count}</td>
+                <td>${r.cancelled_count}</td>
+                <td>${r.share_pct}%</td>
+                <td><button type="button" class="bi-link-btn" data-drill-table-res="${escapeHtml(r.table_id)}" data-drill-label="${escapeHtml(r.table_code)}">Ver reservas</button></td>
+              </tr>
+            `).join('') || '<tr><td colspan="10">Nenhuma mesa encontrada para os filtros selecionados.</td></tr>'}
+          </tbody>
+        </table>
       </div>
     </div>
 
@@ -295,13 +354,35 @@ export function renderTablesTab(container, data, { currentLayer = 'financial', o
   `;
 
   container.querySelectorAll('[data-layer]').forEach(btn => btn.addEventListener('click', () => onLayerChange(btn.dataset.layer)));
+  container.querySelector('#tableSortSelect')?.addEventListener('change', e => onSortChange && onSortChange(e.target.value));
   container.querySelectorAll('[data-drill-table]').forEach(btn => btn.addEventListener('click', () => onDrilldown('table_sessions', btn.dataset.drillTable, btn.dataset.drillLabel)));
+  container.querySelectorAll('[data-drill-table-res]').forEach(btn => btn.addEventListener('click', () => onDrilldown('table_reservations', btn.dataset.drillTableRes, btn.dataset.drillLabel)));
   container.querySelector('#biFormTableGoal')?.addEventListener('submit', e => { e.preventDefault(); onSaveTableGoal(Object.fromEntries(new FormData(e.target))); });
+}
+
+function computeNextWaiterCodeFallback(ranking = []) {
+  const usedExact = new Set();
+  const usedNums = new Set();
+  for (const w of ranking || []) {
+    const clean = String(w?.code || '').trim().toUpperCase();
+    if (!clean) continue;
+    usedExact.add(clean);
+    const m = /^G0*(\d+)$/.exec(clean);
+    if (m) {
+      const num = Number(m[1]);
+      if (Number.isInteger(num) && num > 0) usedNums.add(num);
+    }
+  }
+  for (let n = 1; ; n += 1) {
+    const candidate = `G${String(n).padStart(2, '0')}`;
+    if (!usedExact.has(candidate) && !usedNums.has(n)) return candidate;
+  }
 }
 
 export function renderWaitersTab(container, data, { sortBy = 'revenue', onSortChange, onDrilldown, onSaveWaiter, onSaveCommissionRule }) {
   const k = data.kpis;
   const cur = data.currency_code || 'PYG';
+  const nextWaiterCode = data.next_waiter_code || computeNextWaiterCodeFallback(data.ranking);
   const sorted = [...(data.ranking || [])].sort((a, b) => {
     if (sortBy === 'revenue_per_hour') return (b.revenue_per_hour || 0) - (a.revenue_per_hour || 0);
     if (sortBy === 'ticket_per_customer') return (b.ticket_per_customer || 0) - (a.ticket_per_customer || 0);
@@ -372,7 +453,7 @@ export function renderWaitersTab(container, data, { sortBy = 'revenue', onSortCh
         <h3>Cadastrar Garçom</h3>
         <div class="bi-form-grid">
           <label>Nome<input type="text" name="name" required></label>
-          <label>Código<input type="text" name="code" placeholder="G01"></label>
+          <label>Código<input type="text" name="code" placeholder="G01" value="${escapeHtml(nextWaiterCode)}"></label>
           <label>Comissão Padrão (%)<input type="number" name="default_commission_pct" min="0" max="50" step="0.5" value="2"></label>
         </div>
         <button type="submit" class="button secondary small">Salvar Garçom</button>
