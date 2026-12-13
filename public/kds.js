@@ -4,21 +4,48 @@
 
 const $ = id => document.getElementById(id);
 
+const STATUS_BUCKETS = [
+  { key: 'incoming', label: 'Entrada', icon: '📥' },
+  { key: 'preparing', label: 'Em preparo', icon: '🔥' },
+  { key: 'late', label: 'Atrasado', icon: '🔴' },
+  { key: 'ready', label: 'Pronto', icon: '✅' }
+];
+
+const DEFAULT_STATIONS_FALLBACK = [
+  { id: 'hot_kitchen', code: 'hot_kitchen', name: 'Cozinha Quente', is_expo: 0 },
+  { id: 'grill', code: 'grill', name: 'Grelha / Parrilla', is_expo: 0 },
+  { id: 'fryer', code: 'fryer', name: 'Fritura', is_expo: 0 },
+  { id: 'cold_kitchen', code: 'cold_kitchen', name: 'Cozinha Fria / Saladas', is_expo: 0 },
+  { id: 'pizza', code: 'pizza', name: 'Forno / Pizzaria', is_expo: 0 },
+  { id: 'bar', code: 'bar', name: 'Bar & Bebidas', is_expo: 0 },
+  { id: 'desserts', code: 'desserts', name: 'Sobremesas', is_expo: 0 },
+  { id: 'expo', code: 'expo', name: 'Expedição / Passe (Expo)', is_expo: 1 }
+];
+
 const state = {
   restaurantId: '',
   restaurantSlug: '',
   restaurants: [],
-  stationCode: 'expo',
   stations: [],
   tickets: [],
   filterCourse: 'all',
   filterSla: 'all',
+  hideEmptyStations: false,
+  columnStatusFilter: {},
   soundEnabled: localStorage.getItem('kds_sound_enabled') !== 'false',
   seenTicketIds: new Set(),
   isInitialLoad: true,
   pollTimer: null,
   pendingException: null // { taskId, taskName, orderId }
 };
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
 function startClock() {
   setInterval(() => {
@@ -141,68 +168,32 @@ async function loadRestaurants() {
 }
 
 async function loadStations() {
-  const selStation = $('selKdsStation');
   if (!state.restaurantId) return;
 
   try {
     const res = await fetch(`/api/restaurants/${state.restaurantId}/kds/stations`);
     const stations = await res.json();
-    state.stations = stations || [];
-
-    selStation.innerHTML = '';
-    stations.forEach(s => {
-      const opt = document.createElement('option');
-      opt.value = s.code;
-      opt.textContent = s.name + (s.is_expo ? ' ⭐' : '');
-      selStation.appendChild(opt);
-    });
-
-    const urlParams = new URLSearchParams(location.search);
-    const paramStation = urlParams.get('station');
-    if (paramStation && stations.some(s => s.code === paramStation)) {
-      state.stationCode = paramStation;
-    } else {
-      const storedStation = localStorage.getItem('kds_station_code');
-      if (storedStation && stations.some(s => s.code === storedStation)) {
-        state.stationCode = storedStation;
-      } else {
-        state.stationCode = 'expo';
-      }
-    }
-
-    selStation.value = state.stationCode;
+    state.stations = (Array.isArray(stations) && stations.length) ? stations : [...DEFAULT_STATIONS_FALLBACK];
     updateBadgeMode();
-
-    selStation.onchange = () => {
-      state.stationCode = selStation.value;
-      localStorage.setItem('kds_station_code', state.stationCode);
-      updateBadgeMode();
-      updateUrlParams();
-      loadTickets();
-      loadAllDayCount();
-    };
   } catch (err) {
     console.warn('Erro ao carregar estações do KDS:', err);
+    state.stations = [...DEFAULT_STATIONS_FALLBACK];
+    updateBadgeMode();
   }
 }
 
 function updateBadgeMode() {
   const badge = $('kdsBadgeMode');
   if (!badge) return;
-  const currentStation = state.stations.find(s => s.code === state.stationCode);
-  if (state.stationCode === 'expo') {
-    badge.textContent = 'PASSE / EXPO';
-    badge.style.background = '#0284c7';
-  } else {
-    badge.textContent = (currentStation ? currentStation.name : 'ESTAÇÃO').toUpperCase();
-    badge.style.background = '#dc2626';
-  }
+  const count = state.stations.length;
+  badge.textContent = count > 0 ? `KDS · ${count} ESTAÇÕES` : 'KDS MULTI-ESTAÇÃO';
+  badge.style.background = '#0284c7';
 }
 
 function updateUrlParams() {
   const url = new URL(location);
   if (state.restaurantId) url.searchParams.set('restaurant_id', state.restaurantId);
-  if (state.stationCode) url.searchParams.set('station', state.stationCode);
+  url.searchParams.delete('station');
   history.replaceState(null, '', url);
 }
 
@@ -210,15 +201,14 @@ async function loadTickets() {
   if (!state.restaurantId) return;
   try {
     $('kdsSyncStatus').textContent = '🟡 Atualizando...';
-    const isExpo = state.stationCode === 'expo' ? '1' : '0';
-    const res = await fetch(`/api/restaurants/${state.restaurantId}/kds/station-tasks?station_code=${encodeURIComponent(state.stationCode)}&is_expo=${isExpo}`);
+    const res = await fetch(`/api/restaurants/${state.restaurantId}/kds/station-tasks?station_code=expo&is_expo=1`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Erro ao carregar comandas.');
 
     state.tickets = data.tickets || [];
     $('kdsSyncStatus').textContent = '🟢 Sincronizado';
 
-    // Alerta sonoro quando surgir nova comanda na estação
+    // Alerta sonoro quando surgir nova comanda
     let hasNewTicket = false;
     state.tickets.forEach(t => {
       if (!state.seenTicketIds.has(t.id)) {
@@ -241,7 +231,7 @@ async function loadTickets() {
 async function loadAllDayCount() {
   if (!state.restaurantId) return;
   try {
-    const res = await fetch(`/api/restaurants/${state.restaurantId}/kds/all-day?station_code=${encodeURIComponent(state.stationCode)}`);
+    const res = await fetch(`/api/restaurants/${state.restaurantId}/kds/all-day?station_code=expo`);
     const data = await res.json();
     let total = 0;
     if (Array.isArray(data)) {
@@ -267,6 +257,270 @@ function getCourseLabel(course) {
   }
 }
 
+function getTicketsForStation(tickets, station) {
+  const isExpo = Boolean(station.is_expo) || station.code === 'expo';
+  if (isExpo) {
+    return tickets.map(ticket => ({
+      ticket,
+      stationTasks: (ticket.tasks || []).filter(t => t.status !== 'cancelled'),
+      stationItems: ticket.items || []
+    }));
+  }
+
+  const out = [];
+  for (const ticket of tickets) {
+    const stationTasks = (ticket.tasks || []).filter(t =>
+      t.status !== 'cancelled' && (t.station_code === station.code || t.station_id === station.id)
+    );
+    if (!stationTasks.length) continue;
+    const itemIds = new Set(stationTasks.map(t => t.order_item_id));
+    const stationItems = (ticket.items || []).filter(i => itemIds.has(i.id));
+    out.push({ ticket, stationTasks, stationItems });
+  }
+  return out;
+}
+
+function classifyStationTicket(ticket, station, stationTasks) {
+  const isExpo = Boolean(station.is_expo) || station.code === 'expo';
+  const allTasksReady = stationTasks.length > 0 && stationTasks.every(t => t.status === 'station_ready');
+  const anyPreparingOrDone = stationTasks.some(t =>
+    t.status === 'preparing' || t.status === 'station_ready' || Number(t.quantity_completed || 0) > 0
+  );
+
+  if (isExpo) {
+    if (ticket.status === 'ready' || allTasksReady) return 'ready';
+    if (ticket.sla_status === 'critical') return 'late';
+    if (ticket.status === 'preparing' || anyPreparingOrDone) return 'preparing';
+    return 'incoming';
+  }
+
+  if (allTasksReady || ticket.status === 'ready') return 'ready';
+  if (ticket.sla_status === 'critical') return 'late';
+  if (anyPreparingOrDone) return 'preparing';
+  return 'incoming';
+}
+
+function buildTicketCard(ticket, station, stationItems, stationTasks, bucketKey) {
+  const card = document.createElement('div');
+  const isAdvance = (ticket.origin === 'advance');
+  const isExpo = Boolean(station.is_expo) || station.code === 'expo';
+  card.className = `kds-ticket-card sla-${escapeHtml(ticket.sla_status)} ${isAdvance ? 'is-advance' : ''}`;
+
+  // Alergias informadas
+  const allAllergies = (stationItems || []).filter(i => i.allergies_text).map(i => escapeHtml(i.allergies_text));
+  const allergyBannerHtml = allAllergies.length ? `
+    <div class="kds-allergy-banner">
+      <span>⚠️ ALERTA DE ALERGIA:</span>
+      <span>${allAllergies.join(' · ')}</span>
+    </div>
+  ` : '';
+
+  // Agrupamento por Cursos
+  const courses = ['beverage', 'appetizer', 'main', 'dessert'];
+  let itemsGroupedHtml = '';
+
+  courses.forEach(cKey => {
+    const courseItems = (stationItems || []).filter(i => (i.course || 'main') === cKey);
+    if (!courseItems.length) return;
+
+    const isCourseHeld = courseItems.some(i => i.course_status === 'held');
+
+    let courseBodyHtml = '';
+    if (isCourseHeld) {
+      courseBodyHtml = `
+        <div class="kds-held-course">
+          <span class="kds-held-text">⏸ Aguardando Liberação (Hold)</span>
+          <button type="button" class="btn-fire-course" data-order-id="${escapeHtml(ticket.id)}" data-course="${escapeHtml(cKey)}">▶ Disparar Etapa (Fire)</button>
+        </div>
+      `;
+    } else {
+      courseBodyHtml = courseItems.map(item => {
+        const task = (stationTasks || []).find(t => t.order_item_id === item.id) || null;
+        const isItemReady = (item.status === 'station_ready' || (task && task.status === 'station_ready'));
+        const isItemPrep = (item.status === 'preparing' || (task && task.status === 'preparing'));
+        const reworkCount = (task && task.rework_count) ? task.rework_count : 0;
+
+        let bumpBtnHtml = '';
+        if (task) {
+          if (task.status === 'queued') {
+            bumpBtnHtml = `<button type="button" class="btn-bump-item btn-start" data-task-id="${escapeHtml(task.id)}" data-next="preparing">▶ Iniciar</button>`;
+          } else if (task.status === 'preparing') {
+            if (task.quantity > 1) {
+              bumpBtnHtml = `
+                <button type="button" class="btn-partial-bump" data-task-id="${escapeHtml(task.id)}" data-bump-qty="1" title="Concluir 1 unidade">+1 Pronto</button>
+                <button type="button" class="btn-bump-item btn-ready" data-task-id="${escapeHtml(task.id)}">✓ Tudo</button>
+              `;
+            } else {
+              bumpBtnHtml = `<button type="button" class="btn-bump-item btn-ready" data-task-id="${escapeHtml(task.id)}">✓ Pronto</button>`;
+            }
+          } else if (task.status === 'station_ready') {
+            bumpBtnHtml = `<span style="color:#10b981; font-weight:800; font-size:0.82rem;">✓ Pronto</span>`;
+          }
+        } else if (isExpo) {
+          bumpBtnHtml = `<span style="color:#94a3b8; font-size:0.8rem;">${item.status === 'station_ready' ? '✓ Pronto' : 'Na Estação'}</span>`;
+        }
+
+        return `
+          <div class="kds-item-card ${isItemReady ? 'is-station-ready' : isItemPrep ? 'is-preparing' : 'is-queued'}">
+            <div class="kds-item-info">
+              <div class="kds-item-title-row">
+                <span class="kds-item-qty">${item.quantity}x</span>
+                <span class="kds-item-name">${escapeHtml(item.product_name)}</span>
+                ${reworkCount ? `<span class="kds-rework-tag">RETRABALHO (${reworkCount})</span>` : ''}
+              </div>
+              ${item.notes ? `<div class="kds-item-notes">📝 ${escapeHtml(item.notes)}</div>` : ''}
+              ${item.options_summary ? `<div class="kds-item-options">➕ ${escapeHtml(item.options_summary)}</div>` : ''}
+            </div>
+            <div class="kds-item-actions">
+              ${bumpBtnHtml}
+              ${task ? `
+                <button type="button" class="btn-item-exception" data-task-id="${escapeHtml(task.id)}" data-item-name="${escapeHtml(item.product_name)}" title="Ocorrência: Retrabalho ou Cancelar">⚠️</button>
+              ` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    itemsGroupedHtml += `
+      <div class="kds-course-group">
+        <div class="kds-course-header">
+          <span>${getCourseLabel(cKey)}</span>
+          <span>${courseItems.length} ${courseItems.length === 1 ? 'item' : 'itens'}</span>
+        </div>
+        ${courseBodyHtml}
+      </div>
+    `;
+  });
+
+  // Barra de outras estações (Expo)
+  const otherStationsPills = (ticket.other_stations || []).map(s => `
+    <span class="kds-other-station-pill">⏳ ${escapeHtml(s.name)}</span>
+  `).join('');
+
+  // Ações de rodapé do cartão
+  let footerActionsHtml = '';
+  if (isExpo) {
+    const isOrderFullyReady = (ticket.status === 'ready');
+    footerActionsHtml = `
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; gap:6px; flex-wrap:wrap;">
+        <span style="font-size:0.78rem; color:#94a3b8;">Outras estações:</span>
+        <div class="kds-other-stations-bar">${otherStationsPills || '<span style="color:#10b981; font-weight:700;">Todas estações prontas!</span>'}</div>
+      </div>
+      <button type="button" class="btn-expo-deliver" data-order-id="${escapeHtml(ticket.id)}" data-next-status="${isOrderFullyReady ? 'delivered' : 'ready'}" ${isOrderFullyReady ? '' : 'style="background:#047857;"'}>
+        ${isOrderFullyReady ? '✓ Marcar como Entregue / Finalizar' : '✓ Liberar no Passe (Pronto)'}
+      </button>
+    `;
+  } else {
+    const pendingTasks = (stationTasks || []).filter(t => t.status !== 'station_ready');
+    if (pendingTasks.length > 0) {
+      footerActionsHtml = `
+        <button type="button" class="btn-bump-all" data-order-id="${escapeHtml(ticket.id)}">
+          ✓ Concluir Todos desta Estação
+        </button>
+      `;
+    } else if (bucketKey === 'ready') {
+      footerActionsHtml = `
+        <div style="text-align:center; color:#6ee7b7; font-size:0.8rem; font-weight:700;">
+          ✅ Estação concluída — aguardando entrega no Passe
+        </div>
+      `;
+    }
+  }
+
+  card.innerHTML = `
+    ${allergyBannerHtml}
+    <div class="kds-ticket-head">
+      <div>
+        <div class="kds-ticket-title">
+          <span class="kds-table-badge">${escapeHtml(ticket.table_code || 'Balcão')}</span>
+          ${isAdvance ? '<span class="badge" style="background:#0284c7; font-size:0.7rem;">A CAMINHO</span>' : ''}
+        </div>
+        <div class="kds-meta-sub">
+          ${escapeHtml(ticket.customer_name || 'Comanda Salão')} · #${escapeHtml(ticket.id.slice(0, 4).toUpperCase())}
+          ${ticket.assigned_waiter_name ? ` · 👤 ${escapeHtml(ticket.assigned_waiter_name)}` : ''}
+        </div>
+      </div>
+      <div class="kds-sla-timer" title="Tempo decorrido / Meta">
+        ⏱ ${formatElapsed(ticket.elapsed_seconds)} <small style="font-size:0.75rem; opacity:0.8;">(~${ticket.estimated_prep_time_min}m)</small>
+      </div>
+    </div>
+
+    <div class="kds-ticket-body">
+      ${itemsGroupedHtml}
+    </div>
+
+    ${footerActionsHtml ? `<div class="kds-ticket-footer">${footerActionsHtml}</div>` : ''}
+  `;
+
+  // 1. Iniciar ou Concluir Tarefa
+  card.querySelectorAll('.btn-bump-item').forEach(btn => {
+    btn.onclick = async () => {
+      const taskId = btn.dataset.taskId;
+      const nextStatus = btn.dataset.next;
+      btn.disabled = true;
+      btn.textContent = '...';
+      await bumpTask(taskId, { next_status: nextStatus });
+    };
+  });
+
+  // 2. Conclusão parcial (+1 Pronto)
+  card.querySelectorAll('.btn-partial-bump').forEach(btn => {
+    btn.onclick = async () => {
+      const taskId = btn.dataset.taskId;
+      btn.disabled = true;
+      await bumpTask(taskId, { quantity_bumped: 1 });
+    };
+  });
+
+  // 3. Fire Course
+  card.querySelectorAll('.btn-fire-course').forEach(btn => {
+    btn.onclick = async () => {
+      const orderId = btn.dataset.orderId;
+      const course = btn.dataset.course;
+      btn.disabled = true;
+      btn.textContent = 'Disparando...';
+      await fireCourse(orderId, course);
+    };
+  });
+
+  // 4. Ocorrência (Retrabalho / Cancelamento)
+  card.querySelectorAll('.btn-item-exception').forEach(btn => {
+    btn.onclick = () => {
+      const taskId = btn.dataset.taskId;
+      const itemName = btn.dataset.itemName;
+      openExceptionModal(taskId, itemName, ticket.id);
+    };
+  });
+
+  // 5. Concluir Todos da Estação
+  const btnBumpAll = card.querySelector('.btn-bump-all');
+  if (btnBumpAll) {
+    btnBumpAll.onclick = async () => {
+      btnBumpAll.disabled = true;
+      btnBumpAll.textContent = 'Concluindo estação...';
+      const tasksToBump = (stationTasks || []).filter(t => t.status !== 'station_ready');
+      for (const t of tasksToBump) {
+        await bumpTask(t.id, { quantity_bumped: t.quantity });
+      }
+      loadTickets();
+    };
+  }
+
+  // 6. Liberar / Entregar no Passe (Expo)
+  const btnExpo = card.querySelector('.btn-expo-deliver');
+  if (btnExpo) {
+    btnExpo.onclick = async () => {
+      const nextStatus = btnExpo.dataset.nextStatus || 'ready';
+      btnExpo.disabled = true;
+      btnExpo.textContent = nextStatus === 'delivered' ? 'Finalizando...' : 'Liberando...';
+      await markOrderDeliveredOrReady(ticket.id, nextStatus);
+    };
+  }
+
+  return card;
+}
+
 function renderBoard() {
   const container = $('kdsTicketsGrid');
   container.innerHTML = '';
@@ -289,235 +543,111 @@ function renderBoard() {
     filtered = filtered.filter(ticket => (ticket.items || []).some(i => i.course_status === 'held'));
   }
 
-  $('kdsStationSummary').textContent = `${filtered.length} ${filtered.length === 1 ? 'comanda ativa' : 'comandas ativas'}`;
+  const stationsList = state.stations.length ? state.stations : DEFAULT_STATIONS_FALLBACK;
+  let stationsWithQueue = 0;
 
-  if (!filtered.length) {
-    container.innerHTML = `
-      <div style="padding: 3rem; color: #64748b; font-style: italic; text-align: center; grid-column: 1 / -1; background: #111827; border-radius: 10px; border: 1px dashed #334155;">
-        <div style="font-size:2rem; margin-bottom:0.5rem;">🎉</div>
-        <strong>Fila livre nesta estação!</strong>
-        <p style="margin: 0.25rem 0 0; font-size: 0.9rem;">Nenhum pedido pendente aguardando preparo no momento.</p>
+  stationsList.forEach(station => {
+    const entries = getTicketsForStation(filtered, station);
+    if (entries.length > 0) stationsWithQueue += 1;
+    if (state.hideEmptyStations && entries.length === 0) return;
+
+    const buckets = {
+      incoming: [],
+      preparing: [],
+      late: [],
+      ready: []
+    };
+
+    entries.forEach(entry => {
+      const bucketKey = classifyStationTicket(entry.ticket, station, entry.stationTasks);
+      buckets[bucketKey].push({ ...entry, bucketKey });
+    });
+
+    const activeStatus = state.columnStatusFilter[station.code] || 'all';
+    const isExpoCol = Boolean(station.is_expo) || station.code === 'expo';
+
+    const col = document.createElement('section');
+    col.className = `kds-station-col ${isExpoCol ? 'is-expo-col' : ''}`;
+    col.dataset.stationCode = station.code;
+
+    const statusTabsHtml = [
+      `<button type="button" class="kds-col-status-btn ${activeStatus === 'all' ? 'active' : ''}" data-status-filter="all">Todos (${entries.length})</button>`,
+      ...STATUS_BUCKETS.map(b => {
+        const cnt = buckets[b.key].length;
+        return `<button type="button" class="kds-col-status-btn status-${b.key} ${activeStatus === b.key ? 'active' : ''} ${cnt > 0 ? 'has-items' : ''}" data-status-filter="${b.key}">${b.icon} ${b.label} (${cnt})</button>`;
+      })
+    ].join('');
+
+    col.innerHTML = `
+      <header class="kds-col-header">
+        <div class="kds-col-title-wrap">
+          <h2 class="kds-col-title" title="${escapeHtml(station.name)}">${escapeHtml(station.name)}</h2>
+          ${isExpoCol ? '<span class="kds-col-expo-tag">Expo</span>' : ''}
+        </div>
+        <span class="kds-col-count">${entries.length}</span>
+      </header>
+      <div class="kds-col-status-tabs" role="tablist" aria-label="Status de ${escapeHtml(station.name)}">
+        ${statusTabsHtml}
       </div>
+      <div class="kds-col-body"></div>
     `;
-    return;
-  }
 
-  filtered.forEach(ticket => {
-    const card = document.createElement('div');
-    const isAdvance = (ticket.origin === 'advance');
-    const isExpo = state.stationCode === 'expo';
-    card.className = `kds-ticket-card sla-${ticket.sla_status} ${isAdvance ? 'is-advance' : ''}`;
+    col.querySelectorAll('[data-status-filter]').forEach(btn => {
+      btn.onclick = () => {
+        state.columnStatusFilter[station.code] = btn.dataset.statusFilter;
+        renderBoard();
+      };
+    });
 
-    // Alergias informadas
-    const allAllergies = (ticket.items || []).filter(i => i.allergies_text).map(i => i.allergies_text);
-    const allergyBannerHtml = allAllergies.length ? `
-      <div class="kds-allergy-banner">
-        <span>⚠️ ALERTA DE ALERGIA:</span>
-        <span>${allAllergies.join(' · ')}</span>
-      </div>
-    ` : '';
+    const bodyEl = col.querySelector('.kds-col-body');
 
-    // Agrupamento por Cursos
-    const courses = ['beverage', 'appetizer', 'main', 'dessert'];
-    let itemsGroupedHtml = '';
-
-    courses.forEach(cKey => {
-      const courseItems = (ticket.items || []).filter(i => (i.course || 'main') === cKey);
-      if (!courseItems.length) return;
-
-      const isCourseHeld = courseItems.some(i => i.course_status === 'held');
-
-      let courseBodyHtml = '';
-      if (isCourseHeld) {
-        courseBodyHtml = `
-          <div class="kds-held-course">
-            <span class="kds-held-text">⏸ Aguardando Liberação (Hold)</span>
-            <button type="button" class="btn-fire-course" data-order-id="${ticket.id}" data-course="${cKey}">▶ Disparar Etapa (Fire)</button>
-          </div>
-        `;
+    if (activeStatus === 'all') {
+      if (entries.length === 0) {
+        bodyEl.innerHTML = '<div class="kds-col-empty">🎉 Fila livre nesta estação</div>';
       } else {
-        const itemRowsHtml = courseItems.map(item => {
-          // Acha a tarefa correspondente à estação atual (ou geral se expo)
-          const task = (ticket.tasks || []).find(t => t.order_item_id === item.id) || null;
-          const isItemReady = (item.status === 'station_ready' || (task && task.status === 'station_ready'));
-          const isItemPrep = (item.status === 'preparing' || (task && task.status === 'preparing'));
-          const reworkCount = (task && task.rework_count) ? task.rework_count : 0;
-
-          let bumpBtnHtml = '';
-          if (task) {
-            if (task.status === 'queued') {
-              bumpBtnHtml = `<button type="button" class="btn-bump-item btn-start" data-task-id="${task.id}" data-next="preparing">▶ Iniciar</button>`;
-            } else if (task.status === 'preparing') {
-              if (task.quantity > 1) {
-                bumpBtnHtml = `
-                  <button type="button" class="btn-partial-bump" data-task-id="${task.id}" data-bump-qty="1" title="Concluir 1 unidade">+1 Pronto</button>
-                  <button type="button" class="btn-bump-item btn-ready" data-task-id="${task.id}">✓ Concluir Tudo</button>
-                `;
-              } else {
-                bumpBtnHtml = `<button type="button" class="btn-bump-item btn-ready" data-task-id="${task.id}">✓ Pronto</button>`;
-              }
-            } else if (task.status === 'station_ready') {
-              bumpBtnHtml = `<span style="color:#10b981; font-weight:800; font-size:0.85rem;">✓ Concluído</span>`;
-            }
-          } else if (isExpo) {
-            bumpBtnHtml = `<span style="color:#94a3b8; font-size:0.8rem;">${item.status === 'station_ready' ? '✓ Pronto' : 'Na Estação'}</span>`;
-          }
-
-          return `
-            <div class="kds-item-card ${isItemReady ? 'is-station-ready' : isItemPrep ? 'is-preparing' : 'is-queued'}">
-              <div class="kds-item-info">
-                <div class="kds-item-title-row">
-                  <span class="kds-item-qty">${item.quantity}x</span>
-                  <span class="kds-item-name">${item.product_name}</span>
-                  ${reworkCount ? `<span class="kds-rework-tag">RETRABALHO (${reworkCount})</span>` : ''}
-                </div>
-                ${item.notes ? `<div class="kds-item-notes">📝 ${item.notes}</div>` : ''}
-                ${item.options_summary ? `<div class="kds-item-options">➕ ${item.options_summary}</div>` : ''}
-              </div>
-              <div class="kds-item-actions">
-                ${bumpBtnHtml}
-                ${task ? `
-                  <button type="button" class="btn-item-exception" data-task-id="${task.id}" data-item-name="${item.product_name}" title="Ocorrência: Retrabalho ou Cancelar">⚠️</button>
-                ` : ''}
-              </div>
+        STATUS_BUCKETS.forEach(b => {
+          const list = buckets[b.key];
+          if (!list.length) return;
+          const sec = document.createElement('div');
+          sec.className = 'kds-status-section';
+          sec.innerHTML = `
+            <div class="kds-status-section-head status-${b.key}">
+              <span>${b.icon} ${b.label}</span>
+              <span>${list.length}</span>
             </div>
           `;
-        }).join('');
-
-        courseBodyHtml = itemRowsHtml;
+          list.forEach(item => {
+            sec.appendChild(buildTicketCard(item.ticket, station, item.stationItems, item.stationTasks, item.bucketKey));
+          });
+          bodyEl.appendChild(sec);
+        });
       }
-
-      itemsGroupedHtml += `
-        <div class="kds-course-group">
-          <div class="kds-course-header">
-            <span>${getCourseLabel(cKey)}</span>
-            <span>${courseItems.length} ${courseItems.length === 1 ? 'item' : 'itens'}</span>
-          </div>
-          ${courseBodyHtml}
-        </div>
-      `;
-    });
-
-    // Barra de outras estações (Expo e coordenação)
-    const otherStationsPills = (ticket.other_stations || []).map(s => `
-      <span class="kds-other-station-pill">⏳ ${s.name}</span>
-    `).join('');
-
-    // Ações de rodapé do cartão
-    let footerActionsHtml = '';
-    if (isExpo) {
-      const isOrderFullyReady = (ticket.status === 'ready');
-      footerActionsHtml = `
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-          <span style="font-size:0.8rem; color:#94a3b8;">Outras estações:</span>
-          <div class="kds-other-stations-bar">${otherStationsPills || '<span style="color:#10b981; font-weight:700;">Todas estações prontas!</span>'}</div>
-        </div>
-        <button type="button" class="btn-expo-deliver" data-order-id="${ticket.id}" ${isOrderFullyReady ? '' : 'style="background:#047857;"'}>
-          ${isOrderFullyReady ? '✓ Notificar Garçom / Liberar no Passe' : '✓ Forçar Conclusão do Passe'}
-        </button>
-      `;
     } else {
-      footerActionsHtml = `
-        <button type="button" class="btn-bump-all" data-order-id="${ticket.id}">
-          ✓ Concluir Todos desta Estação
-        </button>
-      `;
+      const selectedBucket = STATUS_BUCKETS.find(b => b.key === activeStatus);
+      const list = buckets[activeStatus] || [];
+      if (!list.length) {
+        bodyEl.innerHTML = `<div class="kds-col-empty">Nenhum pedido em ${escapeHtml(selectedBucket ? selectedBucket.label : activeStatus)}.</div>`;
+      } else {
+        list.forEach(item => {
+          bodyEl.appendChild(buildTicketCard(item.ticket, station, item.stationItems, item.stationTasks, item.bucketKey));
+        });
+      }
     }
 
-    card.innerHTML = `
-      ${allergyBannerHtml}
-      <div class="kds-ticket-head">
-        <div>
-          <div class="kds-ticket-title">
-            <span class="kds-table-badge">${ticket.table_code || 'Balcão'}</span>
-            ${isAdvance ? '<span class="badge" style="background:#0284c7; font-size:0.7rem;">A CAMINHO</span>' : ''}
-          </div>
-          <div class="kds-meta-sub">
-            ${ticket.customer_name || 'Comanda Salão'} · #${ticket.id.slice(0, 4).toUpperCase()}
-            ${ticket.assigned_waiter_name ? ` · 👤 ${ticket.assigned_waiter_name}` : ''}
-          </div>
-        </div>
-        <div class="kds-sla-timer" title="Tempo decorrido / Meta">
-          ⏱ ${formatElapsed(ticket.elapsed_seconds)} <small style="font-size:0.75rem; opacity:0.8;">(~${ticket.estimated_prep_time_min}m)</small>
-        </div>
-      </div>
+    container.appendChild(col);
+  });
 
-      <div class="kds-ticket-body">
-        ${itemsGroupedHtml}
-      </div>
+  $('kdsStationSummary').textContent = `${filtered.length} ${filtered.length === 1 ? 'comanda ativa' : 'comandas ativas'} · ${stationsWithQueue}/${stationsList.length} estações com fila`;
 
-      <div class="kds-ticket-footer">
-        ${footerActionsHtml}
+  if (!container.children.length) {
+    container.innerHTML = `
+      <div style="padding: 3rem; color: #64748b; font-style: italic; text-align: center; width: 100%; background: #111827; border-radius: 10px; border: 1px dashed #334155;">
+        <div style="font-size:2rem; margin-bottom:0.5rem;">🎉</div>
+        <strong>Todas as estações estão com a fila livre!</strong>
+        <p style="margin: 0.25rem 0 0; font-size: 0.9rem;">Desmarque "Ocultar estações vazias" ou aguarde novos pedidos.</p>
       </div>
     `;
-
-    // Event Listeners no Cartão
-    // 1. Iniciar ou Concluir Tarefa
-    card.querySelectorAll('.btn-bump-item').forEach(btn => {
-      btn.onclick = async () => {
-        const taskId = btn.dataset.taskId;
-        const nextStatus = btn.dataset.next;
-        btn.disabled = true;
-        btn.textContent = '...';
-        await bumpTask(taskId, { next_status: nextStatus });
-      };
-    });
-
-    // 2. Conclusão parcial (+1 Pronto)
-    card.querySelectorAll('.btn-partial-bump').forEach(btn => {
-      btn.onclick = async () => {
-        const taskId = btn.dataset.taskId;
-        btn.disabled = true;
-        await bumpTask(taskId, { quantity_bumped: 1 });
-      };
-    });
-
-    // 3. Fire Course
-    card.querySelectorAll('.btn-fire-course').forEach(btn => {
-      btn.onclick = async () => {
-        const orderId = btn.dataset.orderId;
-        const course = btn.dataset.course;
-        btn.disabled = true;
-        btn.textContent = 'Disparando...';
-        await fireCourse(orderId, course);
-      };
-    });
-
-    // 4. Ocorrência (Retrabalho / Cancelamento)
-    card.querySelectorAll('.btn-item-exception').forEach(btn => {
-      btn.onclick = () => {
-        const taskId = btn.dataset.taskId;
-        const itemName = btn.dataset.itemName;
-        openExceptionModal(taskId, itemName, ticket.id);
-      };
-    });
-
-    // 5. Concluir Todos da Estação
-    const btnBumpAll = card.querySelector('.btn-bump-all');
-    if (btnBumpAll) {
-      btnBumpAll.onclick = async () => {
-        btnBumpAll.disabled = true;
-        btnBumpAll.textContent = 'Concluindo estação...';
-        const tasksToBump = (ticket.tasks || []).filter(t => t.status !== 'station_ready');
-        for (const t of tasksToBump) {
-          await bumpTask(t.id, { quantity_bumped: t.quantity });
-        }
-        loadTickets();
-      };
-    }
-
-    // 6. Liberar no Passe (Expo)
-    const btnExpo = card.querySelector('.btn-expo-deliver');
-    if (btnExpo) {
-      btnExpo.onclick = async () => {
-        btnExpo.disabled = true;
-        btnExpo.textContent = 'Liberando...';
-        await markOrderDeliveredOrReady(ticket.id);
-      };
-    }
-
-    container.appendChild(card);
-  });
+  }
 }
 
 async function bumpTask(taskId, payload) {
@@ -553,16 +683,21 @@ async function fireCourse(orderId, course) {
   }
 }
 
-async function markOrderDeliveredOrReady(orderId) {
+async function markOrderDeliveredOrReady(orderId, nextStatus = 'ready') {
   try {
     const res = await fetch(`/api/restaurants/${state.restaurantId}/kds/orders/${orderId}/status`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'ready' })
+      body: JSON.stringify({ status: nextStatus })
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Erro ao liberar pedido.');
-    notice('✓ Pedido liberado no passe! Alerta enviado ao garçom no salão.', true);
+    if (!res.ok) throw new Error(data.error || 'Erro ao atualizar pedido.');
+    notice(
+      nextStatus === 'delivered'
+        ? '✓ Pedido entregue e finalizado!'
+        : '✓ Pedido liberado no passe! Alerta enviado ao garçom no salão.',
+      true
+    );
     loadTickets();
     loadAllDayCount();
   } catch (err) {
@@ -586,9 +721,9 @@ function closeExceptionModal() {
 async function openAllDayModal() {
   $('modalAllDay').style.display = 'flex';
   const list = $('allDayItemsList');
-  list.innerHTML = '<div style="padding:1rem; color:#94a3b8;">Carregando totais da estação...</div>';
+  list.innerHTML = '<div style="padding:1rem; color:#94a3b8;">Carregando totais das estações...</div>';
   try {
-    const res = await fetch(`/api/restaurants/${state.restaurantId}/kds/all-day?station_code=${encodeURIComponent(state.stationCode)}`);
+    const res = await fetch(`/api/restaurants/${state.restaurantId}/kds/all-day?station_code=expo`);
     const data = await res.json();
     list.innerHTML = '';
     if (!data.length) {
@@ -694,6 +829,10 @@ async function init() {
   };
   $('selFilterSla').onchange = (e) => {
     state.filterSla = e.target.value;
+    renderBoard();
+  };
+  $('chkHideEmptyStations').onchange = (e) => {
+    state.hideEmptyStations = e.target.checked;
     renderBoard();
   };
   $('btnRefresh').onclick = () => {

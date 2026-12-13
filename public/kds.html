@@ -11,19 +11,9 @@
 <body class="kds-app">
   <header class="kds-header">
     <div class="kds-header-left">
-      <span class="kds-badge" id="kdsBadgeMode">KDS COZINHA</span>
+      <span class="kds-badge" id="kdsBadgeMode">KDS MULTI-ESTAÇÃO</span>
       <select id="selKdsRestaurant" class="kds-select" title="Selecione o Restaurante">
         <option value="">Carregando restaurantes...</option>
-      </select>
-      <select id="selKdsStation" class="kds-select" title="Selecione a Estação de Produção">
-        <option value="expo">Expedição / Passe (Expo Geral)</option>
-        <option value="grill">Grelha / Parrilla</option>
-        <option value="hot_kitchen">Cozinha Quente</option>
-        <option value="fryer">Fritura</option>
-        <option value="cold_kitchen">Cozinha Fria / Saladas</option>
-        <option value="pizza">Forno / Pizzaria</option>
-        <option value="bar">Bar & Bebidas</option>
-        <option value="desserts">Sobremesas</option>
       </select>
     </div>
 
@@ -64,6 +54,10 @@
           <option value="held">Aguardando Liberação (Hold) ⏸</option>
         </select>
       </label>
+      <label class="kds-filter-check">
+        <input type="checkbox" id="chkHideEmptyStations">
+        <span>Ocultar estações vazias</span>
+      </label>
       <div id="kdsStationSummary" class="kds-station-summary"></div>
     </div>
     <div class="kds-filters-right">
@@ -75,11 +69,11 @@
   <main class="kds-main">
     <div id="notice" role="status" aria-live="polite"></div>
 
-    <!-- Visão Principal: Grade de Comandas Ativas -->
+    <!-- Visão Principal: Quadro Multi-Coluna por Estação -->
     <div id="viewBoardContainer" class="kds-board-view">
-      <div id="kdsTicketsGrid" class="kds-tickets-grid">
-        <div style="padding:2rem; color:#64748b; font-style:italic; text-align:center; grid-column: 1 / -1;">
-          Carregando comandas da estação...
+      <div id="kdsTicketsGrid" class="kds-columns-board">
+        <div style="padding:2rem; color:#64748b; font-style:italic; text-align:center; width: 100%;">
+          Carregando estações e comandas da cozinha...
         </div>
       </div>
     </div>
