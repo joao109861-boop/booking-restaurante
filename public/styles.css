@@ -68,4 +68,8 @@
 .ingredient-modal-dialog{width:min(100%,520px)}
 .ingredient-modal-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 .add-ingredient-to-category{margin:10px 0 0}
+.ingredients-section-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.section-toggle-btn{display:inline-flex;align-items:center;gap:6px}
+.section-toggle-icon{font-size:16px;font-weight:800;line-height:1}
+#ingredientsSection.is-collapsed .help{margin-bottom:0}
 @media(max-width:640px){.product-category-header{flex-wrap:wrap;padding:10px 12px}.product-category-actions{width:100%;justify-content:flex-end}.product-category-body{padding:10px 12px}.ingredient-modal-grid{grid-template-columns:1fr}}
