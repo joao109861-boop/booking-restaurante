@@ -321,6 +321,18 @@ test('Booking BI Integração: RBAC, Multi-Tenant e Cenários Críticos', async 
 
     const digRes = await callApi('GET', `/api/analytics/digital?restaurant_id=${restAId}&period=30d`, null, ownerAuth);
     assert.equal(digRes.json.kpis.product_views, 1);
+    assert.ok(digRes.json.period?.start_date && digRes.json.period?.end_date);
+    assert.equal(digRes.json.charts.daily_visits.length, 30);
+    assert.equal(digRes.json.charts.daily_visits[0].date, digRes.json.period.start_date);
+    assert.equal(digRes.json.charts.daily_visits[29].date, digRes.json.period.end_date);
+
+    const dig7d = await callApi('GET', `/api/analytics/digital?restaurant_id=${restAId}&period=7d`, null, ownerAuth);
+    assert.equal(dig7d.status, 200);
+    assert.equal(dig7d.json.charts.daily_visits.length, 7);
+
+    const digToday = await callApi('GET', `/api/analytics/digital?restaurant_id=${restAId}&period=today`, null, ownerAuth);
+    assert.equal(digToday.status, 200);
+    assert.equal(digToday.json.charts.daily_visits.length, 1);
 
     const menuRes = await callApi('GET', `/api/analytics/menu?restaurant_id=${restAId}&period=30d`, null, ownerAuth);
     assert.equal(menuRes.json.products_ranking.find(p => p.product_id === prodNew).views, 0);

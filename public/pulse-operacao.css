@@ -614,6 +614,9 @@
 .bi-alert-item p { margin: 4px 0; font-size: 12.5px; }
 
 .bi-svg-chart { width: 100%; height: auto; display: block; }
+.bi-vbar-scroll { width: 100%; overflow-x: auto; padding-bottom: 4px; }
+.bi-vbar-svg { display: block; height: 230px; }
+.bi-period-range { font-size: 12px; font-weight: 600; color: var(--muted); }
 .bi-hbar-list { display: flex; flex-direction: column; gap: 8px; }
 .bi-hbar-row { display: grid; grid-template-columns: 130px 1fr 110px; gap: 10px; align-items: center; font-size: 12px; }
 .bi-hbar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }

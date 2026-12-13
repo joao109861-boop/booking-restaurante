@@ -5,6 +5,7 @@ import {
   escapeHtml,
   renderBarChart,
   renderLineChartSvg,
+  renderVerticalBarChartSvg,
   renderHeatmap,
   renderFunnel,
   renderMenuEngineeringScatter
@@ -653,6 +654,14 @@ export function renderReservationsTab(container, data, { onDrilldown }) {
 
 export function renderDigitalTab(container, data, { onDrilldown }) {
   const k = data.kpis;
+  const fmtBrFull = iso => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso || '');
+  };
+  const rangeLabel = data.period?.start_date && data.period?.end_date
+    ? `${fmtBrFull(data.period.start_date)} – ${fmtBrFull(data.period.end_date)}`
+    : '';
+
   container.innerHTML = `
     <div class="bi-kpi-grid">
       <article class="bi-kpi"><span>Exibições & CTR</span><strong>${k.search_impressions} exibições</strong><small>CTR: ${formatMetricObj(k.ctr_pct, formatPct)} <button type="button" class="bi-link-btn" data-drill="digital_events">Eventos</button></small></article>
@@ -662,7 +671,13 @@ export function renderDigitalTab(container, data, { onDrilldown }) {
     </div>
 
     <div class="bi-two-cols">
-      <div class="bi-panel"><h3>Evolução Diária de Visitas</h3><div id="digDailyChart"></div></div>
+      <div class="bi-panel">
+        <div class="bi-panel-head">
+          <h3>Evolução Diária de Visitas</h3>
+          ${rangeLabel ? `<small class="bi-period-range">${escapeHtml(rangeLabel)}</small>` : ''}
+        </div>
+        <div id="digDailyChart"></div>
+      </div>
       <div class="bi-panel"><h3>Horários de Maior Acesso</h3><div id="digHourlyChart"></div></div>
     </div>
 
@@ -682,7 +697,7 @@ export function renderDigitalTab(container, data, { onDrilldown }) {
     </div>
   `;
 
-  renderLineChartSvg(container.querySelector('#digDailyChart'), data.charts.daily_visits, { xKey: 'date', yKey: 'visits', formatValue: v => `${v} visitas` });
+  renderVerticalBarChartSvg(container.querySelector('#digDailyChart'), data.charts.daily_visits, { xKey: 'date', yKey: 'visits', formatValue: v => `${v} ${Number(v) === 1 ? 'visita' : 'visitas'}` });
   renderBarChart(container.querySelector('#digHourlyChart'), data.charts.hourly_access.filter(h => h.visits > 0), { valueKey: 'visits', labelKey: 'hour', formatValue: v => `${v} visitas` });
   container.querySelectorAll('[data-drill]').forEach(b => b.addEventListener('click', () => onDrilldown(b.dataset.drill)));
 }

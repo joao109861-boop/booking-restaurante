@@ -111,6 +111,101 @@ export function renderLineChartSvg(container, points, { xKey = 'date', yKey = 'r
     </svg>`;
 }
 
+function defaultBrDate(val) {
+  const s = String(val ?? '');
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  return m ? `${m[3]}/${m[2]}` : s;
+}
+
+function defaultFullBrDate(val) {
+  const s = String(val ?? '');
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : s;
+}
+
+export function renderVerticalBarChartSvg(container, points, {
+  xKey = 'date',
+  yKey = 'visits',
+  formatValue = v => String(v),
+  formatBarLabel = v => String(v),
+  formatXLabel = defaultBrDate,
+  color = '#0f2a26',
+  emptyText = 'Sem dados no período.'
+} = {}) {
+  if (!container) return;
+  if (!points || points.length === 0) {
+    container.innerHTML = `<p class="bi-empty">${escapeHtml(emptyText)}</p>`;
+    return;
+  }
+
+  const H = 230;
+  const padL = 16;
+  const padR = 16;
+  const padT = 28;
+  const padB = 34;
+  const innerH = H - padT - padB;
+  const baselineY = padT + innerH;
+
+  const slotWidth = Math.max(28, Math.floor(608 / Math.max(1, points.length)));
+  const barWidth = Math.min(38, Math.max(12, Math.floor(slotWidth * 0.62)));
+  const W = Math.max(640, padL + padR + points.length * slotWidth);
+  const startX = points.length * slotWidth < (W - padL - padR)
+    ? padL + ((W - padL - padR) - points.length * slotWidth) / 2
+    : padL;
+
+  const vals = points.map(p => Number(p[yKey] || 0));
+  const maxVal = Math.max(...vals, 1);
+
+  const midY = (padT + innerH * 0.5).toFixed(1);
+  const topY = padT.toFixed(1);
+
+  const barsHtml = points.map((p, idx) => {
+    const val = Number(p[yKey] || 0);
+    const centerX = startX + idx * slotWidth + slotWidth / 2;
+    const barX = centerX - barWidth / 2;
+    const rawDate = p[xKey];
+    const xLabel = formatXLabel(rawDate);
+    const titleDate = defaultFullBrDate(rawDate);
+
+    let barMarkup = '';
+    if (val > 0) {
+      const barH = Math.max(4, (val / maxVal) * innerH);
+      const barY = baselineY - barH;
+      barMarkup = `
+        <rect x="${barX.toFixed(1)}" y="${barY.toFixed(1)}" width="${barWidth}" height="${barH.toFixed(1)}" rx="4" fill="${color}">
+          <title>${escapeHtml(titleDate)}: ${escapeHtml(formatValue(val))}</title>
+        </rect>
+        <text x="${centerX.toFixed(1)}" y="${(barY - 6).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${color}">${escapeHtml(formatBarLabel(val))}</text>`;
+    } else {
+      barMarkup = `
+        <rect x="${barX.toFixed(1)}" y="${(baselineY - 2).toFixed(1)}" width="${barWidth}" height="2" rx="1" fill="#ded8cb">
+          <title>${escapeHtml(titleDate)}: ${escapeHtml(formatValue(0))}</title>
+        </rect>
+        <text x="${centerX.toFixed(1)}" y="${(baselineY - 6).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="600" fill="#94a3b8">0</text>`;
+    }
+
+    return `
+      <g>
+        ${barMarkup}
+        <text x="${centerX.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="10" fill="#6b7280">${escapeHtml(xLabel)}</text>
+      </g>`;
+  }).join('');
+
+  const svgAttrs = W > 640
+    ? `width="${W}" height="${H}" class="bi-vbar-svg"`
+    : `viewBox="0 0 ${W} ${H}" class="bi-svg-chart"`;
+
+  container.innerHTML = `
+    <div class="bi-vbar-scroll">
+      <svg ${svgAttrs} role="img" aria-label="Gráfico de barras de evolução diária">
+        <line x1="${padL}" y1="${topY}" x2="${W - padR}" y2="${topY}" stroke="#f0ebe1" stroke-dasharray="3 3" stroke-width="1"/>
+        <line x1="${padL}" y1="${midY}" x2="${W - padR}" y2="${midY}" stroke="#f0ebe1" stroke-dasharray="3 3" stroke-width="1"/>
+        <line x1="${padL}" y1="${baselineY}" x2="${W - padR}" y2="${baselineY}" stroke="#ded8cb" stroke-width="1.2"/>
+        ${barsHtml}
+      </svg>
+    </div>`;
+}
+
 export function renderHeatmap(container, cells, { valueKey = 'revenue', formatValue = formatPYG, emptyText = 'Sem dados suficientes para mapa de calor.' } = {}) {
   if (!container) return;
   if (!cells || cells.length === 0) {
