@@ -134,6 +134,12 @@ function createAsyncSqliteAdapter() {
       active INTEGER NOT NULL DEFAULT 1,
       layout_x REAL,
       layout_y REAL,
+      notes TEXT,
+      climate_controlled INTEGER NOT NULL DEFAULT 0,
+      heated INTEGER NOT NULL DEFAULT 0,
+      allows_grouping INTEGER NOT NULL DEFAULT 1,
+      current_status TEXT NOT NULL DEFAULT 'available',
+      qr_code_token TEXT,
       UNIQUE(restaurant_id, table_code),
       FOREIGN KEY(area_id, restaurant_id) REFERENCES dining_areas(id, restaurant_id)
     );
@@ -365,8 +371,8 @@ test('execução sequencial cria Dia 1 Assunção (PYG), Dia 2 Paraguai (PYG) e 
 
     assert.equal(cuisines.c, 2);
     assert.ok(hours.c >= 6);
-    assert.equal(areas.c, 2);
-    assert.equal(tables.c, 8);
+    assert.ok(areas.c >= 2 && areas.c <= 3, `Esperado 2..3 áreas, obtido ${areas.c}`);
+    assert.ok(tables.c >= 4 && tables.c <= 6, `Esperado 4..6 mesas, obtido ${tables.c}`);
     assert.equal(media.c, 3);
     assert.equal(cats.c, 3);
     assert.equal(prods.c, 8);
@@ -375,6 +381,16 @@ test('execução sequencial cria Dia 1 Assunção (PYG), Dia 2 Paraguai (PYG) e 
     assert.equal(prodImgs.c, 8);
     assert.equal(optGroups.c, 1);
     assert.equal(optVals.c, 2);
+
+    const tableRows = await db.prepare('SELECT * FROM restaurant_tables WHERE restaurant_id=?').all(r.restaurantId);
+    assert.ok(tableRows.some(t => t.accessible === 1));
+    assert.ok(tableRows.some(t => t.climate_controlled === 1));
+    assert.ok(tableRows.some(t => t.climate_controlled === 0));
+    assert.ok(tableRows.some(t => t.allows_grouping === 1));
+    assert.ok(tableRows.some(t => t.allows_grouping === 0));
+    assert.ok(tableRows.every(t => t.layout_x >= 12 && t.layout_x <= 88 && t.layout_y >= 18 && t.layout_y <= 86));
+    assert.ok(tableRows.every(t => typeof t.qr_code_token === 'string' && t.qr_code_token.length > 0));
+    assert.ok(tableRows.every(t => t.current_status === 'available'));
   }
 });
 
@@ -473,4 +489,97 @@ test('handler privado do Vercel Schedules rejeita chamadas diretas sem cabeçalh
     new Request('https://restaurante-eight-kappa.vercel.app/api/schedules/daily-restaurant', { method: 'POST' })
   );
   assert.ok(response.status >= 400 && response.status < 500, `Esperado erro 4xx, recebido ${response.status}`);
+});
+
+test('todos os 30 slots respeitam 4..6 mesas, variedade completa, escala 0..100 e distância mínima', () => {
+  for (let i = 0; i < 30; i++) {
+    const slot = getRestaurantSlot(i);
+    assert.ok(slot.areas.length >= 2 && slot.areas.length <= 3, `Slot ${i}: areas=${slot.areas.length}`);
+    assert.ok(slot.tables.length >= 4 && slot.tables.length <= 6, `Slot ${i}: tables=${slot.tables.length}`);
+
+    const types = slot.tables.map(t => t.tableTypeName);
+    assert.ok(types.some(n => n.startsWith('Quadrada -')), `Slot ${i} sem Quadrada`);
+    assert.ok(types.some(n => n.startsWith('Redonda -')), `Slot ${i} sem Redonda`);
+    assert.ok(types.some(n => n.startsWith('Redonda Alta -')), `Slot ${i} sem Redonda Alta`);
+
+    const maxCaps = slot.tables.map(t => t.capacityMax);
+    assert.ok(maxCaps.includes(2), `Slot ${i} sem mesa 2 lugares`);
+    assert.ok(maxCaps.includes(4), `Slot ${i} sem mesa 4 lugares`);
+    assert.ok(maxCaps.includes(8), `Slot ${i} sem mesa 8 lugares`);
+
+    assert.ok(slot.tables.some(t => t.climateControlled === 1), `Slot ${i} sem mesa climatizada`);
+    assert.ok(slot.tables.some(t => t.climateControlled === 0), `Slot ${i} sem mesa não climatizada`);
+    assert.ok(slot.tables.some(t => t.accessible === 1), `Slot ${i} sem mesa acessível`);
+    assert.ok(slot.tables.some(t => t.allowsGrouping === 1), `Slot ${i} sem junção`);
+    assert.ok(slot.tables.some(t => t.allowsGrouping === 0), `Slot ${i} sem mesa fixa`);
+
+    for (let a = 0; a < slot.tables.length; a++) {
+      const ta = slot.tables[a];
+      assert.ok(ta.layoutX >= 12 && ta.layoutX <= 88, `Slot ${i} X fora: ${ta.layoutX}`);
+      assert.ok(ta.layoutY >= 18 && ta.layoutY <= 86, `Slot ${i} Y fora: ${ta.layoutY}`);
+      assert.ok(!(ta.layoutX > 74 && ta.layoutY < 22), `Slot ${i} sobrepõe controle de zoom`);
+
+      for (let b = a + 1; b < slot.tables.length; b++) {
+        const tb = slot.tables[b];
+        const dist = Math.hypot(ta.layoutX - tb.layoutX, ta.layoutY - tb.layoutY);
+        assert.ok(dist >= 16, `Slot ${i} distância insuficiente (${dist.toFixed(1)}) entre ${ta.tableCode} e ${tb.tableCode}`);
+      }
+    }
+  }
+});
+
+test('repairLegacyDemoTableLayouts corrige restaurante legado (0..1) automaticamente durante runDailyRestaurantJob sem duplicar', async () => {
+  const db = createAsyncSqliteAdapter();
+  const restId = randomUUID();
+  const areaId = randomUUID();
+  const tt = await db.prepare("SELECT id FROM table_types WHERE name='Quadrada - 4 assentos'").get();
+
+  await db.prepare(`
+    INSERT INTO restaurants (id, slug, name, legal_name, city, neighborhood, lat, lng, status, timezone, currency_code)
+    VALUES (?, 'brava-parrilla-fogo-assuncao-demo-01', 'Brava Parrilla & Fogo', 'Brava Demo S.R.L.', 'Assunção', 'Villa Morra', -25.2918, -57.5814, 'published', 'America/Asuncion', 'PYG')
+  `).run(restId);
+  await db.prepare(`
+    INSERT INTO dining_areas (id, restaurant_id, name, kind, climate_controlled, heated, active)
+    VALUES (?, ?, 'Salão Principal', 'indoor', 1, 0, 1)
+  `).run(areaId, restId);
+  await db.prepare(`
+    INSERT INTO restaurant_tables (id, restaurant_id, area_id, table_code, table_type_id, capacity_min, capacity_max, active, layout_x, layout_y)
+    VALUES (?, ?, ?, 'Mesa 01', ?, 1, 4, 1, 0.22, 0.28)
+  `).run(randomUUID(), restId, areaId, tt.id);
+  await db.prepare(`
+    INSERT INTO restaurant_tables (id, restaurant_id, area_id, table_code, table_type_id, capacity_min, capacity_max, active, layout_x, layout_y)
+    VALUES (?, ?, ?, 'Mesa 02', ?, 1, 4, 1, 0.45, 0.78)
+  `).run(randomUUID(), restId, areaId, tt.id);
+
+  await ensureAutomationRunsTable(db);
+  await db.prepare(`
+    INSERT INTO automation_runs (run_date, restaurant_id, slot_index, region_group, execution_id, status)
+    VALUES ('2026-12-13', ?, 0, 'asuncion', 'exec-old-1', 'ok')
+  `).run(restId);
+
+  const firstRun = await runDailyRestaurantJob({
+    db,
+    dateKey: '2026-12-13',
+    executionId: 'exec-repair-1',
+    mediaResolver: mockMediaResolver
+  });
+  assert.equal(firstRun.action, 'skipped');
+  assert.equal(firstRun.reason, 'already_ran_today');
+  assert.equal(firstRun.repairedDemoRestaurants.length, 1);
+  assert.equal(firstRun.repairedDemoRestaurants[0].mode, 'rebuilt');
+  assert.equal(firstRun.repairedDemoRestaurants[0].tablesCount, 4);
+
+  const repairedTables = await db.prepare('SELECT * FROM restaurant_tables WHERE restaurant_id=? ORDER BY table_code').all(restId);
+  assert.equal(repairedTables.length, 4);
+  assert.ok(repairedTables.every(t => t.layout_x >= 12 && t.layout_x <= 88 && t.layout_y >= 18 && t.layout_y <= 86));
+  assert.ok(repairedTables.some(t => t.accessible === 1));
+
+  // Idempotente na chamada seguinte
+  const secondRun = await runDailyRestaurantJob({
+    db,
+    dateKey: '2026-12-13',
+    executionId: 'exec-repair-2',
+    mediaResolver: mockMediaResolver
+  });
+  assert.equal(secondRun.repairedDemoRestaurants.length, 0);
 });
