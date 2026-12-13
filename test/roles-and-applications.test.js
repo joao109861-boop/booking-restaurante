@@ -249,6 +249,11 @@ test('Níveis de usuário, Master (joao.tavoni@gmail.com), solicitações com v�
     assert.equal(principalHtml.includes('id="goRegister"'), false);
     assert.equal(principalHtml.includes('id="siteFooter"'), true);
     assert.equal(principalHtml.includes('/components/site-footer.js'), true);
+    assert.equal(principalHtml.includes('id="toggleFiltersBtn"'), true);
+    assert.equal(principalHtml.includes('id="filtersDrawer"'), true);
+    assert.equal(principalHtml.includes('id="activeFiltersBadge"'), true);
+    assert.equal(principalHtml.includes('id="activeFiltersBar"'), true);
+    assert.equal(principalHtml.includes('aria-expanded="false"'), true);
 
     const detalheHtml = await readFile(fileURLToPath(new URL('../public/detalhe.html', import.meta.url)), 'utf8');
     assert.equal(detalheHtml.includes('id="backToSearch"'), false);
