@@ -37,6 +37,14 @@ import {
 } from './lib/customers/auth.js';
 import { toBasicDishList, toBasicMenu, toPreReservationMenu } from './lib/customers/menu-visibility.js';
 import { notifyCustomer } from './lib/customers/notify.js';
+import {
+  DEFAULT_NO_SHOW_POLICY,
+  buildReceptionReservationAlerts,
+  cleanupPastReservationsAndCheckins,
+  normalizeNoShowPolicy,
+  processNoShowReservations,
+  releaseReservationAsNoShow
+} from './lib/reservations/no-show.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 let db = null;
@@ -103,7 +111,7 @@ async function getRestaurantPulseSettings(restaurantId) {
     await db.prepare('INSERT OR IGNORE INTO restaurant_pulse_settings (restaurant_id) VALUES (?)').run(restaurantId);
     settings = await db.prepare('SELECT * FROM restaurant_pulse_settings WHERE restaurant_id=?').get(restaurantId);
   }
-  return settings || {
+  const base = settings || {
     threshold_tranquilo: 25.0,
     threshold_moderado: 50.0,
     threshold_intenso: 80.0,
@@ -112,6 +120,23 @@ async function getRestaurantPulseSettings(restaurantId) {
     enable_pulse: 1,
     enable_ipr: 1
   };
+  return {
+    ...base,
+    ...normalizeNoShowPolicy(base)
+  };
+}
+
+async function runNoShowSweep(restaurantId = null) {
+  try {
+    return await processNoShowReservations(db, {
+      restaurantId,
+      notifyCustomer,
+      recordOperationalEvent
+    });
+  } catch (err) {
+    console.warn('[NoShow Sweep]', err?.message || err);
+    return { checked: 0, releasedCount: 0, releasedTablesCount: 0 };
+  }
 }
 
 async function trackPulseMetric(restaurantId, metricName, delta = 1) {
@@ -1439,6 +1464,7 @@ export async function handleRequest(req, res) { try {
   }
   const publicDetailMatch=u.pathname.match(/^\/api\/public\/restaurants\/([a-z0-9-]+)$/);
   if (publicDetailMatch && req.method==='GET') {
+    await runNoShowSweep();
     let menuMode = 'basic';
     if (u.searchParams.get('context') === 'reservation') {
       const account = await getAuthenticatedAccount(db, req);
@@ -1447,7 +1473,10 @@ export async function handleRequest(req, res) { try {
     const detail=await publicRestaurantDetail(publicDetailMatch[1], { menuMode });
     return detail ? json(res,200,detail) : json(res,404,{error:'Restaurante não encontrado.'});
   }
-  if (u.pathname==='/api/public/restaurants' && req.method==='GET') return json(res,200,await publicRestaurants(u.searchParams));
+  if (u.pathname==='/api/public/restaurants' && req.method==='GET') {
+    await runNoShowSweep();
+    return json(res,200,await publicRestaurants(u.searchParams));
+  }
   if (u.pathname==='/api/restaurants' && req.method==='GET') return json(res,200,await db.prepare('SELECT id,name,slug,status,city,updated_at FROM restaurants ORDER BY updated_at DESC').all());
   if (u.pathname==='/api/restaurants' && req.method==='POST') return json(res,201,await upsertAll(await body(req)));
   const ingredientCategoryMatch=u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/ingredient-categories$/);
@@ -2111,6 +2140,14 @@ export async function handleRequest(req, res) { try {
   if (pulseSettingsMatch && req.method === 'PUT') {
     const restId = pulseSettingsMatch[1];
     const d = await body(req);
+    const current = await getRestaurantPulseSettings(restId);
+    const noShowPolicy = normalizeNoShowPolicy({
+      no_show_auto_release_enabled: d.no_show_auto_release_enabled ?? current.no_show_auto_release_enabled,
+      no_show_grace_confirmed_min: d.no_show_grace_confirmed_min ?? current.no_show_grace_confirmed_min,
+      no_show_grace_on_the_way_min: d.no_show_grace_on_the_way_min ?? current.no_show_grace_on_the_way_min,
+      no_show_grace_deposit_paid_min: d.no_show_grace_deposit_paid_min ?? current.no_show_grace_deposit_paid_min,
+      no_show_warning_lead_min: d.no_show_warning_lead_min ?? current.no_show_warning_lead_min
+    });
     await db.prepare(`
       UPDATE restaurant_pulse_settings SET
         threshold_tranquilo = ?,
@@ -2120,16 +2157,26 @@ export async function handleRequest(req, res) { try {
         default_duration_min = ?,
         enable_pulse = ?,
         enable_ipr = ?,
+        no_show_auto_release_enabled = ?,
+        no_show_grace_confirmed_min = ?,
+        no_show_grace_on_the_way_min = ?,
+        no_show_grace_deposit_paid_min = ?,
+        no_show_warning_lead_min = ?,
         updated_at = CURRENT_TIMESTAMP
       WHERE restaurant_id = ?
     `).run(
-      Number(d.threshold_tranquilo ?? 25),
-      Number(d.threshold_moderado ?? 50),
-      Number(d.threshold_intenso ?? 80),
-      Number(d.cleaning_buffer_min ?? 15),
-      Number(d.default_duration_min ?? 90),
-      d.enable_pulse === false ? 0 : 1,
-      d.enable_ipr === false ? 0 : 1,
+      Number(d.threshold_tranquilo ?? current.threshold_tranquilo ?? 25),
+      Number(d.threshold_moderado ?? current.threshold_moderado ?? 50),
+      Number(d.threshold_intenso ?? current.threshold_intenso ?? 80),
+      Number(d.cleaning_buffer_min ?? current.cleaning_buffer_min ?? 15),
+      Number(d.default_duration_min ?? current.default_duration_min ?? 90),
+      d.enable_pulse === undefined ? (current.enable_pulse ? 1 : 0) : (d.enable_pulse === false || Number(d.enable_pulse) === 0 ? 0 : 1),
+      d.enable_ipr === undefined ? (current.enable_ipr ? 1 : 0) : (d.enable_ipr === false || Number(d.enable_ipr) === 0 ? 0 : 1),
+      noShowPolicy.no_show_auto_release_enabled,
+      noShowPolicy.no_show_grace_confirmed_min,
+      noShowPolicy.no_show_grace_on_the_way_min,
+      noShowPolicy.no_show_grace_deposit_paid_min,
+      noShowPolicy.no_show_warning_lead_min,
       restId
     );
     return json(res, 200, { ok: true, settings: await getRestaurantPulseSettings(restId) });
@@ -2138,6 +2185,7 @@ export async function handleRequest(req, res) { try {
   const pulseOpMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/pulse\/operational$/);
   if (pulseOpMatch && req.method === 'GET') {
     const restId = pulseOpMatch[1];
+    await runNoShowSweep(restId);
     const r = await db.prepare('SELECT id, name, slug, timezone FROM restaurants WHERE id=?').get(restId);
     if (!r) return json(res, 404, { error: 'Restaurante não encontrado.' });
     const period = u.searchParams.get('period') || 'today';
@@ -2153,6 +2201,7 @@ export async function handleRequest(req, res) { try {
     const restaurant = await db.prepare("SELECT id, name, slug, timezone FROM restaurants WHERE slug=? AND status='published'").get(slug);
     if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
     const restId = restaurant.id;
+    await runNoShowSweep(restId);
     const date = u.searchParams.get('date');
     const time = u.searchParams.get('time');
     const adults = parseInt(u.searchParams.get('adults') || '2', 10);
@@ -2238,6 +2287,7 @@ export async function handleRequest(req, res) { try {
     const restaurant = await db.prepare("SELECT id, name, slug, currency_code FROM restaurants WHERE slug=? AND status='published'").get(slug);
     if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
     const restId = restaurant.id;
+    await runNoShowSweep(restId);
     const d = await body(req);
 
     const customerName = String(d.customer_name || account.name || '').trim();
@@ -3193,14 +3243,18 @@ export async function handleRequest(req, res) { try {
     await expirePendingReservationDeposits();
     await expirePendingCheckinRequests();
     const restId = operationalDashboardMatch[1];
-    const restaurant = await db.prepare('SELECT id, name FROM restaurants WHERE id=?').get(restId);
+    const restaurant = await db.prepare('SELECT id, name, slug, timezone FROM restaurants WHERE id=?').get(restId);
     if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
+
+    await runNoShowSweep(restId);
+    const pulseSettings = await getRestaurantPulseSettings(restId);
 
     const tables = await db.prepare(`
       SELECT t.id, t.table_code, t.capacity_min, t.capacity_max, t.allows_grouping, t.current_status,
              t.climate_controlled, t.heated, t.layout_x, t.layout_y, t.qr_code_token, t.assigned_waiter_name,
+             t.current_reservation_id,
              a.name AS area_name, a.kind AS area_kind, tt.icon_key,
-             r.customer_name, r.reservation_time, r.status AS reservation_status,
+             r.customer_name, r.reservation_date, r.reservation_time, r.expected_duration_min, r.status AS reservation_status,
              r.grouping_requested, r.grouping_target_table_code
       FROM restaurant_tables t
       LEFT JOIN dining_areas a ON a.id=t.area_id
@@ -3212,7 +3266,7 @@ export async function handleRequest(req, res) { try {
 
     const todayReservations = await db.prepare(`
       SELECT r.id, r.customer_name, r.customer_phone, r.adults_count, r.children_count, r.babies_count,
-             r.reservation_date, r.reservation_time, r.expected_duration_min, r.status,
+             r.reservation_date, r.reservation_time, r.expected_duration_min, r.grace_extension_min, r.status,
              r.grouping_requested, r.grouping_target_table_code, r.deposit_status, r.deposit_amount,
              (SELECT GROUP_CONCAT(t.table_code, ', ') FROM restaurant_tables t JOIN reservation_tables rt ON rt.table_id=t.id WHERE rt.reservation_id=r.id) AS assigned_tables,
              (SELECT p.method FROM reservation_deposit_payments p WHERE p.reservation_id=r.id ORDER BY p.created_at DESC LIMIT 1) AS payment_method,
@@ -3220,7 +3274,7 @@ export async function handleRequest(req, res) { try {
              (SELECT p.share_token FROM reservation_deposit_payments p WHERE p.reservation_id=r.id ORDER BY p.created_at DESC LIMIT 1) AS payment_share_token,
              (SELECT p.expires_at FROM reservation_deposit_payments p WHERE p.reservation_id=r.id ORDER BY p.created_at DESC LIMIT 1) AS payment_expires_at
       FROM reservations r
-      WHERE r.restaurant_id=? AND r.status NOT IN ('cancelled','completed')
+      WHERE r.restaurant_id=? AND r.status NOT IN ('cancelled','completed','no_show')
       ORDER BY r.reservation_date ASC, r.reservation_time ASC
     `).all(restId);
 
@@ -3367,6 +3421,19 @@ export async function handleRequest(req, res) { try {
       });
     }
 
+    const { alerts: timingAlerts, reservationMetaById } = buildReceptionReservationAlerts(
+      todayReservations,
+      tables,
+      pulseSettings,
+      restaurant.timezone || 'America/Asuncion'
+    );
+    alerts.push(...timingAlerts);
+
+    const reservationsWithTiming = todayReservations.map(r => ({
+      ...r,
+      ...(reservationMetaById[r.id] || { delay_min: 0, grace_min: 15, remaining_grace_min: 15 })
+    }));
+
     const tablesWithCallInfo = tables.map(t => ({
       ...t,
       has_waiter_call: pendingCallsTableIds.has(t.id),
@@ -3376,9 +3443,78 @@ export async function handleRequest(req, res) { try {
     return json(res, 200, {
       restaurant,
       tables: tablesWithCallInfo,
-      reservations: todayReservations,
+      reservations: reservationsWithTiming,
       pending_checkin_requests: pendingCheckinRequests,
+      no_show_policy: normalizeNoShowPolicy(pulseSettings),
       alerts
+    });
+  }
+
+  const manualNoShowMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/reservations\/([\w-]+)\/no-show$/);
+  if (manualNoShowMatch && req.method === 'POST') {
+    const restId = manualNoShowMatch[1];
+    const resId = manualNoShowMatch[2];
+    const reservation = await db.prepare('SELECT * FROM reservations WHERE id=? AND restaurant_id=?').get(resId, restId);
+    if (!reservation) return json(res, 404, { error: 'Reserva não encontrada.' });
+    if (!['confirmed', 'on_the_way'].includes(reservation.status)) {
+      return json(res, 400, { error: `Reserva em status "${reservation.status}" não pode ser marcada como No-Show.` });
+    }
+    const outcome = await releaseReservationAsNoShow(db, reservation, {
+      reason: 'manual_reception',
+      notifyCustomer,
+      recordOperationalEvent
+    });
+    return json(res, 200, {
+      ok: true,
+      released: outcome.released,
+      released_tables: outcome.releasedTables,
+      message: 'Reserva marcada como No-Show e mesa liberada!'
+    });
+  }
+
+  const extendGraceMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/reservations\/([\w-]+)\/extend-grace$/);
+  if (extendGraceMatch && req.method === 'POST') {
+    const restId = extendGraceMatch[1];
+    const resId = extendGraceMatch[2];
+    const d = await body(req);
+    const minutes = Math.max(5, Math.min(60, Math.round(Number(d?.minutes || 15))));
+    const reservation = await db.prepare('SELECT * FROM reservations WHERE id=? AND restaurant_id=?').get(resId, restId);
+    if (!reservation) return json(res, 404, { error: 'Reserva não encontrada.' });
+    if (!['confirmed', 'on_the_way'].includes(reservation.status)) {
+      return json(res, 400, { error: 'Somente reservas confirmadas ou a caminho podem receber prorrogação.' });
+    }
+    const nextExtra = Math.min(180, Number(reservation.grace_extension_min || 0) + minutes);
+    await db.prepare('UPDATE reservations SET grace_extension_min=?, updated_at=CURRENT_TIMESTAMP WHERE id=?').run(nextExtra, resId);
+    return json(res, 200, {
+      ok: true,
+      grace_extension_min: nextExtra,
+      message: `Tolerância prorrogada em +${minutes} min.`
+    });
+  }
+
+  const cleanupRestMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/cleanup-past-reservations$/);
+  if (cleanupRestMatch && req.method === 'POST') {
+    const restId = cleanupRestMatch[1];
+    const restaurant = await db.prepare('SELECT id FROM restaurants WHERE id=?').get(restId);
+    if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
+    const summary = await cleanupPastReservationsAndCheckins(db, { restaurantId: restId });
+    return json(res, 200, {
+      ok: true,
+      ...summary,
+      message: `Limpeza concluída: ${summary.deleted_reservations} reserva(s) antiga(s) removida(s) e ${summary.released_tables} mesa(s) liberada(s).`
+    });
+  }
+
+  if (u.pathname === '/api/operational/cleanup-past-reservations' && req.method === 'POST') {
+    const d = await body(req);
+    if (d?.confirm !== 'CLEANUP_PAST_ONLY') {
+      return json(res, 400, { error: 'Confirmação inválida. Envie { "confirm": "CLEANUP_PAST_ONLY" }.' });
+    }
+    const summary = await cleanupPastReservationsAndCheckins(db);
+    return json(res, 200, {
+      ok: true,
+      ...summary,
+      message: `Limpeza global concluída: ${summary.deleted_reservations} reserva(s) antiga(s) removida(s) e ${summary.preserved_reservations} reserva(s) futura(s)/atual(is) preservada(s).`
     });
   }
 
@@ -4388,6 +4524,19 @@ await addIngredientColumn('content_quantity', 'REAL');
 await addIngredientColumn('content_unit', 'TEXT');
 await addIngredientColumn('purchase_price_pyg', 'REAL');
 await addIngredientColumn('restaurant_category_id', 'TEXT');
+
+const addColumnIfMissingOn = async (table, col, def) => {
+  const cols = await db.prepare(`PRAGMA table_info(${table})`).all();
+  if (cols.length && !cols.some(c => c.name === col)) {
+    await db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+  }
+};
+await addColumnIfMissingOn('restaurant_pulse_settings', 'no_show_auto_release_enabled', 'INTEGER NOT NULL DEFAULT 1');
+await addColumnIfMissingOn('restaurant_pulse_settings', 'no_show_grace_confirmed_min', 'INTEGER NOT NULL DEFAULT 15');
+await addColumnIfMissingOn('restaurant_pulse_settings', 'no_show_grace_on_the_way_min', 'INTEGER NOT NULL DEFAULT 30');
+await addColumnIfMissingOn('restaurant_pulse_settings', 'no_show_grace_deposit_paid_min', 'INTEGER NOT NULL DEFAULT 60');
+await addColumnIfMissingOn('restaurant_pulse_settings', 'no_show_warning_lead_min', 'INTEGER NOT NULL DEFAULT 5');
+await addColumnIfMissingOn('reservations', 'grace_extension_min', 'INTEGER NOT NULL DEFAULT 0');
 
 const legacyIngredientCategories=await db.prepare(`SELECT DISTINCT i.restaurant_id,i.category_id,COALESCE(c.name,'Sem categoria') AS name FROM ingredients i LEFT JOIN ingredient_categories c ON c.id=i.category_id WHERE i.restaurant_category_id IS NULL`).all();
 for (const item of legacyIngredientCategories) {

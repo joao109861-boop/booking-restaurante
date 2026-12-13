@@ -25,6 +25,8 @@
         <span class="l-item"><span class="dot orange"></span> Conta</span>
       </div>
       <a href="/pulse-operacao.html" target="_blank" class="button small" style="background:var(--copper);border:0;color:#fff;text-decoration:none;font-weight:750">📊 Pulse Operação ↗</a>
+      <button type="button" class="button ghost small" id="btnNoShowSettings">⚙️ Regras No-Show</button>
+      <button type="button" class="button ghost small" id="btnCleanupPast">🧹 Limpar antigos</button>
       <a href="/kds.html" target="_blank" class="button ghost small">Cozinha KDS ↗</a>
       <a href="/garcom.html" target="_blank" class="button ghost small">Terminal Garçom ↗</a>
       <a href="/index.html" class="button ghost small">Cadastro</a>
@@ -104,6 +106,43 @@
         <div class="modal-actions">
           <button type="button" class="button ghost" id="btnCancelWalkIn">Cancelar</button>
           <button type="submit" class="button primary" id="btnConfirmWalkIn">Ocupar Mesa Agora ✓</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal de Regras de Liberação Automática (No-Show) -->
+  <div id="noShowSettingsModal" class="rec-modal" hidden>
+    <div class="rec-modal-dialog">
+      <div class="rec-modal-head">
+        <h3>⚙️ Regras de No-Show e Liberação</h3>
+        <button type="button" class="modal-close" id="btnCloseNoShowModal">×</button>
+      </div>
+      <p class="help">Defina a tolerância automática após o horário da reserva antes de liberar a mesa para novos clientes.</p>
+      <form id="noShowSettingsForm" onsubmit="event.preventDefault();">
+        <label class="rec-switch-row">
+          <input type="checkbox" id="nsAutoEnabled" checked>
+          <span>Liberar mesa automaticamente ao vencer tolerância</span>
+        </label>
+        <div class="field">
+          <label for="nsGraceConfirmed">Reserva comum sem sinal (min)</label>
+          <input type="number" id="nsGraceConfirmed" min="5" max="180" value="15" required>
+        </div>
+        <div class="field">
+          <label for="nsGraceOnTheWay">Cliente clicou "Estou a caminho" (min)</label>
+          <input type="number" id="nsGraceOnTheWay" min="5" max="240" value="30" required>
+        </div>
+        <div class="field">
+          <label for="nsGraceDepositPaid">Reserva com sinal pago (min)</label>
+          <input type="number" id="nsGraceDepositPaid" min="5" max="360" value="60" required>
+        </div>
+        <div class="field">
+          <label for="nsWarningLead">Alerta urgente nos últimos (min)</label>
+          <input type="number" id="nsWarningLead" min="1" max="60" value="5" required>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="button ghost" id="btnCancelNoShow">Cancelar</button>
+          <button type="submit" class="button primary" id="btnSaveNoShow">Salvar Regras ✓</button>
         </div>
       </form>
     </div>
