@@ -27,6 +27,7 @@ import {
   recordProductPriceHistory
 } from './lib/analytics/sessions.js';
 import { getRealPulseOperationalData } from './lib/analytics/modules/overview.js';
+import { calibrateOrderItemPrepTime, calibrateOrderPrepTimes } from './lib/prep-time-calibration.js';
 import { initCustomerSchema } from './lib/customers/schema.js';
 import { handleCustomerRequest } from './lib/customers/router.js';
 import {
@@ -750,35 +751,130 @@ async function upsertAll(p, id) {
     if (layoutUpload) await db.prepare('UPDATE restaurants SET layout_image_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(layoutUpload.path,restaurantId);
     for (const table of ['recipe_items','product_images','restaurant_media']) await db.prepare(`DELETE FROM ${table} WHERE restaurant_id=?`).run(restaurantId);
     await db.prepare('DELETE FROM product_option_values WHERE group_id IN (SELECT id FROM product_option_groups WHERE restaurant_id=?)').run(restaurantId);
+    const prevAreas = await db.prepare('SELECT id, name FROM dining_areas WHERE restaurant_id=?').all(restaurantId);
     const prevTables = await db.prepare('SELECT id, table_code, qr_code_token, current_status, current_reservation_id, assigned_waiter_name, allows_grouping FROM restaurant_tables WHERE restaurant_id=?').all(restaurantId);
     const prevById = new Map(prevTables.map(row => [row.id, row]));
     const prevByCode = new Map(prevTables.map(row => [String(row.table_code || '').trim().toLowerCase(), row]));
-    const prevProducts = await db.prepare('SELECT id, name, price, availability_status, manual_unit_cost, cost_source FROM products WHERE restaurant_id=?').all(restaurantId);
+    const prevCategories = await db.prepare('SELECT id, name FROM product_categories WHERE restaurant_id=?').all(restaurantId);
+    const prevProducts = await db.prepare('SELECT id, name, price, availability_status, preparation_time_target_min, prep_time_calibrated_min, prep_time_initial_min, prep_time_samples_count, prep_time_last_calibrated_at, manual_unit_cost, cost_source FROM products WHERE restaurant_id=?').all(restaurantId);
     const prevProdMap = new Map(prevProducts.map(pr => [pr.id, pr]));
     const prevProdByName = new Map(prevProducts.map(pr => [String(pr.name || '').trim().toLowerCase(), pr]));
-    for (const table of ['product_option_groups','products','product_categories','restaurant_tables','dining_areas','restaurant_hours','restaurant_cuisines','ingredients','restaurant_ingredient_categories']) await db.prepare(`DELETE FROM ${table} WHERE restaurant_id=?`).run(restaurantId);
+    for (const table of ['product_option_groups','restaurant_hours','restaurant_cuisines','ingredients','restaurant_ingredient_categories']) await db.prepare(`DELETE FROM ${table} WHERE restaurant_id=?`).run(restaurantId);
+
+    const resolvedAreas = (p.areas || []).map(a => ({ ...a, _resolvedId: a.id || randomUUID() }));
+    const incomingAreaIds = new Set(resolvedAreas.map(a => a._resolvedId));
+    const resolvedTables = (p.tables || []).map(t => {
+      const prev = (t.id && prevById.get(t.id)) || prevByCode.get(String(t.table_code || '').trim().toLowerCase()) || null;
+      return { ...t, _prev: prev, _resolvedId: t.id || prev?.id || randomUUID() };
+    });
+    const incomingTableIds = new Set(resolvedTables.map(t => t._resolvedId));
+    const resolvedCategories = (p.categories || []).map(c => ({ ...c, _resolvedId: c.id || randomUUID() }));
+    const incomingCatIds = new Set(resolvedCategories.map(c => c._resolvedId));
+    const resolvedProducts = (p.products || []).map(product => {
+      const prevProd = (product.id && prevProdMap.get(product.id)) || prevProdByName.get(String(product.name || '').trim().toLowerCase()) || null;
+      return { ...product, _prevProd: prevProd, _resolvedId: product.id || prevProd?.id || randomUUID() };
+    });
+    const incomingProdIds = new Set(resolvedProducts.map(pr => pr._resolvedId));
+
+    for (const prevProd of prevProducts) {
+      if (incomingProdIds.has(prevProd.id)) continue;
+      const inOrders = await db.prepare('SELECT 1 AS used FROM table_order_items WHERE product_id=? LIMIT 1').get(prevProd.id);
+      if (inOrders) {
+        await db.prepare("UPDATE products SET active=0, availability_status='unavailable', updated_at=CURRENT_TIMESTAMP WHERE id=? AND restaurant_id=?").run(prevProd.id, restaurantId);
+      } else {
+        await db.prepare('DELETE FROM product_inclusions WHERE product_id=?').run(prevProd.id);
+        await db.prepare('DELETE FROM products WHERE id=? AND restaurant_id=?').run(prevProd.id, restaurantId);
+      }
+    }
+    for (const prevCat of prevCategories) {
+      if (incomingCatIds.has(prevCat.id)) continue;
+      await db.prepare('DELETE FROM product_categories WHERE id=? AND restaurant_id=? AND NOT EXISTS (SELECT 1 FROM products WHERE category_id=product_categories.id)').run(prevCat.id, restaurantId);
+    }
+    for (const prevTbl of prevTables) {
+      if (incomingTableIds.has(prevTbl.id)) continue;
+      const usedInOrder = await db.prepare('SELECT 1 AS used FROM table_orders WHERE table_id=? LIMIT 1').get(prevTbl.id);
+      const usedInRes = usedInOrder || await db.prepare('SELECT 1 AS used FROM reservation_tables WHERE table_id=? LIMIT 1').get(prevTbl.id);
+      const usedInSess = usedInRes || await db.prepare('SELECT 1 AS used FROM table_sessions WHERE table_id=? LIMIT 1').get(prevTbl.id);
+      if (usedInSess) {
+        await db.prepare('UPDATE restaurant_tables SET active=0, updated_at=CURRENT_TIMESTAMP WHERE id=? AND restaurant_id=?').run(prevTbl.id, restaurantId);
+      } else {
+        await db.prepare('DELETE FROM restaurant_tables WHERE id=? AND restaurant_id=?').run(prevTbl.id, restaurantId);
+      }
+    }
+    for (const prevArea of prevAreas) {
+      if (incomingAreaIds.has(prevArea.id)) continue;
+      await db.prepare('DELETE FROM dining_areas WHERE id=? AND restaurant_id=? AND NOT EXISTS (SELECT 1 FROM restaurant_tables WHERE area_id=dining_areas.id)').run(prevArea.id, restaurantId);
+    }
+
     for (const c of p.cuisines || []) { const found=await db.prepare('SELECT id FROM cuisines WHERE id=? OR name=?').get(c.id||'', c.name||''); if(found) await db.prepare('INSERT INTO restaurant_cuisines (restaurant_id,cuisine_id) VALUES (?,?)').run(restaurantId,found.id); }
     for (const h of p.hours || []) await db.prepare('INSERT INTO restaurant_hours (id,restaurant_id,weekday,opens_at,closes_at,is_closed,notes) VALUES (?,?,?,?,?,?,?)').run(h.id||randomUUID(),restaurantId,Number(h.weekday),h.opens_at||null,h.closes_at||null,h.is_closed?1:0,h.notes||null);
-    for (const a of p.areas || []) await db.prepare('INSERT INTO dining_areas (id,restaurant_id,name,kind,climate_controlled,heated,active) VALUES (?,?,?,?,?,?,?)').run(a.id||randomUUID(),restaurantId,a.name,a.kind,a.climate_controlled?1:0,a.heated?1:0,a.active===false?0:1);
+    for (const a of resolvedAreas) {
+      await db.prepare(`
+        INSERT INTO dining_areas (id,restaurant_id,name,kind,climate_controlled,heated,active) VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, climate_controlled=excluded.climate_controlled, heated=excluded.heated, active=excluded.active, updated_at=CURRENT_TIMESTAMP
+      `).run(a._resolvedId,restaurantId,a.name,a.kind,a.climate_controlled?1:0,a.heated?1:0,a.active===false?0:1);
+    }
     const areas=await qmap('dining_areas',restaurantId);
-    for (const t of p.tables || []) {
-      const prev = (t.id && prevById.get(t.id)) || prevByCode.get(String(t.table_code || '').trim().toLowerCase()) || null;
-      const tableId = t.id || prev?.id || randomUUID();
+    for (const t of resolvedTables) {
+      const prev = t._prev;
+      const tableId = t._resolvedId;
       const slugCode = (t.table_code || 'mesa').toLowerCase().replace(/[^a-z0-9]/g, '-');
       const qrToken = t.qr_code_token || prev?.qr_code_token || `mesa-${slugCode}-${randomUUID().slice(0, 8)}`;
       const currentStatus = prev?.current_status || 'available';
       const currentReservationId = prev?.current_reservation_id || null;
       const assignedWaiterName = prev?.assigned_waiter_name || null;
       const allowsGrouping = t.allows_grouping != null ? (t.allows_grouping ? 1 : 0) : (prev?.allows_grouping ?? 1);
-      await db.prepare('INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,table_type_id,capacity_min,capacity_max,accessible,active,layout_x,layout_y,notes,climate_controlled,heated,qr_code_token,current_status,current_reservation_id,assigned_waiter_name,allows_grouping) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(tableId,restaurantId,t.area_id, t.table_code,t.table_type_id||null,Number(t.capacity_min||1),Number(t.capacity_max),t.accessible?1:0,t.active===false?0:1,t.layout_x??null,t.layout_y??null,t.notes||null,t.climate_controlled?1:0,t.heated?1:0,qrToken,currentStatus,currentReservationId,assignedWaiterName,allowsGrouping);
+      await db.prepare(`
+        INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,table_type_id,capacity_min,capacity_max,accessible,active,layout_x,layout_y,notes,climate_controlled,heated,qr_code_token,current_status,current_reservation_id,assigned_waiter_name,allows_grouping)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET
+          area_id=excluded.area_id, table_code=excluded.table_code, table_type_id=excluded.table_type_id,
+          capacity_min=excluded.capacity_min, capacity_max=excluded.capacity_max, accessible=excluded.accessible,
+          active=excluded.active, layout_x=excluded.layout_x, layout_y=excluded.layout_y, notes=excluded.notes,
+          climate_controlled=excluded.climate_controlled, heated=excluded.heated, qr_code_token=excluded.qr_code_token,
+          current_status=excluded.current_status, current_reservation_id=excluded.current_reservation_id,
+          assigned_waiter_name=excluded.assigned_waiter_name, allows_grouping=excluded.allows_grouping,
+          updated_at=CURRENT_TIMESTAMP
+      `).run(tableId,restaurantId,t.area_id, t.table_code,t.table_type_id||null,Number(t.capacity_min||1),Number(t.capacity_max),t.accessible?1:0,t.active===false?0:1,t.layout_x??null,t.layout_y??null,t.notes||null,t.climate_controlled?1:0,t.heated?1:0,qrToken,currentStatus,currentReservationId,assignedWaiterName,allowsGrouping);
     }
-    for (const c of p.categories || []) await db.prepare('INSERT INTO product_categories (id,restaurant_id,name,sort_order,active) VALUES (?,?,?,?,?)').run(c.id||randomUUID(),restaurantId,c.name,Number(c.sort_order||0),c.active===false?0:1);
-    for (const product of p.products || []) {
-      const prevProd = (product.id && prevProdMap.get(product.id)) || prevProdByName.get(String(product.name || '').trim().toLowerCase()) || null;
-      const prodId = product.id || prevProd?.id || randomUUID();
+    for (const c of resolvedCategories) {
+      await db.prepare(`
+        INSERT INTO product_categories (id,restaurant_id,name,sort_order,active) VALUES (?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name, sort_order=excluded.sort_order, active=excluded.active, updated_at=CURRENT_TIMESTAMP
+      `).run(c._resolvedId,restaurantId,c.name,Number(c.sort_order||0),c.active===false?0:1);
+    }
+    for (const product of resolvedProducts) {
+      const prevProd = product._prevProd;
+      const prodId = product._resolvedId;
       const manualCost = product.manual_unit_cost !== undefined ? product.manual_unit_cost : (prevProd?.manual_unit_cost ?? null);
       const costSource = product.cost_source !== undefined ? product.cost_source : (prevProd?.cost_source ?? null);
-      await db.prepare('INSERT INTO products (id,restaurant_id,category_id,name,description,price,currency_code,preparation_time_target_min,availability_status,active,sales_count,allows_inclusions,is_beverage,beverage_type,manual_unit_cost,cost_source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
+      const hasExistingPrep = prevProd && prevProd.preparation_time_target_min !== null && prevProd.preparation_time_target_min !== undefined;
+      const incomingPrep = (product.preparation_time_target_min === '' || product.preparation_time_target_min === null || product.preparation_time_target_min === undefined)
+        ? null
+        : Number(product.preparation_time_target_min);
+      const prepTarget = hasExistingPrep
+        ? prevProd.preparation_time_target_min
+        : (Number.isFinite(incomingPrep) ? Math.max(0, Math.min(240, Math.round(incomingPrep))) : null);
+      const prepCalibrated = hasExistingPrep
+        ? (prevProd.prep_time_calibrated_min ?? prevProd.preparation_time_target_min)
+        : prepTarget;
+      const prepInitial = hasExistingPrep
+        ? (prevProd.prep_time_initial_min ?? prevProd.preparation_time_target_min)
+        : prepTarget;
+      const prepSamples = hasExistingPrep ? Number(prevProd.prep_time_samples_count || 0) : 0;
+      const prepLastCal = hasExistingPrep ? (prevProd.prep_time_last_calibrated_at || null) : null;
+      await db.prepare(`
+        INSERT INTO products (id,restaurant_id,category_id,name,description,price,currency_code,preparation_time_target_min,prep_time_calibrated_min,prep_time_initial_min,prep_time_samples_count,prep_time_last_calibrated_at,availability_status,active,sales_count,allows_inclusions,is_beverage,beverage_type,manual_unit_cost,cost_source)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET
+          category_id=excluded.category_id, name=excluded.name, description=excluded.description, price=excluded.price,
+          currency_code=excluded.currency_code, preparation_time_target_min=excluded.preparation_time_target_min,
+          prep_time_calibrated_min=excluded.prep_time_calibrated_min, prep_time_initial_min=excluded.prep_time_initial_min,
+          prep_time_samples_count=excluded.prep_time_samples_count, prep_time_last_calibrated_at=excluded.prep_time_last_calibrated_at,
+          availability_status=excluded.availability_status, active=excluded.active, sales_count=excluded.sales_count,
+          allows_inclusions=excluded.allows_inclusions, is_beverage=excluded.is_beverage, beverage_type=excluded.beverage_type,
+          manual_unit_cost=excluded.manual_unit_cost, cost_source=excluded.cost_source, updated_at=CURRENT_TIMESTAMP
+      `).run(
         prodId,
         restaurantId,
         product.category_id,
@@ -786,7 +882,11 @@ async function upsertAll(p, id) {
         product.description||null,
         Number(product.price),
         product.currency_code||r.currency_code||'PYG',
-        product.preparation_time_target_min||null,
+        prepTarget,
+        prepCalibrated,
+        prepInitial,
+        prepSamples,
+        prepLastCal,
         product.availability_status||'available',
         product.active===false?0:1,
         Number(product.sales_count||0),
@@ -797,6 +897,7 @@ async function upsertAll(p, id) {
         costSource
       );
       if (Array.isArray(product.inclusion_ids)) {
+        await db.prepare('DELETE FROM product_inclusions WHERE product_id=?').run(prodId);
         for (const incId of product.inclusion_ids) {
           await db.prepare('INSERT OR IGNORE INTO product_inclusions (product_id, inclusion_id) VALUES (?,?)').run(prodId, incId);
         }
@@ -3722,6 +3823,15 @@ export async function handleRequest(req, res) { try {
       const allItemTasksReady = siblingTasks.every(t => t.status === 'station_ready');
       if (allItemTasksReady) {
         await db.prepare("UPDATE table_order_items SET status='station_ready' WHERE id=?").run(task.order_item_id);
+        try {
+          await calibrateOrderItemPrepTime(db, {
+            restaurantId: restId,
+            orderId: task.order_id,
+            orderItemId: task.order_item_id
+          });
+        } catch (calErr) {
+          console.warn('[KDS Prep Calibration item]', calErr.message);
+        }
       }
 
       const orderItems = await db.prepare("SELECT status, course_status FROM table_order_items WHERE order_id=?").all(task.order_id);
@@ -3729,6 +3839,15 @@ export async function handleRequest(req, res) { try {
       const allFiredReady = firedItems.length > 0 && firedItems.every(i => i.status === 'station_ready');
       if (allFiredReady) {
         await db.prepare("UPDATE table_orders SET status='ready', kitchen_ready_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('pending','preparing')").run(task.order_id);
+        try {
+          await calibrateOrderPrepTimes(db, {
+            restaurantId: restId,
+            orderId: task.order_id,
+            onlyFired: true
+          });
+        } catch (calErr) {
+          console.warn('[KDS Prep Calibration order]', calErr.message);
+        }
       }
     }
 
@@ -3991,6 +4110,13 @@ export async function handleRequest(req, res) { try {
     }
     const readyAtClause = newStatus === 'ready' ? ', kitchen_ready_at=CURRENT_TIMESTAMP' : '';
     await db.prepare(`UPDATE table_orders SET status=?, updated_at=CURRENT_TIMESTAMP ${readyAtClause} WHERE id=? AND restaurant_id=?`).run(newStatus, orderId, restId);
+    if (newStatus === 'ready') {
+      try {
+        await calibrateOrderPrepTimes(db, { restaurantId: restId, orderId });
+      } catch (calErr) {
+        console.warn('[KDS Prep Calibration status]', calErr.message);
+      }
+    }
     return json(res, 200, { ok: true, status: newStatus });
   }
 
@@ -4369,12 +4495,17 @@ await addProductColumn('is_beverage', 'INTEGER NOT NULL DEFAULT 0');
 await addProductColumn('beverage_type', 'TEXT');
 await addProductColumn('target_station_code', 'TEXT');
 await addProductColumn('course_default', 'TEXT');
+await addProductColumn('prep_time_calibrated_min', 'REAL');
+await addProductColumn('prep_time_initial_min', 'REAL');
+await addProductColumn('prep_time_samples_count', 'INTEGER NOT NULL DEFAULT 0');
+await addProductColumn('prep_time_last_calibrated_at', 'TEXT');
 await addProductCategoryColumn('target_station_code', 'TEXT');
 await addTableOrderItemColumn('course', "TEXT NOT NULL DEFAULT 'main'");
 await addTableOrderItemColumn('course_status', "TEXT NOT NULL DEFAULT 'fired'");
 await addTableOrderItemColumn('status', "TEXT NOT NULL DEFAULT 'queued'");
 await addTableOrderItemColumn('quantity_ready', 'INTEGER NOT NULL DEFAULT 0');
 await addTableOrderItemColumn('allergies_text', 'TEXT');
+await addTableOrderItemColumn('prep_calibrated_at', 'TEXT');
 await addRestaurantTableColumn('climate_controlled', 'INTEGER NOT NULL DEFAULT 0');
 await addRestaurantTableColumn('heated', 'INTEGER NOT NULL DEFAULT 0');
 await addRestaurantColumn('layout_image_url', 'TEXT');
