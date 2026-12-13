@@ -51,8 +51,11 @@ import {
   processNoShowReservations,
   releaseReservationAsNoShow
 } from './lib/reservations/no-show.js';
+import dotenv from 'dotenv';
+import { handleAiRequest } from './lib/ai/router.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
+if (existsSync(join(root, '.env.local'))) { dotenv.config({ path: join(root, '.env.local'), override: false }); }
 let db = null;
 let initPromise = null;
 
@@ -1467,6 +1470,17 @@ export async function handleRequest(req, res) { try {
   }
   if (u.pathname.startsWith('/api/customer/') || u.pathname.startsWith('/api/partner-accounts/')) {
     const handled = await handleCustomerRequest(req, res, u, { db, body, json });
+    if (handled) return;
+  }
+  if (u.pathname.startsWith('/api/ai/')) {
+    const handled = await handleAiRequest(req, res, u, {
+      db,
+      body,
+      json,
+      publicRestaurants,
+      publicRestaurantDetail,
+      getClientIp
+    });
     if (handled) return;
   }
   if (u.pathname==='/api/health' && req.method==='GET') {

@@ -5,14 +5,16 @@
   "outputDirectory": "public",
   "functions": {
     "api/index.js": {
-      "maxDuration": 30,
+      "maxDuration": 60,
       "includeFiles": "{server.js,db-adapter.js,lib/**,ingredient-catalog-seed.js,drinks-catalog-seed.js,pizza-catalog.csv,catalogo_pizzas_completo.csv}"
     },
     "api/schedules/daily-restaurant.js": {
       "maxDuration": 60,
       "includeFiles": "{db-adapter.js,lib/agents/**}",
       "experimentalTriggers": [
-        { "type": "schedule/v1beta" }
+        {
+          "type": "schedule/v1beta"
+        }
       ]
     }
   },
