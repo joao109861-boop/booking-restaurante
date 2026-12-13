@@ -1,9 +1,33 @@
 import { RestaurantLocationMap } from '/components/restaurant-location-map.js';
+import {
+  clearSessionOriginOverride,
+  estimateTravelMinutes,
+  fetchSavedCustomerLocations,
+  formatDistanceKm,
+  formatDurationDHM,
+  getProximityColors,
+  requestBrowserGps,
+  resolveUserOrigin,
+  setSessionOriginOverride
+} from '/components/user-location-resolver.js';
 
 const $ = id => document.getElementById(id);
-const state = { q: '', city: '', neighborhood: '', cuisines: new Set(), pulse: '', origin: null, radiusKm: '', selectedRestaurantId: null };
+const state = {
+  q: '',
+  city: '',
+  neighborhood: '',
+  cuisines: new Set(),
+  pulse: '',
+  origin: null,
+  savedLocations: { loggedIn: false, travelModeEnabled: false, home: null, travels: [] },
+  radiusKm: '',
+  selectedRestaurantId: null
+};
 let currentRestaurants = [];
 let timer;
+let globalMapComponent = null;
+let globalMapReady = false;
+let globalMapInitPromise = null;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -25,14 +49,56 @@ function fillSelect(select, values, current) {
   select.value = values.includes(current) ? current : '';
 }
 
-function getEtaMinutes(item) {
-  if (item.distance_km !== null && item.distance_km !== undefined) {
-    return Math.max(3, Math.round(item.distance_km * 2.2));
+function getOriginShortLabel() {
+  if (!state.origin) return 'você';
+  if (state.origin.type === 'gps') return 'de você';
+  return `de ${state.origin.city || state.origin.shortLabel || state.origin.label}`;
+}
+
+function updateLocationContextUi() {
+  const pill = $('activeOriginPill');
+  const selector = $('originSelector');
+  const nearMeBtn = $('nearMe');
+  const radiusSelect = $('filterRadius');
+  const legend = $('proximityLegend');
+
+  const hasOrigin = Boolean(state.origin);
+  if (nearMeBtn) nearMeBtn.setAttribute('aria-pressed', String(hasOrigin));
+  if (radiusSelect) {
+    radiusSelect.hidden = !hasOrigin;
+    if (!hasOrigin) radiusSelect.value = '';
   }
-  let hash = 0;
-  const str = item.name || item.slug || 'restaurante';
-  for (let i = 0; i < str.length; i++) hash = (hash * 31 + str.charCodeAt(i)) % 1000;
-  return 12 + (hash % 16);
+  if (legend) legend.hidden = !hasOrigin;
+
+  if (pill) {
+    pill.classList.toggle('is-active', hasOrigin);
+    if (!hasOrigin) {
+      pill.textContent = '📍 Sem localização de referência';
+    } else if (state.origin.type === 'gps') {
+      pill.textContent = '📍 Localização atual (GPS)';
+    } else if (state.origin.type === 'travel') {
+      pill.textContent = `✈️ Modo Viagem: ${state.origin.label}`;
+    } else {
+      pill.textContent = `🏠 Home: ${state.origin.label}`;
+    }
+  }
+
+  if (selector) {
+    selector.replaceChildren();
+    selector.append(new Option('📍 Usar localização atual (GPS)', 'gps'));
+    if (state.savedLocations.home) {
+      selector.append(new Option(`🏠 Home: ${state.savedLocations.home.label}`, 'home'));
+    }
+    for (const tr of state.savedLocations.travels || []) {
+      selector.append(new Option(`✈️ Viagem: ${tr.label}`, `travel:${tr.id}`));
+    }
+    selector.append(new Option('🌐 Sem referência de distância', 'none'));
+
+    if (!state.origin) selector.value = 'none';
+    else if (state.origin.type === 'gps') selector.value = 'gps';
+    else if (state.origin.type === 'home') selector.value = 'home';
+    else if (state.origin.type === 'travel') selector.value = `travel:${state.origin.id}`;
+  }
 }
 
 function formatCurrency(price) {
@@ -163,6 +229,13 @@ function card(item) {
   const article = el('article', `card ${item.id === state.selectedRestaurantId ? 'selected' : ''}`);
   article.setAttribute('data-restaurant-id', item.id);
 
+  const hasDistance = Boolean(state.origin) && item.distance_km !== null && item.distance_km !== undefined;
+  const proximity = hasDistance ? getProximityColors(item.distance_km) : null;
+  if (proximity) {
+    article.classList.add('has-proximity');
+    article.style.setProperty('--proximity-color', proximity.solidBg);
+  }
+
   const cover = el('div', 'card-cover');
   if (item.cover_url) {
     const img = el('img');
@@ -171,7 +244,11 @@ function card(item) {
   } else cover.append('⌖');
   const status = item.open_now === true ? ['open', 'Aberto agora'] : item.open_now === false ? ['closed', 'Fechado agora'] : ['unknown', 'Horário não informado'];
   cover.append(el('span', `status-tag ${status[0]}`, status[1]));
-  if (item.distance_km !== null && item.distance_km !== undefined) cover.append(el('span', 'distance-tag', `~${item.distance_km.toLocaleString('pt-BR')} km`));
+  if (hasDistance) {
+    const distTag = el('span', 'distance-tag', `~${formatDistanceKm(item.distance_km)}`);
+    distTag.style.background = proximity.gradientBg;
+    cover.append(distTag);
+  }
 
   const body = el('div', 'card-body');
   const headRow = el('div', 'card-head-row');
@@ -192,11 +269,21 @@ function card(item) {
   }
   titles.append(nameRow);
 
-  const place = [item.neighborhood, item.city].filter(Boolean).join(' · ');
+  const place = [item.neighborhood, item.city, item.country_code].filter(Boolean).join(' · ');
   titles.append(el('p', 'card-place', place || 'Localização não informada'));
   headRow.append(titles);
-  const eta = getEtaMinutes(item);
-  headRow.append(el('span', 'card-eta', `${eta} Min de você`));
+  if (hasDistance) {
+    const etaMins = estimateTravelMinutes(item.distance_km);
+    const etaStr = formatDurationDHM(etaMins);
+    const labelText = item.distance_km <= 100
+      ? `~${etaStr} ${getOriginShortLabel()}`
+      : `~${etaStr} · ${item.country_code || item.city || formatDistanceKm(item.distance_km)}`;
+    const etaBadge = el('span', 'card-eta', labelText);
+    etaBadge.style.background = proximity.softBg;
+    etaBadge.style.borderColor = proximity.borderColor;
+    etaBadge.style.color = proximity.textColor;
+    headRow.append(etaBadge);
+  }
   body.append(headRow);
 
   // Bloco Restaurant Pulse com visual inspirado na referência
@@ -303,6 +390,7 @@ function renderResults(data) {
   if (!currentRestaurants.length) {
     list.append(el('p', 'empty', 'Nenhum restaurante ou prato encontrado. Tente outros termos de busca ou filtros.'));
     renderDishesPanel(null);
+    syncRestaurantsMap([]);
     return;
   }
 
@@ -314,6 +402,7 @@ function renderResults(data) {
 
   const selected = currentRestaurants.find(r => r.id === state.selectedRestaurantId) || currentRestaurants[0];
   renderDishesPanel(selected);
+  syncRestaurantsMap(currentRestaurants);
 }
 
 $('searchText').addEventListener('input', event => {
@@ -323,24 +412,70 @@ $('searchText').addEventListener('input', event => {
 $('filterCity').addEventListener('change', event => { state.city = event.target.value; state.neighborhood = ''; load(false); });
 $('filterNeighborhood').addEventListener('change', event => { state.neighborhood = event.target.value; load(false); });
 $('filterPulse')?.addEventListener('change', event => { state.pulse = event.target.value; load(false); });
-$('nearMe').addEventListener('click', event => {
-  const button = event.currentTarget;
-  const radiusSelect = $('filterRadius');
+$('nearMe').addEventListener('click', async () => {
   if (state.origin) {
     state.origin = null;
     state.radiusKm = '';
-    button.setAttribute('aria-pressed', 'false');
-    if (radiusSelect) { radiusSelect.hidden = true; radiusSelect.value = ''; }
+    setSessionOriginOverride({ type: 'none' });
+    updateLocationContextUi();
     load(false);
     return;
   }
   if (!navigator.geolocation) { notice('Seu navegador não permite obter a localização.'); return; }
-  navigator.geolocation.getCurrentPosition(position => {
-    state.origin = { lat: position.coords.latitude, lng: position.coords.longitude };
-    button.setAttribute('aria-pressed', 'true');
-    if (radiusSelect) radiusSelect.hidden = false;
+  const gps = await requestBrowserGps();
+  if (!gps) {
+    notice('Permita o acesso à localização ou configure sua Home na sua conta.');
+    return;
+  }
+  clearSessionOriginOverride();
+  state.origin = gps;
+  notice('');
+  updateLocationContextUi();
+  load(false);
+});
+$('originSelector')?.addEventListener('change', async event => {
+  const val = event.target.value;
+  if (val === 'none') {
+    state.origin = null;
+    state.radiusKm = '';
+    setSessionOriginOverride({ type: 'none' });
+    updateLocationContextUi();
     load(false);
-  }, () => notice('Permita o acesso à localização para ver a distância até os restaurantes.'));
+    return;
+  }
+  if (val === 'gps') {
+    const gps = await requestBrowserGps();
+    if (!gps) {
+      notice('Não foi possível obter o GPS. Verifique a permissão no navegador.');
+      updateLocationContextUi();
+      return;
+    }
+    setSessionOriginOverride({ type: 'gps' });
+    state.origin = gps;
+    notice('');
+    updateLocationContextUi();
+    load(false);
+    return;
+  }
+  if (val === 'home' && state.savedLocations.home) {
+    state.origin = state.savedLocations.home;
+    setSessionOriginOverride(state.origin);
+    notice('');
+    updateLocationContextUi();
+    load(false);
+    return;
+  }
+  if (val.startsWith('travel:')) {
+    const tid = val.slice(7);
+    const found = (state.savedLocations.travels || []).find(t => t.id === tid);
+    if (found) {
+      state.origin = found;
+      setSessionOriginOverride(found);
+      notice('');
+      updateLocationContextUi();
+      load(false);
+    }
+  }
 });
 $('filterRadius')?.addEventListener('change', event => {
   state.radiusKm = event.target.value;
@@ -360,8 +495,6 @@ window.addEventListener('resize', () => {
 });
 
 /* Map Functionality */
-let globalMapComponent = null;
-
 function escapeHtml(str) {
   if (!str) return '';
   return String(str)
@@ -372,17 +505,38 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-async function initRestaurantsMap() {
+async function ensureRestaurantsMap(validRestaurants) {
+  const mapContainer = $('restaurantsMap');
+  if (!mapContainer) return false;
+  if (globalMapReady && globalMapComponent?.map) return true;
+  if (globalMapInitPromise) return globalMapInitPromise;
+
+  globalMapInitPromise = (async () => {
+    globalMapComponent = new RestaurantLocationMap(mapContainer, {
+      mode: 'MULTI_MARKER',
+      scrollWheelZoom: false
+    });
+    const initLat = state.origin?.lat ?? (validRestaurants.length ? Number(validRestaurants[0].lat) : null);
+    const initLng = state.origin?.lng ?? (validRestaurants.length ? Number(validRestaurants[0].lng) : null);
+    const ok = await globalMapComponent.init({
+      lat: initLat,
+      lng: initLng,
+      zoom: initLat !== null ? 13 : 12,
+      countryCode: state.origin?.countryCode || validRestaurants[0]?.country_code || 'BR'
+    });
+    globalMapReady = Boolean(ok && globalMapComponent.map);
+    return globalMapReady;
+  })();
+
+  return globalMapInitPromise;
+}
+
+async function syncRestaurantsMap(restaurants = currentRestaurants) {
   const mapContainer = $('restaurantsMap');
   if (!mapContainer) return;
 
   try {
-    const res = await fetch('/api/public/restaurants');
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Erro ao buscar restaurantes para o mapa.');
-    const restaurants = data.restaurants || [];
-
-    const validRestaurants = restaurants.filter(
+    const validRestaurants = (restaurants || []).filter(
       r => r.lat !== null && r.lat !== undefined && r.lat !== '' &&
            r.lng !== null && r.lng !== undefined && r.lng !== '' &&
            Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lng))
@@ -393,21 +547,24 @@ async function initRestaurantsMap() {
       badge.textContent = `${validRestaurants.length} ${validRestaurants.length === 1 ? 'restaurante no mapa' : 'restaurantes no mapa'}`;
     }
 
-    if (!globalMapComponent) {
-      globalMapComponent = new RestaurantLocationMap(mapContainer, {
-        mode: 'MULTI_MARKER',
-        scrollWheelZoom: false
-      });
-      await globalMapComponent.init({
-        lat: validRestaurants.length ? Number(validRestaurants[0].lat) : null,
-        lng: validRestaurants.length ? Number(validRestaurants[0].lng) : null,
-        zoom: validRestaurants.length ? 13 : 12,
-        countryCode: 'PY'
-      });
-    }
+    const ok = await ensureRestaurantsMap(validRestaurants);
+    if (!ok || !globalMapComponent?.map) return;
+
+    globalMapComponent.clearAuxiliaryLayers();
 
     if (validRestaurants.length) {
       globalMapComponent.setMarkers(validRestaurants, {
+        createIcon: (item) => {
+          const hasDist = Boolean(state.origin) && item.distance_km !== null && item.distance_km !== undefined;
+          const pinStyle = hasDist ? ` style="background:${getProximityColors(item.distance_km).pinColor}"` : '';
+          return window.L.divIcon({
+            className: 'map-custom-pin',
+            html: `<div class="map-marker-pin"${pinStyle}></div>`,
+            iconSize: [32, 32],
+            iconAnchor: [16, 32],
+            popupAnchor: [0, -32]
+          });
+        },
         createPopupHtml: (item) => {
           const coverHtml = item.cover_url
             ? `<img src="${escapeHtml(item.cover_url)}" alt="${escapeHtml(item.name)}">`
@@ -420,6 +577,10 @@ async function initRestaurantsMap() {
             : '';
 
           const place = [item.neighborhood, item.city, item.country_code].filter(Boolean).join(' · ') || 'Localização não informada';
+          const hasDist = Boolean(state.origin) && item.distance_km !== null && item.distance_km !== undefined;
+          const distHtml = hasDist
+            ? `<p class="map-popup-place" style="font-weight:700;color:${getProximityColors(item.distance_km).textColor}">🚗 ~${escapeHtml(formatDurationDHM(estimateTravelMinutes(item.distance_km)))} · ~${escapeHtml(formatDistanceKm(item.distance_km))}</p>`
+            : '';
 
           const cuisinesHtml = (item.cuisines || [])
             .slice(0, 3)
@@ -435,6 +596,7 @@ async function initRestaurantsMap() {
               <div class="map-popup-body">
                 <h4 class="map-popup-title">${escapeHtml(item.name)}</h4>
                 <p class="map-popup-place">📍 ${escapeHtml(place)}</p>
+                ${distHtml}
                 ${cuisinesHtml ? `<div class="map-popup-cuisines">${cuisinesHtml}</div>` : ''}
                 <a href="/detalhe.html?slug=${encodeURIComponent(item.slug)}" class="map-popup-btn">Ver detalhes →</a>
               </div>
@@ -442,6 +604,30 @@ async function initRestaurantsMap() {
           `;
         }
       });
+    } else if (globalMapComponent.markerGroup) {
+      globalMapComponent.map.removeLayer(globalMapComponent.markerGroup);
+      globalMapComponent.markerGroup = null;
+    }
+
+    if (state.origin && window.L) {
+      const originEmoji = state.origin.type === 'home' ? '🏠' : (state.origin.type === 'travel' ? '✈️' : '👤');
+      const originIcon = window.L.divIcon({
+        html: `<div style="background:#0F2A26;color:#fff;border-radius:50%;width:30px;height:30px;display:flex;align-items:center;justify-content:center;font-size:15px;border:2.5px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.35)">${originEmoji}</div>`,
+        className: '',
+        iconSize: [30, 30],
+        iconAnchor: [15, 15]
+      });
+      const originMarker = window.L.marker([state.origin.lat, state.origin.lng], { icon: originIcon })
+        .bindPopup(`<b>Origem ativa</b><br>${escapeHtml(state.origin.label)}`);
+      globalMapComponent.addAuxiliaryLayer(originMarker);
+
+      const nearby = validRestaurants.filter(r => r.distance_km !== null && r.distance_km !== undefined && r.distance_km <= 100);
+      if (nearby.length > 0) {
+        const bounds = window.L.latLngBounds([[state.origin.lat, state.origin.lng], ...nearby.map(r => [Number(r.lat), Number(r.lng)])]);
+        globalMapComponent.map.fitBounds(bounds.pad(0.18));
+      } else if (!validRestaurants.length) {
+        globalMapComponent.setView(state.origin.lat, state.origin.lng, 12);
+      }
     }
 
     setTimeout(() => globalMapComponent?.invalidateSize(), 250);
@@ -462,5 +648,33 @@ $('btnNavMap')?.addEventListener('click', () => {
   }
 });
 
-load();
-initRestaurantsMap();
+async function bootstrapDiscover() {
+  updateLocationContextUi();
+  await load();
+  const resolved = await resolveUserOrigin({ autoRequestGps: true });
+  state.savedLocations = resolved.saved || state.savedLocations;
+  if (resolved.origin) {
+    state.origin = resolved.origin;
+    updateLocationContextUi();
+    await load(false);
+  } else {
+    updateLocationContextUi();
+  }
+}
+
+window.addEventListener('customer-auth:changed', async () => {
+  const saved = await fetchSavedCustomerLocations();
+  state.savedLocations = saved;
+  if (!state.origin) {
+    const resolved = await resolveUserOrigin({ autoRequestGps: false });
+    if (resolved.origin) {
+      state.origin = resolved.origin;
+      updateLocationContextUi();
+      load(false);
+      return;
+    }
+  }
+  updateLocationContextUi();
+});
+
+bootstrapDiscover();

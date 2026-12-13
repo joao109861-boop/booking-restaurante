@@ -12,6 +12,8 @@
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/customer-auth.css">
   <link rel="stylesheet" href="/conta.css">
+  <link rel="stylesheet" href="/components/restaurant-location-map.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 </head>
 <body class="account-page">
   <header class="topbar">
@@ -161,7 +163,9 @@
             <h2>Localidade Home &amp; Modo Viagem</h2>
             <p class="help">Defina sua cidade principal (Home) e ative o Modo Viagem para receber sugestões antes e durante suas viagens.</p>
 
-            <form id="homeLocationForm" class="account-form-grid" style="margin-bottom:18px">
+            <form id="homeLocationForm" class="account-form-grid" style="margin-bottom:14px">
+              <input type="hidden" id="homeLat">
+              <input type="hidden" id="homeLng">
               <div class="account-row-2">
                 <label>Cidade Home *
                   <input type="text" id="homeCity" required placeholder="Ex.: São Paulo">
@@ -170,8 +174,24 @@
                   <input type="text" id="homeCountry" maxlength="2" placeholder="BR">
                 </label>
               </div>
-              <button type="submit" class="button small secondary">Salvar cidade Home</button>
+              <div class="map-actions-row">
+                <button type="button" class="button ghost small" id="btnHomeGps" style="color:#0F2A26;border-color:#0F2A26">📍 Usar localização atual</button>
+                <button type="button" class="button ghost small" id="btnHomeGeocode" style="color:#0F2A26;border-color:#0F2A26">🔍 Localizar no mapa</button>
+                <button type="submit" class="button small secondary">Salvar cidade Home</button>
+              </div>
             </form>
+
+            <div id="customerLocationMapBox" class="account-map-box">
+              <div class="account-map-head">
+                <span id="mapTargetLabel" class="map-target-pill">🏠 Marcando ponto da Home</span>
+                <div class="map-target-switch">
+                  <button type="button" class="map-target-btn active" data-map-target="home">Home</button>
+                  <button type="button" class="map-target-btn" data-map-target="travel">Viagem</button>
+                </div>
+              </div>
+              <div id="customerLocationMap" class="account-map-canvas"></div>
+              <p id="mapCoordStatus" class="map-coord-status">Clique no mapa, arraste o pino ou busque uma cidade para gravar as coordenadas.</p>
+            </div>
 
             <div class="travel-toggle-bar">
               <div>
@@ -185,6 +205,8 @@
             </div>
 
             <form id="travelDestForm" class="account-form-grid" style="margin-top:14px">
+              <input type="hidden" id="travelLat">
+              <input type="hidden" id="travelLng">
               <div class="account-row-2">
                 <label>Destino da viagem (Cidade) *
                   <input type="text" id="travelCity" required placeholder="Ex.: Assunção">
@@ -201,7 +223,10 @@
                   <input type="date" id="travelEnd">
                 </label>
               </div>
-              <button type="submit" class="button small">+ Adicionar destino de viagem</button>
+              <div class="map-actions-row">
+                <button type="button" class="button ghost small" id="btnTravelGeocode" style="color:#0F2A26;border-color:#0F2A26">🔍 Localizar no mapa</button>
+                <button type="submit" class="button small">+ Adicionar destino de viagem</button>
+              </div>
             </form>
 
             <h3 style="margin-top:18px">Meus locais &amp; destinos</h3>
@@ -257,6 +282,7 @@
   </main>
 
   <script src="/customer-auth.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="/conta.js" type="module"></script>
 </body>
 </html>

@@ -190,15 +190,38 @@ test('Área de Clientes: user_id, perfis por papel, visibilidade de cardápio, r
     assert.equal(prefPut.json.preferences.length, 2);
 
     const homeLoc = await callApi('POST', '/api/customer/locations', {
-      kind: 'home', city: 'São Paulo', country_code: 'BR'
+      kind: 'home', city: 'São Paulo', country_code: 'BR', lat: '', lng: ''
     }, custHeaders);
     assert.equal(homeLoc.status, 201);
+    assert.equal(homeLoc.json.location.lat, null);
+    assert.equal(homeLoc.json.location.lng, null);
+
+    const homeLocCoords = await callApi('POST', '/api/customer/locations', {
+      kind: 'home', city: 'São Paulo', country_code: 'BR', lat: -23.55052, lng: -46.633308
+    }, custHeaders);
+    assert.equal(homeLocCoords.status, 201);
+    assert.equal(homeLocCoords.json.location.lat, -23.55052);
+    assert.equal(homeLocCoords.json.location.lng, -46.633308);
 
     const travelLoc = await callApi('POST', '/api/customer/locations', {
       kind: 'travel', city: 'Assunção', country_code: 'PY', starts_on: '2027-01-10', ends_on: '2027-01-15'
     }, custHeaders);
     assert.equal(travelLoc.status, 201);
     assert.ok(travelLoc.json.travel_suggestions.some(s => s.restaurant.id === restId));
+
+    const patchLoc = await callApi('PATCH', `/api/customer/locations/${travelLoc.json.location.id}`, {
+      lat: -25.2867, lng: -57.647
+    }, custHeaders);
+    assert.equal(patchLoc.status, 200);
+    assert.equal(patchLoc.json.location.lat, -25.2867);
+    assert.equal(patchLoc.json.location.lng, -57.647);
+
+    const meWithLocs = await callApi('GET', '/api/customer/me', null, custHeaders);
+    assert.equal(meWithLocs.status, 200);
+    assert.equal(meWithLocs.json.travel_mode_enabled, true);
+    assert.ok(Array.isArray(meWithLocs.json.locations));
+    assert.ok(meWithLocs.json.locations.some(l => l.kind === 'home' && l.lat === -23.55052));
+    assert.ok(meWithLocs.json.locations.some(l => l.kind === 'travel' && l.lat === -25.2867));
 
     const favAdd = await callApi('POST', '/api/customer/favorites', { restaurant_id: restId }, custHeaders);
     assert.equal(favAdd.status, 201);

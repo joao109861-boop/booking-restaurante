@@ -1,4 +1,12 @@
 import { RestaurantLocationMap } from '/components/restaurant-location-map.js';
+import {
+  calculateDistanceKm,
+  estimateTravelMinutes,
+  formatDistanceKm,
+  formatDurationDHM,
+  getProximityColors,
+  resolveUserOrigin
+} from '/components/user-location-resolver.js';
 
 const $ = id => document.getElementById(id);
 const days = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
@@ -71,11 +79,7 @@ function hoursPanel(data) {
 }
 
 function formatarTempo(segundos) {
-  const min = Math.round(segundos / 60);
-  if (min < 60) return `${min} Minuto${min !== 1 ? 's' : ''}`;
-  const h = Math.floor(min / 60);
-  const m = min % 60;
-  return m > 0 ? `${h}h ${m}min` : `${h}h`;
+  return formatDurationDHM(Number(segundos) / 60);
 }
 
 let currentUserLocation = null;
@@ -198,46 +202,70 @@ function contactPanel(data) {
       setTimeout(invalidate, 450);
       window.addEventListener('resize', invalidate);
 
-      if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(async (pos) => {
-          currentUserLocation = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-          const origem = currentUserLocation;
-          try {
-            const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${origem.lng},${origem.lat};${data.lng},${data.lat}?overview=full&geometries=geojson`;
-            const rotaRes = await fetch(osrmUrl);
-            const rotaData = await rotaRes.json();
-            if (rotaData.routes && rotaData.routes.length > 0 && window.L) {
-              const rota = rotaData.routes[0];
-              const duracaoSeg = rota.duration;
-              const distanciaM = rota.distance;
-              const coords = rota.geometry.coordinates;
-              const latLngs = coords.map(c => [c[1], c[0]]);
+      const renderTempoBadge = (text, distanceKm) => {
+        const colors = getProximityColors(distanceKm);
+        const badge = el('div', 'vis-tempo-estimado', text);
+        badge.style.background = colors.softBg;
+        badge.style.borderColor = colors.borderColor;
+        badge.style.color = colors.textColor;
+        tempoEl.replaceChildren(badge);
+      };
 
-              const polyline = window.L.polyline(latLngs, { color: '#FF6B00', weight: 5, opacity: 0.85 });
-              viewMap.addAuxiliaryLayer(polyline);
+      const { origin } = await resolveUserOrigin({ autoRequestGps: true });
+      if (!origin) return;
 
-              const iconeOrigem = window.L.divIcon({
-                html: `<div style="background:#FF6B00;color:white;border-radius:50%;width:28px;height:28px;display:flex;align-items:center;justify-content:center;font-size:14px;border:2px solid white;box-shadow:0 2px 6px rgba(0,0,0,0.3)">👤</div>`,
-                className: '',
-                iconSize: [28, 28],
-                iconAnchor: [14, 14]
-              });
+      currentUserLocation = { lat: origin.lat, lng: origin.lng };
+      const originRef = origin.type === 'gps'
+        ? 'de você'
+        : `de ${origin.city || origin.shortLabel || origin.label}`;
+      const straightKm = calculateDistanceKm(origin.lat, origin.lng, Number(data.lat), Number(data.lng));
+      if (straightKm === null) return;
 
-              const originMarker = window.L.marker([origem.lat, origem.lng], { icon: iconeOrigem })
-                .bindPopup('<b>Sua localização</b>');
-              viewMap.addAuxiliaryLayer(originMarker);
-
-              viewMap.map.fitBounds(polyline.getBounds(), { padding: [30, 30] });
-
-              const tempoStr = formatarTempo(duracaoSeg);
-              const distKm = (distanciaM / 1000).toFixed(1);
-              tempoEl.innerHTML = `<div class="vis-tempo-estimado">🚗 ${tempoStr} · ${distKm} km até o restaurante</div>`;
-            }
-          } catch (e) {
-            console.warn('Erro ao calcular rota:', e);
-          }
-        }, () => {});
+      if (straightKm > 150) {
+        const estText = formatDurationDHM(estimateTravelMinutes(straightKm));
+        renderTempoBadge(`📍 ~${estText} · ~${formatDistanceKm(straightKm)} ${originRef}`, straightKm);
+        return;
       }
+
+      try {
+        const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${data.lng},${data.lat}?overview=full&geometries=geojson`;
+        const rotaRes = await fetch(osrmUrl, { signal: AbortSignal.timeout(6000) });
+        const rotaData = await rotaRes.json();
+        if (rotaData.routes && rotaData.routes.length > 0 && window.L) {
+          const rota = rotaData.routes[0];
+          const duracaoSeg = rota.duration;
+          const distanciaKm = rota.distance / 1000;
+          const coords = rota.geometry.coordinates;
+          const latLngs = coords.map(c => [c[1], c[0]]);
+
+          const proximity = getProximityColors(distanciaKm);
+          const polyline = window.L.polyline(latLngs, { color: proximity.pinColor, weight: 5, opacity: 0.85 });
+          viewMap.addAuxiliaryLayer(polyline);
+
+          const originEmoji = origin.type === 'home' ? '🏠' : (origin.type === 'travel' ? '✈️' : '👤');
+          const iconeOrigem = window.L.divIcon({
+            html: `<div style="background:${proximity.pinColor};color:white;border-radius:50%;width:28px;height:28px;display:flex;align-items:center;justify-content:center;font-size:14px;border:2px solid white;box-shadow:0 2px 6px rgba(0,0,0,0.3)">${originEmoji}</div>`,
+            className: '',
+            iconSize: [28, 28],
+            iconAnchor: [14, 14]
+          });
+
+          const originMarker = window.L.marker([origin.lat, origin.lng], { icon: iconeOrigem })
+            .bindPopup(`<b>${origin.label}</b>`);
+          viewMap.addAuxiliaryLayer(originMarker);
+
+          viewMap.map.fitBounds(polyline.getBounds(), { padding: [30, 30] });
+
+          const tempoStr = formatarTempo(duracaoSeg);
+          renderTempoBadge(`🚗 ${tempoStr} · ${formatDistanceKm(distanciaKm)} ${originRef}`, distanciaKm);
+          return;
+        }
+      } catch (e) {
+        console.warn('Erro ao calcular rota:', e);
+      }
+
+      const fallbackText = formatDurationDHM(estimateTravelMinutes(straightKm));
+      renderTempoBadge(`🚗 ~${fallbackText} · ~${formatDistanceKm(straightKm)} ${originRef}`, straightKm);
     }, 60);
   }
   return panel;

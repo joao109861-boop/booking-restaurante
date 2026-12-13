@@ -56,14 +56,34 @@
             <option value="3">Até 3 km</option>
             <option value="5">Até 5 km</option>
             <option value="10">Até 10 km</option>
+            <option value="25">Até 25 km</option>
+            <option value="50">Até 50 km</option>
           </select>
+        </div>
+      </div>
+      <div id="locationContextBar" class="location-context-bar">
+        <span id="activeOriginPill" class="location-origin-pill">📍 Obtendo sua localização...</span>
+        <div class="location-origin-controls">
+          <label class="visually-hidden" for="originSelector">Origem da localização</label>
+          <select id="originSelector" class="origin-selector" aria-label="Escolher origem de localização">
+            <option value="gps">📍 Usar localização atual (GPS)</option>
+            <option value="none">🌐 Sem referência de distância</option>
+          </select>
+          <a id="configureHomeLink" class="origin-config-link" href="/conta.html#viagem">Configurar Home / Viagem</a>
         </div>
       </div>
       <div id="cuisineChips" class="chips" role="group" aria-label="Filtrar por especialidade"></div>
     </section>
 
     <div id="notice" role="status" aria-live="polite"></div>
-    <p id="resultCount" class="result-count" aria-live="polite"></p>
+    <div class="result-bar">
+      <p id="resultCount" class="result-count" aria-live="polite"></p>
+      <div id="proximityLegend" class="proximity-legend" hidden>
+        <span>Mais próximo</span>
+        <span class="proximity-gradient-bar" aria-hidden="true"></span>
+        <span>Mais distante</span>
+      </div>
+    </div>
     <div class="discover-layout">
       <section id="results" class="results" aria-label="Restaurantes"></section>
       <aside id="dishesPanel" class="dishes-panel" aria-label="Pratos correspondentes ao restaurante selecionado"></aside>

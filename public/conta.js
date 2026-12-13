@@ -1,3 +1,6 @@
+import { RestaurantLocationMap } from '/components/restaurant-location-map.js';
+import { clearSessionOriginOverride, isValidCoords, parseCoord } from '/components/user-location-resolver.js';
+
 const $ = id => document.getElementById(id);
 
 const DIETARY_OPTIONS = [
@@ -19,6 +22,12 @@ let state = {
   travelSuggestions: [],
   metrics: null
 };
+
+let accountMap = null;
+let accountMapInitPromise = null;
+let mapTarget = 'home'; // 'home' | 'travel'
+let reverseTimer = null;
+let reverseAbortController = null;
 
 function showNotice(msg, isError = false) {
   const box = $('accountNotice');
@@ -46,6 +55,11 @@ async function api(url, opts = {}) {
 function activateTab(tabKey) {
   document.querySelectorAll('.acc-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tabKey));
   document.querySelectorAll('.acc-pane').forEach(p => p.classList.toggle('active', p.dataset.pane === tabKey));
+  if (tabKey === 'viagem') {
+    ensureAccountMap().then(() => {
+      setTimeout(() => accountMap?.invalidateSize(), 120);
+    });
+  }
 }
 
 document.querySelectorAll('.acc-tab').forEach(btn => {
@@ -59,6 +73,129 @@ if (location.hash) {
   const h = location.hash.slice(1);
   if (['perfil', 'viagem', 'reservas', 'avisos'].includes(h)) activateTab(h);
 }
+
+// ---------------------------------------------------------------- Mapa Home & Viagem
+function updateMapTargetUi() {
+  const label = $('mapTargetLabel');
+  if (label) {
+    label.textContent = mapTarget === 'travel'
+      ? '✈️ Marcando ponto do destino de viagem'
+      : '🏠 Marcando ponto da Home';
+  }
+  document.querySelectorAll('.map-target-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.mapTarget === mapTarget);
+  });
+}
+
+function updateCoordStatus(lat, lng) {
+  const statusEl = $('mapCoordStatus');
+  if (!statusEl) return;
+  if (isValidCoords(lat, lng)) {
+    statusEl.textContent = `📍 Coordenadas selecionadas (${mapTarget === 'travel' ? 'Viagem' : 'Home'}): ${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}`;
+  } else {
+    statusEl.textContent = 'Clique no mapa, arraste o pino ou busque uma cidade para gravar as coordenadas.';
+  }
+}
+
+function applyCoordsToTarget(lat, lng, target = mapTarget) {
+  if (!isValidCoords(lat, lng)) return;
+  const latStr = String(Number(lat).toFixed(6));
+  const lngStr = String(Number(lng).toFixed(6));
+  if (target === 'travel') {
+    if ($('travelLat')) $('travelLat').value = latStr;
+    if ($('travelLng')) $('travelLng').value = lngStr;
+  } else {
+    if ($('homeLat')) $('homeLat').value = latStr;
+    if ($('homeLng')) $('homeLng').value = lngStr;
+  }
+  updateCoordStatus(lat, lng);
+}
+
+async function reverseFillTarget(lat, lng, target = mapTarget) {
+  if (reverseTimer) clearTimeout(reverseTimer);
+  reverseTimer = setTimeout(async () => {
+    if (reverseAbortController) reverseAbortController.abort();
+    reverseAbortController = new AbortController();
+    try {
+      const res = await fetch('/api/geolocation/reverse', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lat, lng, lang: 'pt' }),
+        signal: reverseAbortController.signal
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.status !== 'resolved' || !data.address) return;
+      const cityVal = data.address.city || data.address.administrative_area || '';
+      const ccVal = data.address.country_code || '';
+      if (target === 'travel') {
+        if (cityVal && $('travelCity')) $('travelCity').value = cityVal;
+        if (ccVal && $('travelCountry')) $('travelCountry').value = ccVal;
+      } else {
+        if (cityVal && $('homeCity')) $('homeCity').value = cityVal;
+        if (ccVal && $('homeCountry')) $('homeCountry').value = ccVal;
+      }
+    } catch {
+      // Ignora abort ou falha de geocodificação reversa sem travar edição manual
+    }
+  }, 400);
+}
+
+async function ensureAccountMap() {
+  const host = $('customerLocationMap');
+  if (!host) return null;
+  if (accountMap?.map) return accountMap;
+  if (accountMapInitPromise) return accountMapInitPromise;
+
+  accountMapInitPromise = (async () => {
+    const mapComp = new RestaurantLocationMap(host, {
+      mode: 'EDIT',
+      scrollWheelZoom: false,
+      onCoordinatesChange: ({ lat, lng }) => {
+        applyCoordsToTarget(lat, lng, mapTarget);
+        reverseFillTarget(lat, lng, mapTarget);
+      }
+    });
+
+    const homeLat = parseCoord($('homeLat')?.value);
+    const homeLng = parseCoord($('homeLng')?.value);
+    const hasHomeCoords = isValidCoords(homeLat, homeLng);
+
+    const ok = await mapComp.init({
+      lat: hasHomeCoords ? homeLat : null,
+      lng: hasHomeCoords ? homeLng : null,
+      zoom: hasHomeCoords ? 14 : 11,
+      countryCode: ($('homeCountry')?.value || 'BR').trim().toUpperCase() || 'BR'
+    });
+
+    if (ok) {
+      accountMap = mapComp;
+      updateMapTargetUi();
+      if (hasHomeCoords) updateCoordStatus(homeLat, homeLng);
+    }
+    return accountMap;
+  })();
+
+  return accountMapInitPromise;
+}
+
+function setMapTarget(nextTarget) {
+  mapTarget = nextTarget === 'travel' ? 'travel' : 'home';
+  updateMapTargetUi();
+  const lat = parseCoord($(mapTarget === 'travel' ? 'travelLat' : 'homeLat')?.value);
+  const lng = parseCoord($(mapTarget === 'travel' ? 'travelLng' : 'homeLng')?.value);
+  if (isValidCoords(lat, lng)) {
+    updateCoordStatus(lat, lng);
+    ensureAccountMap().then(m => m?.setMarker(lat, lng, { center: true, zoom: 13, emitChange: false }));
+  } else {
+    updateCoordStatus(null, null);
+  }
+}
+
+document.querySelectorAll('.map-target-btn').forEach(btn => {
+  btn.addEventListener('click', () => setMapTarget(btn.dataset.mapTarget));
+});
 
 // ---------------------------------------------------------------- Renderers
 function renderIdentity(meData) {
@@ -135,10 +272,19 @@ function renderPreferences(prefs) {
 
 function renderLocations(locData) {
   const locations = locData.locations || [];
+  state.locations = locations;
   const home = locations.find(l => l.kind === 'home');
   if (home) {
     $('homeCity').value = home.city || '';
     $('homeCountry').value = home.country_code || '';
+    if (isValidCoords(home.lat, home.lng)) {
+      if ($('homeLat')) $('homeLat').value = String(home.lat);
+      if ($('homeLng')) $('homeLng').value = String(home.lng);
+      if (mapTarget === 'home') {
+        updateCoordStatus(home.lat, home.lng);
+        accountMap?.setMarker(home.lat, home.lng, { center: true, zoom: 13, emitChange: false });
+      }
+    }
   }
 
   const enabled = Boolean(locData.travel_mode_enabled);
@@ -150,19 +296,39 @@ function renderLocations(locData) {
     listEl.innerHTML = '<p class="empty-hint">Nenhuma localidade cadastrada.</p>';
   } else {
     const kindLabels = { home: '🏠 Home', travel: '✈️ Viagem', frequented: '📍 Frequentado' };
-    listEl.innerHTML = locations.map(loc => `
+    listEl.innerHTML = locations.map(loc => {
+      const hasCoords = isValidCoords(loc.lat, loc.lng);
+      const coordBadge = hasCoords
+        ? `<span class="loc-coord-badge">📍 Ponto salvo (${Number(loc.lat).toFixed(3)}, ${Number(loc.lng).toFixed(3)})</span>`
+        : `<span class="loc-coord-badge missing">Sem coordenadas (edite ou localize no mapa)</span>`;
+      return `
       <div class="stack-item">
         <div>
           <strong>${kindLabels[loc.kind] || loc.kind}: ${escapeHtml(loc.city)}${loc.country_code ? `, ${escapeHtml(loc.country_code)}` : ''}</strong>
           <small>${loc.starts_on ? `De ${escapeHtml(loc.starts_on)} até ${escapeHtml(loc.ends_on || '—')}` : (loc.kind === 'frequented' ? `${loc.visit_count || 1} visita(s)` : 'Cidade base')}</small>
+          ${coordBadge}
         </div>
-        ${loc.kind !== 'frequented' ? `<button type="button" class="text-button danger" data-del-loc="${escapeHtml(loc.id)}">Excluir</button>` : ''}
+        <div class="loc-actions">
+          ${hasCoords ? `<button type="button" class="text-button" data-focus-loc="${escapeHtml(loc.id)}">Ver no mapa</button>` : ''}
+          ${loc.kind !== 'frequented' ? `<button type="button" class="text-button danger" data-del-loc="${escapeHtml(loc.id)}">Excluir</button>` : ''}
+        </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
+    listEl.querySelectorAll('[data-focus-loc]').forEach(btn => {
+      btn.onclick = async () => {
+        const loc = locations.find(l => l.id === btn.dataset.focusLoc);
+        if (!loc || !isValidCoords(loc.lat, loc.lng)) return;
+        const m = await ensureAccountMap();
+        m?.setMarker(loc.lat, loc.lng, { center: true, zoom: 14, emitChange: false });
+        updateCoordStatus(loc.lat, loc.lng);
+      };
+    });
     listEl.querySelectorAll('[data-del-loc]').forEach(btn => {
       btn.onclick = async () => {
         try {
           await api(`/api/customer/locations/${encodeURIComponent(btn.dataset.delLoc)}`, { method: 'DELETE' });
+          clearSessionOriginOverride();
           showNotice('Localidade removida.');
           await loadLocations();
         } catch (err) {
@@ -410,20 +576,73 @@ $('savePrefsBtn').onclick = async () => {
 $('homeLocationForm').onsubmit = async ev => {
   ev.preventDefault();
   try {
+    const lat = parseCoord($('homeLat')?.value);
+    const lng = parseCoord($('homeLng')?.value);
     await api('/api/customer/locations', {
       method: 'POST',
       body: JSON.stringify({
         kind: 'home',
         city: $('homeCity').value.trim(),
-        country_code: $('homeCountry').value.trim().toUpperCase()
+        country_code: $('homeCountry').value.trim().toUpperCase(),
+        ...(isValidCoords(lat, lng) ? { lat, lng } : {})
       })
     });
+    clearSessionOriginOverride();
     showNotice('Localidade Home salva!');
     await loadLocations();
   } catch (err) {
     showNotice(err.message, true);
   }
 };
+
+$('btnHomeGps')?.addEventListener('click', () => {
+  if (!navigator.geolocation) {
+    showNotice('Seu navegador não suporta geolocalização.', true);
+    return;
+  }
+  setMapTarget('home');
+  navigator.geolocation.getCurrentPosition(async pos => {
+    const lat = pos.coords.latitude;
+    const lng = pos.coords.longitude;
+    const m = await ensureAccountMap();
+    applyCoordsToTarget(lat, lng, 'home');
+    m?.setMarker(lat, lng, { center: true, zoom: 15, emitChange: false });
+    reverseFillTarget(lat, lng, 'home');
+    showNotice('Posição atual capturada! Confira a cidade e clique em Salvar cidade Home.');
+  }, () => showNotice('Não foi possível obter sua localização atual.', true));
+});
+
+async function geocodeTargetOnMap(target) {
+  setMapTarget(target);
+  const city = $(target === 'travel' ? 'travelCity' : 'homeCity')?.value.trim() || '';
+  const cc = $(target === 'travel' ? 'travelCountry' : 'homeCountry')?.value.trim().toUpperCase() || '';
+  if (!city) {
+    showNotice('Informe uma cidade antes de localizar no mapa.', true);
+    return;
+  }
+  try {
+    const data = await api('/api/geolocation/search', {
+      method: 'POST',
+      body: JSON.stringify({ city, country_code: cc, text: [city, cc].filter(Boolean).join(', ') })
+    });
+    if (data.status === 'resolved' && isValidCoords(data.lat, data.lng)) {
+      const m = await ensureAccountMap();
+      applyCoordsToTarget(data.lat, data.lng, target);
+      m?.setMarker(data.lat, data.lng, { center: true, zoom: 13, emitChange: false });
+      if (!cc && data.address?.country_code) {
+        $(target === 'travel' ? 'travelCountry' : 'homeCountry').value = data.address.country_code;
+      }
+      showNotice('Ponto localizado no mapa! Você pode arrastar o pino para ajustar.');
+    } else {
+      showNotice(data.message || 'Não foi possível localizar automaticamente. Clique no mapa para marcar o ponto.', true);
+    }
+  } catch (err) {
+    showNotice(err.message, true);
+  }
+}
+
+$('btnHomeGeocode')?.addEventListener('click', () => geocodeTargetOnMap('home'));
+$('btnTravelGeocode')?.addEventListener('click', () => geocodeTargetOnMap('travel'));
 
 $('travelModeToggle').onchange = async ev => {
   try {
@@ -432,6 +651,7 @@ $('travelModeToggle').onchange = async ev => {
       body: JSON.stringify({ enabled: ev.target.checked })
     });
     $('travelModeState').textContent = data.travel_mode_enabled ? 'Ativo' : 'Desativado';
+    clearSessionOriginOverride();
     showNotice(data.travel_mode_enabled ? 'Modo Viagem ativado!' : 'Modo Viagem desativado.');
     await loadLocations();
   } catch (err) {
@@ -442,6 +662,8 @@ $('travelModeToggle').onchange = async ev => {
 $('travelDestForm').onsubmit = async ev => {
   ev.preventDefault();
   try {
+    const lat = parseCoord($('travelLat')?.value);
+    const lng = parseCoord($('travelLng')?.value);
     await api('/api/customer/locations', {
       method: 'POST',
       body: JSON.stringify({
@@ -449,10 +671,14 @@ $('travelDestForm').onsubmit = async ev => {
         city: $('travelCity').value.trim(),
         country_code: $('travelCountry').value.trim().toUpperCase(),
         starts_on: $('travelStart').value || null,
-        ends_on: $('travelEnd').value || null
+        ends_on: $('travelEnd').value || null,
+        ...(isValidCoords(lat, lng) ? { lat, lng } : {})
       })
     });
     $('travelDestForm').reset();
+    if ($('travelLat')) $('travelLat').value = '';
+    if ($('travelLng')) $('travelLng').value = '';
+    clearSessionOriginOverride();
     showNotice('Destino adicionado ao Modo Viagem! Aviso e e-mail registrados.');
     await loadLocations();
     await loadNotificationsAndEmails();

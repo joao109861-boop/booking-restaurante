@@ -11,7 +11,7 @@ import { SUPPORTED_COUNTRIES } from './lib/geolocation/countries.js';
 import { calculateDistanceKm, getBoundingBox, isValidCoordinatePair, parseNumericCoordinate } from './lib/geolocation/distance.js';
 import { parseLocationInput } from './lib/geolocation/location-parser.js';
 import { GeoapifyProvider } from './lib/geolocation/geoapify-provider.js';
-import { checkRateLimit, reverseGeocodeWithCache, validateAndPrepareLocation } from './lib/geolocation/service.js';
+import { checkRateLimit, forwardGeocodeWithCache, reverseGeocodeWithCache, validateAndPrepareLocation } from './lib/geolocation/service.js';
 import { DEPOSIT_PAYMENT_METHODS } from './lib/payments/provider.js';
 import { MockPaymentProvider } from './lib/payments/mock-provider.js';
 import { WhatsAppCloudProvider, extractWhatsAppButtonDecisions } from './lib/notifications/whatsapp-provider.js';
@@ -1339,6 +1339,18 @@ export async function handleRequest(req, res) { try {
     const result = await reverseGeocodeWithCache(db, provider, {
       lat: payloadData?.lat,
       lng: payloadData?.lng,
+      lang: payloadData?.lang,
+      clientKey: getClientIp(req)
+    });
+    return json(res, result.httpStatus, result.payload);
+  }
+  if (u.pathname==='/api/geolocation/search' && req.method==='POST') {
+    const payloadData = await body(req);
+    const provider = new GeoapifyProvider({ apiKey: process.env.GEOAPIFY_SERVER_API_KEY || '' });
+    const result = await forwardGeocodeWithCache(db, provider, {
+      text: payloadData?.text,
+      city: payloadData?.city,
+      countryCode: payloadData?.country_code || payloadData?.countryCode,
       lang: payloadData?.lang,
       clientKey: getClientIp(req)
     });

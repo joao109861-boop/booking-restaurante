@@ -20,9 +20,16 @@ import {
 import { GeoapifyProvider } from '../lib/geolocation/geoapify-provider.js';
 import {
   checkRateLimit,
+  forwardGeocodeWithCache,
   reverseGeocodeWithCache,
   validateAndPrepareLocation
 } from '../lib/geolocation/service.js';
+import {
+  estimateTravelMinutes,
+  formatDistanceKm,
+  formatDurationDHM,
+  getProximityColors
+} from '../public/components/user-location-resolver.js';
 import { handleRequest } from '../server.js';
 
 function createMockReq(method, url, bodyObj = null, headers = {}) {
@@ -439,4 +446,127 @@ test('integração HTTP preserva privacidade da chave de servidor, persiste geol
       await handleRequest(delReq, delRes);
     }
   }
+});
+
+test('GeoapifyProvider.forwardGeocode e forwardGeocodeWithCache resolvem cidades, tratam erros e cacheiam', async () => {
+  const missingKey = new GeoapifyProvider({ apiKey: '' });
+  const unavail = await missingKey.forwardGeocode({ city: 'São Paulo', countryCode: 'BR' });
+  assert.equal(unavail.status, 'unavailable');
+  assert.equal(unavail.lat, null);
+
+  let fetchCalls = 0;
+  const mockProvider = new GeoapifyProvider({
+    apiKey: 'fake-key',
+    fetchFn: async (url) => {
+      fetchCalls += 1;
+      const u = new URL(url);
+      if (u.searchParams.get('text').includes('NotFoundCity')) {
+        return { status: 200, ok: true, json: async () => ({ results: [] }) };
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          results: [{
+            lat: -23.55052,
+            lon: -46.633308,
+            country_code: 'br',
+            country: 'Brazil',
+            state: 'São Paulo',
+            city: 'São Paulo',
+            rank: { confidence: 0.95 },
+            result_type: 'city'
+          }]
+        })
+      };
+    }
+  });
+
+  const memDb = new DatabaseSync(':memory:');
+  memDb.exec(`
+    CREATE TABLE geocoding_cache (cache_key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+    CREATE TABLE geolocation_rate_limits (client_key TEXT PRIMARY KEY, window_start INTEGER NOT NULL, request_count INTEGER NOT NULL);
+  `);
+  const db = {
+    prepare(sql) {
+      const stmt = memDb.prepare(sql);
+      return {
+        get: async (...args) => stmt.get(...args),
+        all: async (...args) => stmt.all(...args),
+        run: async (...args) => stmt.run(...args)
+      };
+    }
+  };
+  const first = await forwardGeocodeWithCache(db, mockProvider, {
+    city: 'São Paulo',
+    countryCode: 'BR',
+    clientKey: 'fwd-test-1'
+  });
+  assert.equal(first.httpStatus, 200);
+  assert.equal(first.payload.status, 'resolved');
+  assert.equal(first.payload.lat, -23.55052);
+  assert.equal(first.payload.lng, -46.633308);
+  assert.equal(first.payload.cached, false);
+  assert.equal(fetchCalls, 1);
+
+  const second = await forwardGeocodeWithCache(db, mockProvider, {
+    city: 'São Paulo',
+    countryCode: 'BR',
+    clientKey: 'fwd-test-1'
+  });
+  assert.equal(second.payload.cached, true);
+  assert.equal(second.payload.lat, -23.55052);
+  assert.equal(fetchCalls, 1);
+
+  const notFound = await forwardGeocodeWithCache(db, mockProvider, {
+    text: 'NotFoundCity',
+    clientKey: 'fwd-test-1'
+  });
+  assert.equal(notFound.payload.status, 'not_found');
+
+  const bad = await forwardGeocodeWithCache(db, mockProvider, { text: '', clientKey: 'fwd-test-1' });
+  assert.equal(bad.httpStatus, 400);
+
+  const quotaProvider = new GeoapifyProvider({
+    apiKey: 'fake-key',
+    fetchFn: async () => ({ status: 429, ok: false, json: async () => ({}) })
+  });
+  const quotaRes = await quotaProvider.forwardGeocode({ text: 'Assunção' });
+  assert.equal(quotaRes.status, 'quota_exceeded');
+
+  // Rota HTTP /api/geolocation/search valida entrada vazia com 400
+  const searchReq = createMockReq('POST', '/api/geolocation/search', { text: '' });
+  const searchRes = createMockRes();
+  await handleRequest(searchReq, searchRes);
+  assert.equal(searchRes.result.statusCode, 400);
+});
+
+test('Formatação Dia Hora Min, estimativa viária realista e degradê verde -> roxo', () => {
+  assert.equal(formatDurationDHM(25), '25 min');
+  assert.equal(formatDurationDHM(60), '1h');
+  assert.equal(formatDurationDHM(135), '2h 15min');
+  assert.equal(formatDurationDHM(1440), '1d');
+  assert.equal(formatDurationDHM(1455), '1d 0h 15min');
+  assert.equal(formatDurationDHM(1705), '1d 4h 25min');
+  assert.equal(formatDurationDHM(2880), '2d');
+
+  const d2 = estimateTravelMinutes(2);
+  const d10 = estimateTravelMinutes(10);
+  const d80 = estimateTravelMinutes(80);
+  const d1350 = estimateTravelMinutes(1350);
+  assert.ok(d2 >= 4 && d2 <= 10, `2 km inesperado: ${d2}`);
+  assert.ok(d10 >= 20 && d10 <= 35, `10 km inesperado: ${d10}`);
+  assert.ok(d80 >= 80 && d80 <= 130, `80 km inesperado: ${d80}`);
+  assert.ok(d1350 >= 1200 && d1350 <= 1800, `1350 km inesperado: ${d1350}`);
+  assert.equal(estimateTravelMinutes(null), null);
+
+  assert.equal(formatDistanceKm(4.26), '4,3 km');
+  assert.equal(formatDistanceKm(1350.4), '1.350 km');
+
+  const near = getProximityColors(1);
+  const mid = getProximityColors(50);
+  const far = getProximityColors(1350);
+  assert.ok(near.hue >= 145 && near.hue <= 165, `Cor próxima deve ser verde, hue=${near.hue}`);
+  assert.ok(mid.hue > near.hue && mid.hue < far.hue, `Cor intermediária deve ficar entre verde e roxo, hue=${mid.hue}`);
+  assert.equal(far.hue, 278, `Cor distante deve ser roxo, hue=${far.hue}`);
 });
