@@ -352,10 +352,114 @@ function applyFeatureFlagsAndPermissions(flags = [], perms = {}) {
   }
 }
 
-async function openDrilldown(metric, entityId = null) {
+const DRILLDOWN_META = {
+  menu_products: {
+    title: label => (label ? `Histórico de Vendas — ${label}` : 'Detalhamento de Itens do Cardápio'),
+    subtitle: label => (label
+      ? `Pedidos reais que compõem o faturamento, unidades vendidas, descontos e custos do prato "${label}" no período selecionado.`
+      : 'Pedidos individuais que compõem as métricas agregadas do cardápio no período selecionado.')
+  },
+  financial_sales: {
+    title: () => 'Detalhamento de Vendas Financeiras',
+    subtitle: () => 'Lançamentos de pedidos que compõem o faturamento bruto, líquido e recebimentos do período.'
+  },
+  financial_cancellations: {
+    title: () => 'Detalhamento de Cancelamentos',
+    subtitle: () => 'Pedidos cancelados ou estornados considerados no período selecionado.'
+  },
+  financial_discounts: {
+    title: () => 'Detalhamento de Descontos',
+    subtitle: () => 'Pedidos que tiveram desconto aplicado no período selecionado.'
+  },
+  table_sessions: {
+    title: label => (label ? `Sessões de Mesa — ${label}` : 'Detalhamento de Sessões de Mesas'),
+    subtitle: () => 'Histórico de ocupação, tempos operacionais e metas por sessão de mesa no período.'
+  },
+  waiter_sales: {
+    title: label => (label ? `Vendas Atribuídas — ${label}` : 'Detalhamento de Vendas por Garçom'),
+    subtitle: () => 'Registros de faturamento atribuído sem duplicação entre garçons no período.'
+  },
+  reservations: {
+    title: () => 'Lista de Reservas do Período',
+    subtitle: () => 'Reservas registradas com status, check-in e situação de depósito.'
+  },
+  reservations_noshow: {
+    title: () => 'Reservas com No-Show',
+    subtitle: () => 'Reservas marcadas como não comparecimento no período selecionado.'
+  },
+  digital_events: {
+    title: () => 'Eventos de Engajamento Digital',
+    subtitle: () => 'Registro cronológico de visualizações, cliques e interações capturadas no site.'
+  }
+};
+
+const DRILLDOWN_COL_LABELS = {
+  id: 'ID',
+  order_id: 'Pedido',
+  operational_date: 'Data Op.',
+  recognized_at: 'Reconhecido em',
+  channel: 'Canal',
+  table_code: 'Mesa',
+  waiter_name: 'Garçom',
+  gross_amount: 'Valor Bruto',
+  discount_amount: 'Desconto',
+  cancelled_amount: 'Cancelado',
+  refunded_amount: 'Estornado',
+  net_amount: 'Valor Líquido',
+  received_amount: 'Recebido',
+  receivable_amount: 'A Receber',
+  cmv_amount: 'CMV',
+  cmv_source: 'Origem CMV',
+  status: 'Status',
+  guest_count: 'Pessoas',
+  occupied_at: 'Ocupada em',
+  first_order_at: '1º Pedido',
+  bill_requested_at: 'Pedido Conta',
+  paid_at: 'Pago em',
+  departed_at: 'Saída',
+  target_amount: 'Meta',
+  role_type: 'Papel',
+  share_ratio: 'Rateio',
+  attributed_gross_amount: 'Bruto Atrib.',
+  attributed_net_amount: 'Líquido Atrib.',
+  customer_name: 'Cliente',
+  reservation_date: 'Data',
+  reservation_time: 'Horário',
+  adults_count: 'Adultos',
+  children_count: 'Crianças',
+  checked_in_at: 'Check-in',
+  deposit_status: 'Status Sinal',
+  deposit_amount: 'Valor Sinal',
+  event_type: 'Evento',
+  session_id: 'Sessão',
+  source: 'Origem',
+  product_id: 'ID Produto',
+  occurred_at: 'Ocorrido em',
+  metadata_json: 'Metadados',
+  product_name: 'Produto',
+  created_at: 'Data do Pedido',
+  order_status: 'Status do Pedido',
+  quantity: 'Qtd.',
+  unit_price: 'Preço Unit.',
+  unit_cost_snapshot: 'Custo Unit.',
+  cost_source_snapshot: 'Origem Custo'
+};
+
+async function openDrilldown(metric, entityId = null, entityLabel = null) {
   const modal = $('biDrillModal');
+  const titleEl = $('biDrillTitle');
+  const subtitleEl = $('biDrillSubtitle');
   const bodyEl = $('biDrillBody');
   if (!modal || !bodyEl) return;
+
+  const meta = DRILLDOWN_META[metric];
+  if (titleEl) {
+    titleEl.textContent = meta ? meta.title(entityLabel) : 'Detalhamento de Registros (Drill-Down)';
+  }
+  if (subtitleEl) {
+    subtitleEl.textContent = meta ? meta.subtitle(entityLabel) : '';
+  }
+
   modal.hidden = false;
   bodyEl.innerHTML = '<p>Carregando registros...</p>';
 
@@ -363,23 +467,28 @@ async function openDrilldown(metric, entityId = null) {
   p.set('metric', metric);
   if (entityId) p.set('entity_id', entityId);
 
-  const res = await fetch(`/api/analytics/drilldown?${p.toString()}`);
-  if (!res.ok) {
-    bodyEl.innerHTML = '<p class="notice error">Sem permissão ou erro ao carregar detalhamento.</p>';
-    return;
+  try {
+    const res = await fetch(`/api/analytics/drilldown?${p.toString()}`);
+    if (!res.ok) {
+      bodyEl.innerHTML = '<p class="notice error">Sem permissão ou erro ao carregar detalhamento.</p>';
+      return;
+    }
+    const data = await res.json();
+    const rows = data.rows || [];
+    if (rows.length === 0) {
+      bodyEl.innerHTML = '<p class="bi-empty">Nenhum registro encontrado para os filtros selecionados.</p>';
+      return;
+    }
+    const cols = Object.keys(rows[0]);
+    bodyEl.innerHTML = `
+      <table class="bi-data-table">
+        <thead><tr>${cols.map(c => `<th>${escapeHtml(DRILLDOWN_COL_LABELS[c] || c)}</th>`).join('')}</tr></thead>
+        <tbody>${rows.map(r => `<tr>${cols.map(c => `<td>${escapeHtml(r[c] ?? '—')}</td>`).join('')}</tr>`).join('')}</tbody>
+      </table>`;
+  } catch (err) {
+    console.error('Erro ao carregar drill-down:', err);
+    bodyEl.innerHTML = '<p class="notice error">Falha de conexão ao carregar o detalhamento.</p>';
   }
-  const data = await res.json();
-  const rows = data.rows || [];
-  if (rows.length === 0) {
-    bodyEl.innerHTML = '<p class="bi-empty">Nenhum registro encontrado para os filtros selecionados.</p>';
-    return;
-  }
-  const cols = Object.keys(rows[0]);
-  bodyEl.innerHTML = `
-    <table class="bi-data-table">
-      <thead><tr>${cols.map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
-      <tbody>${rows.map(r => `<tr>${cols.map(c => `<td>${escapeHtml(r[c] ?? '—')}</td>`).join('')}</tr>`).join('')}</tbody>
-    </table>`;
 }
 
 function switchBiTab(tabName) {
@@ -570,6 +679,19 @@ $('biAuthBtn')?.addEventListener('click', async () => {
 
 $('biCloseAuthModal')?.addEventListener('click', () => { $('biAuthModal').hidden = true; });
 $('biCloseDrillModal')?.addEventListener('click', () => { $('biDrillModal').hidden = true; });
+
+[$('biAuthModal'), $('biDrillModal')].forEach(modal => {
+  modal?.addEventListener('click', e => {
+    if (e.target === modal) modal.hidden = true;
+  });
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  document.querySelectorAll('.bi-modal').forEach(modal => {
+    if (!modal.hidden) modal.hidden = true;
+  });
+});
 
 $('biLoginForm')?.addEventListener('submit', async e => {
   e.preventDefault();

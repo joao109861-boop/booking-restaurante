@@ -256,7 +256,7 @@ export function renderTablesTab(container, data, { currentLayer = 'financial', o
               <span>Fat. período: <strong>${formatPYG(t.metrics.revenue, cur)}</strong></span>
               <span>RevPASH: <strong>${formatMetricObj(t.metrics.revpash, v => formatPYG(v, cur))}</strong></span>
             </div>
-            <button type="button" class="button ghost small" data-drill-table="${escapeHtml(t.table_id)}">Ver sessões</button>
+            <button type="button" class="button ghost small" data-drill-table="${escapeHtml(t.table_id)}" data-drill-label="${escapeHtml(t.table_code)}">Ver sessões</button>
           </div>
         `).join('')}
       </div>
@@ -295,7 +295,7 @@ export function renderTablesTab(container, data, { currentLayer = 'financial', o
   `;
 
   container.querySelectorAll('[data-layer]').forEach(btn => btn.addEventListener('click', () => onLayerChange(btn.dataset.layer)));
-  container.querySelectorAll('[data-drill-table]').forEach(btn => btn.addEventListener('click', () => onDrilldown('table_sessions', btn.dataset.drillTable)));
+  container.querySelectorAll('[data-drill-table]').forEach(btn => btn.addEventListener('click', () => onDrilldown('table_sessions', btn.dataset.drillTable, btn.dataset.drillLabel)));
   container.querySelector('#biFormTableGoal')?.addEventListener('submit', e => { e.preventDefault(); onSaveTableGoal(Object.fromEntries(new FormData(e.target))); });
 }
 
@@ -359,7 +359,7 @@ export function renderWaitersTab(container, data, { sortBy = 'revenue', onSortCh
                 <td>${w.avg_call_response_min !== null ? `${w.avg_call_response_min} min` : '—'}</td>
                 <td>${w.goal.available ? `${w.goal.pct}%` : '—'}</td>
                 <td>${formatPYG(w.commissions.estimated, cur)}</td>
-                <td><button type="button" class="bi-link-btn" data-drill-waiter="${escapeHtml(w.waiter_id)}">Vendas</button></td>
+                <td><button type="button" class="bi-link-btn" data-drill-waiter="${escapeHtml(w.waiter_id)}" data-drill-label="${escapeHtml(w.name)}">Vendas</button></td>
               </tr>
             `).join('')}
           </tbody>
@@ -392,7 +392,7 @@ export function renderWaitersTab(container, data, { sortBy = 'revenue', onSortCh
   `;
 
   container.querySelector('#waiterSortSelect')?.addEventListener('change', e => onSortChange(e.target.value));
-  container.querySelectorAll('[data-drill-waiter]').forEach(b => b.addEventListener('click', () => onDrilldown('waiter_sales', b.dataset.drillWaiter)));
+  container.querySelectorAll('[data-drill-waiter]').forEach(b => b.addEventListener('click', () => onDrilldown('waiter_sales', b.dataset.drillWaiter, b.dataset.drillLabel)));
   container.querySelector('#biFormWaiter')?.addEventListener('submit', e => { e.preventDefault(); onSaveWaiter(Object.fromEntries(new FormData(e.target))); });
   container.querySelector('#biFormCommRule')?.addEventListener('submit', e => { e.preventDefault(); onSaveCommissionRule(Object.fromEntries(new FormData(e.target))); });
 }
@@ -509,7 +509,7 @@ export function renderMenuTab(container, data, { sortBy = 'revenue', sortDir = '
             ${sorted.map(p => `
               <tr>
                 <td>${p.image_url ? `<img src="${escapeHtml(p.image_url)}" alt="" class="bi-prod-thumb">` : '🍽️'}</td>
-                <td><button type="button" class="bi-link-btn" data-drill-prod="${escapeHtml(p.product_id)}">${escapeHtml(p.name)}</button></td>
+                <td><button type="button" class="bi-link-btn" data-drill-prod="${escapeHtml(p.product_id)}" data-drill-label="${escapeHtml(p.name)}" title="Ver histórico de vendas e pedidos deste prato no período">${escapeHtml(p.name)}</button></td>
                 <td>${escapeHtml(p.category_name)}</td>
                 <td>${p.impressions}</td>
                 <td>${p.views}</td>
@@ -551,5 +551,5 @@ export function renderMenuTab(container, data, { sortBy = 'revenue', sortDir = '
   renderMenuEngineeringScatter(container.querySelector('#menuScatterChart'), data.products_ranking, data.menu_engineering?.category_thresholds);
   container.querySelector('#menuSortCol')?.addEventListener('change', e => onSortChange(e.target.value, container.querySelector('#menuSortDir').value));
   container.querySelector('#menuSortDir')?.addEventListener('change', e => onSortChange(container.querySelector('#menuSortCol').value, e.target.value));
-  container.querySelectorAll('[data-drill-prod]').forEach(b => b.addEventListener('click', () => onDrilldown('menu_products', b.dataset.drillProd)));
+  container.querySelectorAll('[data-drill-prod]').forEach(b => b.addEventListener('click', () => onDrilldown('menu_products', b.dataset.drillProd, b.dataset.drillLabel)));
 }

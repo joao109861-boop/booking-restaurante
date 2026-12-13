@@ -336,21 +336,25 @@
   <div id="biAuthModal" class="bi-modal" hidden role="dialog" aria-modal="true" aria-labelledby="biAuthModalTitle">
     <div class="bi-modal-card">
       <div class="bi-modal-head">
-        <h3 id="biAuthModalTitle">Acesso ao Booking Business Intelligence</h3>
-        <button type="button" id="biCloseAuthModal" class="button ghost small">✕</button>
-      </div>
-      <p class="help">Entre com suas credenciais para visualizar indicadores financeiros, operacionais e gerenciais isolados por estabelecimento.</p>
-      <form id="biLoginForm" class="bi-login-form">
-        <label>E-mail
-          <input type="email" id="biLoginEmail" required placeholder="admin@bookingrestaurantes.local">
-        </label>
-        <label>Senha
-          <input type="password" id="biLoginPassword" required placeholder="••••••••">
-        </label>
-        <div class="bi-login-actions">
-          <button type="submit" class="button secondary">Entrar</button>
+        <div class="bi-modal-head-text">
+          <h3 id="biAuthModalTitle">Acesso ao Booking Business Intelligence</h3>
         </div>
-      </form>
+        <button type="button" id="biCloseAuthModal" class="bi-modal-close" aria-label="Fechar janela" title="Fechar (Esc)">✕</button>
+      </div>
+      <div class="bi-modal-body">
+        <p class="help">Entre com suas credenciais para visualizar indicadores financeiros, operacionais e gerenciais isolados por estabelecimento.</p>
+        <form id="biLoginForm" class="bi-login-form">
+          <label>E-mail
+            <input type="email" id="biLoginEmail" required placeholder="admin@bookingrestaurantes.local">
+          </label>
+          <label>Senha
+            <input type="password" id="biLoginPassword" required placeholder="••••••••">
+          </label>
+          <div class="bi-login-actions">
+            <button type="submit" class="button secondary">Entrar</button>
+          </div>
+        </form>
+      </div>
     </div>
   </div>
 
@@ -358,10 +362,15 @@
   <div id="biDrillModal" class="bi-modal" hidden role="dialog" aria-modal="true" aria-labelledby="biDrillTitle">
     <div class="bi-modal-card bi-modal-wide">
       <div class="bi-modal-head">
-        <h3 id="biDrillTitle">Detalhamento de Registros (Drill-Down)</h3>
-        <button type="button" id="biCloseDrillModal" class="button ghost small">✕</button>
+        <div class="bi-modal-head-text">
+          <h3 id="biDrillTitle">Detalhamento de Registros (Drill-Down)</h3>
+          <p id="biDrillSubtitle" class="bi-modal-subtitle"></p>
+        </div>
+        <button type="button" id="biCloseDrillModal" class="bi-modal-close" aria-label="Fechar janela" title="Fechar (Esc)">✕</button>
       </div>
-      <div id="biDrillBody" class="bi-table-wrap"></div>
+      <div class="bi-modal-body">
+        <div id="biDrillBody" class="bi-table-wrap"></div>
+      </div>
     </div>
   </div>
 
