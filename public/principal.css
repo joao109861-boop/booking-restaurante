@@ -1,5 +1,5 @@
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-body.discover main{padding-bottom:110px}
+body.discover main{padding-bottom:40px}
 .search-panel{background:#fffdf9;border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px;display:grid;gap:14px}
 .search-field{display:flex;align-items:center;gap:10px;border:1px solid #cfc8bb;border-radius:999px;background:#fff;padding:0 16px}
 .search-field:focus-within{outline:3px solid rgba(230,126,34,.18);border-color:var(--copper)}

@@ -6,9 +6,10 @@
   <title>KDS — Kitchen Display System Profissional (Cozinha & Passe)</title>
   <meta name="description" content="Sistema de Produção para Cozinha, Bar, Expedição (Passe) e Atendimento do Booking Restaurantes.">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/customer-auth.css">
   <link rel="stylesheet" href="/kds.css">
 </head>
-<body class="kds-app">
+<body class="kds-app" data-required-role="staff">
   <header class="kds-header">
     <div class="kds-header-left">
       <span class="kds-badge" id="kdsBadgeMode">KDS MULTI-ESTAÇÃO</span>
@@ -145,6 +146,8 @@
     </div>
   </main>
 
+  <script src="/customer-auth.js"></script>
+  <script src="/components/role-guard.js"></script>
   <script src="/kds.js"></script>
 </body>
 </html>

@@ -31,10 +31,15 @@ import { calibrateOrderItemPrepTime, calibrateOrderPrepTimes } from './lib/prep-
 import { initCustomerSchema } from './lib/customers/schema.js';
 import { handleCustomerRequest } from './lib/customers/router.js';
 import {
+  AccountError,
+  buildAccountCookie,
+  createAccountSession,
   createCustomerProfile,
   getAuthenticatedAccount,
+  loadAccountById,
   normalizePhone,
-  refreshReservationMetrics
+  refreshReservationMetrics,
+  registerAccount
 } from './lib/customers/auth.js';
 import { toBasicDishList, toBasicMenu, toPreReservationMenu } from './lib/customers/menu-visibility.js';
 import { notifyCustomer } from './lib/customers/notify.js';
@@ -1598,8 +1603,214 @@ export async function handleRequest(req, res) { try {
     await runNoShowSweep();
     return json(res,200,await publicRestaurants(u.searchParams));
   }
-  if (u.pathname==='/api/restaurants' && req.method==='GET') return json(res,200,await db.prepare('SELECT id,name,slug,status,city,updated_at FROM restaurants ORDER BY updated_at DESC').all());
+function sendJsonWithCookie(res, status, payload, cookieHeader) {
+  const headers = { 'Content-Type': 'application/json; charset=utf-8' };
+  if (cookieHeader) headers['Set-Cookie'] = cookieHeader;
+  res.writeHead(status, headers);
+  res.end(JSON.stringify(payload));
+}
+
+async function generateUniqueRestaurantSlug(name) {
+  const base = slugify(name) || `restaurante-${randomUUID().slice(0, 6)}`;
+  let candidate = base;
+  let counter = 2;
+  while (await db.prepare('SELECT id FROM restaurants WHERE slug=?').get(candidate)) {
+    candidate = `${base}-${counter++}`;
+  }
+  return candidate;
+}
+
+  if (u.pathname==='/api/restaurants' && req.method==='GET') {
+    if (u.searchParams.get('scope') === 'manage') {
+      const acc = await getAuthenticatedAccount(db, req);
+      if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+      if (!acc.is_restaurant_manager) return json(res, 403, { error: 'Acesso restrito a Gestores/Donos ou Master.' });
+      if (acc.is_master) {
+        return json(res, 200, await db.prepare('SELECT id,name,slug,status,city,updated_at FROM restaurants ORDER BY updated_at DESC').all());
+      }
+      const ids = Array.isArray(acc.restaurant_ids) ? acc.restaurant_ids.filter(Boolean) : [];
+      if (!ids.length) return json(res, 200, []);
+      const placeholders = ids.map(() => '?').join(',');
+      return json(res, 200, await db.prepare(`SELECT id,name,slug,status,city,updated_at FROM restaurants WHERE id IN (${placeholders}) ORDER BY updated_at DESC`).all(...ids));
+    }
+    return json(res,200,await db.prepare('SELECT id,name,slug,status,city,updated_at FROM restaurants ORDER BY updated_at DESC').all());
+  }
   if (u.pathname==='/api/restaurants' && req.method==='POST') return json(res,201,await upsertAll(await body(req)));
+
+  // ---------------------------------------------------------------- Solicitações de Cadastro de Restaurante (com vídeo obrigatório + aprovação Master)
+  if (u.pathname === '/api/restaurant-applications' && req.method === 'POST') {
+    try {
+      const data = await body(req);
+      let acc = await getAuthenticatedAccount(db, req);
+      let sessionCookie = null;
+      if (!acc) {
+        const reg = await registerAccount(db, {
+          first_name: data.first_name,
+          last_name: data.last_name,
+          email: data.email,
+          password: data.password,
+          lgpd_accepted: data.lgpd_accepted
+        }, 'customer');
+        const sess = await createAccountSession(db, reg.userId, req);
+        sessionCookie = buildAccountCookie(sess.token);
+        acc = await loadAccountById(db, reg.userId);
+      }
+      const restaurantName = String(data.restaurant_name || '').trim();
+      const city = String(data.city || '').trim();
+      const address = String(data.address || '').trim();
+      if (restaurantName.length < 2) return json(res, 400, { error: 'Informe o nome do restaurante.' });
+      if (!city) return json(res, 400, { error: 'Informe a cidade do restaurante.' });
+      if (!address) return json(res, 400, { error: 'Informe o endereço completo do restaurante.' });
+      if (!data.video_data || typeof data.video_data !== 'string' || !data.video_data.startsWith('data:video/')) {
+        return json(res, 400, { error: 'É obrigatório enviar um vídeo para confirmar a existência do local.' });
+      }
+      const savedVideo = await saveUpload(data.video_data, 'video');
+      const appId = randomUUID();
+      await db.prepare(`
+        INSERT INTO restaurant_applications (
+          id, user_id, restaurant_name, legal_name, cuisine_name, phone, city, neighborhood, address, description,
+          confirmation_video_url, confirmation_video_name, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+      `).run(
+        appId,
+        acc.user_id,
+        restaurantName.slice(0, 140),
+        String(data.legal_name || '').trim().slice(0, 140) || null,
+        String(data.cuisine_name || '').trim().slice(0, 80) || null,
+        String(data.phone || '').trim().slice(0, 40) || null,
+        city.slice(0, 100),
+        String(data.neighborhood || '').trim().slice(0, 100) || null,
+        address.slice(0, 240),
+        String(data.description || '').trim().slice(0, 1000) || null,
+        savedVideo.path,
+        String(data.video_name || '').trim().slice(0, 160) || null
+      );
+      const application = await db.prepare('SELECT * FROM restaurant_applications WHERE id=?').get(appId);
+      return sendJsonWithCookie(res, 201, { ok: true, application, account: acc }, sessionCookie);
+    } catch (err) {
+      if (err instanceof AccountError) return json(res, err.status, { error: err.message, code: err.code });
+      return json(res, 400, { error: err.message || 'Não foi possível enviar a solicitação.' });
+    }
+  }
+
+  if (u.pathname === '/api/restaurant-applications/mine' && req.method === 'GET') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    const rows = await db.prepare(`
+      SELECT ra.*, r.slug AS approved_restaurant_slug
+      FROM restaurant_applications ra
+      LEFT JOIN restaurants r ON r.id = ra.approved_restaurant_id
+      WHERE ra.user_id=?
+      ORDER BY ra.created_at DESC
+    `).all(acc.user_id);
+    return json(res, 200, { applications: rows });
+  }
+
+  if (u.pathname === '/api/admin/restaurant-applications' && req.method === 'GET') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    if (!acc.is_master) return json(res, 403, { error: 'Acesso exclusivo do usuário Master.' });
+    const statusFilter = u.searchParams.get('status') || 'all';
+    const validStatuses = ['pending', 'approved', 'rejected'];
+    const whereClause = validStatuses.includes(statusFilter) ? 'WHERE ra.status = ?' : '';
+    const params = validStatuses.includes(statusFilter) ? [statusFilter] : [];
+    const rows = await db.prepare(`
+      SELECT ra.*, u.name AS applicant_name, u.email AS applicant_email, u.phone AS applicant_phone,
+             r.slug AS approved_restaurant_slug
+      FROM restaurant_applications ra
+      JOIN users u ON u.id = ra.user_id
+      LEFT JOIN restaurants r ON r.id = ra.approved_restaurant_id
+      ${whereClause}
+      ORDER BY CASE ra.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, ra.created_at DESC
+    `).all(...params);
+    const countRows = await db.prepare('SELECT status, COUNT(*) AS c FROM restaurant_applications GROUP BY status').all();
+    const counts = { pending: 0, approved: 0, rejected: 0, total: 0 };
+    for (const c of countRows) {
+      counts[c.status] = Number(c.c || 0);
+      counts.total += Number(c.c || 0);
+    }
+    return json(res, 200, { applications: rows, counts });
+  }
+
+  const appApproveMatch = u.pathname.match(/^\/api\/admin\/restaurant-applications\/([\w-]+)\/approve$/);
+  if (appApproveMatch && req.method === 'POST') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    if (!acc.is_master) return json(res, 403, { error: 'Acesso exclusivo do usuário Master.' });
+    const appId = appApproveMatch[1];
+    const app = await db.prepare('SELECT * FROM restaurant_applications WHERE id=?').get(appId);
+    if (!app) return json(res, 404, { error: 'Solicitação não encontrada.' });
+    if (app.status !== 'pending') return json(res, 409, { error: 'Esta solicitação já foi avaliada.' });
+    const payload = await body(req).catch(() => ({}));
+    const reviewNotes = String(payload?.review_notes || '').trim().slice(0, 600) || null;
+    const restaurantId = randomUUID();
+    const slug = await generateUniqueRestaurantSlug(app.restaurant_name);
+    const cuisineRow = app.cuisine_name
+      ? await db.prepare('SELECT id FROM cuisines WHERE lower(name)=lower(?)').get(app.cuisine_name.trim())
+      : null;
+
+    await db.transaction(async () => {
+      await db.prepare(`
+        INSERT INTO restaurants (id, slug, name, legal_name, phone, address, city, neighborhood, status, currency_code, timezone)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'PYG', 'America/Asuncion')
+      `).run(
+        restaurantId,
+        slug,
+        app.restaurant_name,
+        app.legal_name || null,
+        app.phone || null,
+        app.address,
+        app.city,
+        app.neighborhood || null
+      );
+      await db.prepare(`
+        INSERT INTO restaurant_media (id, restaurant_id, media_url, media_type, sort_order)
+        VALUES (?, ?, ?, 'video', 1)
+      `).run(randomUUID(), restaurantId, app.confirmation_video_url);
+      if (cuisineRow?.id) {
+        await db.prepare('INSERT OR IGNORE INTO restaurant_cuisines (restaurant_id, cuisine_id) VALUES (?, ?)')
+          .run(restaurantId, cuisineRow.id);
+      }
+      await db.prepare(`
+        INSERT INTO restaurant_user_roles (id, user_id, restaurant_id, role, active)
+        VALUES (?, ?, ?, 'owner', 1)
+        ON CONFLICT(user_id, restaurant_id) DO UPDATE SET role='owner', active=1, updated_at=CURRENT_TIMESTAMP
+      `).run(randomUUID(), app.user_id, restaurantId);
+      await db.prepare(`
+        UPDATE restaurant_applications
+        SET status='approved', review_notes=?, reviewed_by=?, reviewed_at=CURRENT_TIMESTAMP,
+            approved_restaurant_id=?, updated_at=CURRENT_TIMESTAMP
+        WHERE id=?
+      `).run(reviewNotes, acc.user_id, restaurantId, appId);
+    });
+
+    try { await seedAmenitiesAndResources(restaurantId); } catch {}
+    try { await seedDefaultKdsStations(restaurantId); } catch {}
+
+    const updated = await db.prepare('SELECT * FROM restaurant_applications WHERE id=?').get(appId);
+    return json(res, 200, { ok: true, application: updated, restaurant_id: restaurantId, slug });
+  }
+
+  const appRejectMatch = u.pathname.match(/^\/api\/admin\/restaurant-applications\/([\w-]+)\/reject$/);
+  if (appRejectMatch && req.method === 'POST') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    if (!acc.is_master) return json(res, 403, { error: 'Acesso exclusivo do usuário Master.' });
+    const appId = appRejectMatch[1];
+    const app = await db.prepare('SELECT * FROM restaurant_applications WHERE id=?').get(appId);
+    if (!app) return json(res, 404, { error: 'Solicitação não encontrada.' });
+    if (app.status !== 'pending') return json(res, 409, { error: 'Esta solicitação já foi avaliada.' });
+    const payload = await body(req).catch(() => ({}));
+    const reviewNotes = String(payload?.review_notes || '').trim().slice(0, 600);
+    if (!reviewNotes) return json(res, 400, { error: 'Informe o motivo da rejeição para orientar o solicitante.' });
+    await db.prepare(`
+      UPDATE restaurant_applications
+      SET status='rejected', review_notes=?, reviewed_by=?, reviewed_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
+      WHERE id=?
+    `).run(reviewNotes, acc.user_id, appId);
+    const updated = await db.prepare('SELECT * FROM restaurant_applications WHERE id=?').get(appId);
+    return json(res, 200, { ok: true, application: updated });
+  }
   const ingredientCategoryMatch=u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/ingredient-categories$/);
   if (ingredientCategoryMatch && req.method==='POST') {
     const restaurantId=ingredientCategoryMatch[1];

@@ -6,9 +6,10 @@
   <title>Painel da Recepção / Hostess — Booking Restaurantes</title>
   <meta name="description" content="Gestão operacional de mesas, reservas, chegadas, agrupamentos e walk-in.">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/customer-auth.css">
   <link rel="stylesheet" href="/recepcao.css">
 </head>
-<body class="reception-dashboard">
+<body class="reception-dashboard" data-required-role="staff">
   <header class="rec-topbar">
     <div class="rec-topbar-left">
       <a class="brand" href="/principal.html">
@@ -148,6 +149,8 @@
     </div>
   </div>
 
+  <script src="/customer-auth.js"></script>
+  <script src="/components/role-guard.js"></script>
   <script src="/recepcao.js"></script>
 </body>
 </html>

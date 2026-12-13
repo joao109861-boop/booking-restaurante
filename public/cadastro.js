@@ -514,7 +514,7 @@ function addCatalogIngredient(){const code=$('#ingredientCatalogChoice').value; 
 function collectIngredientTable(){document.querySelectorAll('[data-ingredient-category]').forEach(el=>{const category=state.ingredientCategories.find(item=>item.id===el.dataset.ingredientCategory);const name=el.querySelector('[data-category-field="name"]');if(category&&name)category.name=name.value;el.querySelectorAll('[data-ingredient-id]').forEach(row=>{const ingredient=state.ingredients.find(item=>item.id===row.dataset.ingredientId);if(!ingredient)return;row.querySelectorAll('[data-ingredient-field]').forEach(field=>{let value=field.value;if(field.dataset.ingredientField==='purchase_price_pyg')value=value===''?'':Number(value);if(field.dataset.ingredientField==='active')value=value==='1';ingredient[field.dataset.ingredientField]=value;});});});}
 function collectRows(){ document.querySelectorAll('.repeat-row').forEach(el=>{const list=state[el.dataset.type]; if(!Array.isArray(list))return; const obj=list.find(x=>x.id===el.dataset.id); if(!obj)return; el.querySelectorAll('[data-field]').forEach(f=>{if(f.closest('.repeat-row')!==el)return;let v=f.value; if(['weekday','capacity_min','capacity_max','sort_order','price','preparation_time_target_min','quantity','extra_price','content_quantity','purchase_price_pyg'].includes(f.dataset.field)) v=v===''?'':Number(v); if(['is_closed','climate_controlled','heated','active','accessible','is_primary','allows_inclusions'].includes(f.dataset.field))v=v==='1'; obj[f.dataset.field]=v;}); }); document.querySelectorAll('[data-table-summary-id]').forEach(el=>{const table=state.tables.find(item=>item.id===el.dataset.tableSummaryId);if(!table)return;const code=el.querySelector('[data-table-field="table_code"]');if(code)table.table_code=code.value.trim();const kindSelect=el.querySelector('[data-table-field="kind"]');if(kindSelect){table.kind=kindSelect.value;table.area_id=ensureAreaForKind(table.kind).id;}const climSelect=el.querySelector('[data-table-field="climate_controlled"]');if(climSelect)table.climate_controlled=climSelect.value==='1';const heatSelect=el.querySelector('[data-table-field="heated"]');if(heatSelect)table.heated=heatSelect.value==='1';}); collectIngredientTable(); state.cuisines=[...document.querySelectorAll('[data-cuisine]:checked')].map(e=>state.allCuisines.find(c=>c.id===e.dataset.cuisine)); }
 function prepareNewCategories(){for(const product of state.products){if(!product._showNewCategory)continue;const name=String(product.new_category_name||'').trim();if(!name)throw new Error('Informe o nome da nova categoria.');const existing=state.categories.find(category=>category.name.localeCompare(name,'pt-BR',{sensitivity:'accent'})===0);const category=existing||{id:uid(),name,sort_order:state.categories.length+1,active:true};if(!existing)state.categories.push(category);product.category_id=category.id;delete product._showNewCategory;delete product.new_category_name;}}
-function payload(status){ collectRows(); for(const t of state.tables){if(!t.area_id||!state.areas.some(a=>a.id===t.area_id)){t.area_id=ensureAreaForKind(t.kind||'indoor').id;}} normalizeIngredientCategoryOrder(); prepareNewCategories(); const fd=new FormData($('#restaurantForm')); const baseFields=Object.fromEntries(['name','legal_name','phone','social_url','price_range','currency_code'].map(k=>[k,fd.get(k)])); const locPayload=locationCtrl.getPayload(); if(status==='published'){ if(!state.id && !locationCtrl.hasCoordinates()) throw new Error('Defina e confirme a localização do estabelecimento no mapa antes de publicar.'); if(locationCtrl.hasCoordinates() && !locationCtrl.isConfirmed()) throw new Error('Clique em "Confirmar localização" antes de publicar o restaurante.'); } const restaurant={...baseFields,...locPayload,status,timezone:'America/Asuncion'}; const completedRecipes=state.recipes.filter(item=>item.product_id&&item.ingredient_id); return {restaurant,cuisines:state.cuisines,hours:state.hours,areas:state.areas,tables:state.tables,categories:state.categories,products:state.products,images:state.images,locationMedia:state.locationMedia,layoutImageData:state.layoutImageData,ingredientCategories:state.ingredientCategories,ingredients:state.ingredients,recipes:completedRecipes,optionGroups:state.optionGroups,optionValues:state.optionValues}; }
+function payload(status){ collectRows(); for(const t of state.tables){if(!t.area_id||!state.areas.some(a=>a.id===t.area_id)){t.area_id=ensureAreaForKind(t.kind||'indoor').id;}} normalizeIngredientCategoryOrder(); prepareNewCategories(); const fd=new FormData($('#restaurantForm')); const baseFields=Object.fromEntries(['name','legal_name','phone','social_url','price_range','currency_code'].map(k=>[k,fd.get(k)])); const locPayload=locationCtrl.getPayload(); if(status==='published'){ if(!state.id && !locationCtrl.hasCoordinates()) throw new Error('Defina e confirme a localização do estabelecimento no mapa antes de publicar.'); if(locationCtrl.hasCoordinates() && !locationCtrl.isConfirmed()) throw new Error('Clique em "Confirmar localização" antes de publicar o restaurante.'); const hasLocationVideo=(state.locationMedia||[]).some(m=>(m.media_type||'image')==='video'); if(!hasLocationVideo) throw new Error('Para finalizar e publicar o restaurante, é obrigatório enviar pelo menos 1 vídeo em "Imagens e vídeo do local" para confirmar a existência do local.'); } const restaurant={...baseFields,...locPayload,status,timezone:'America/Asuncion'}; const completedRecipes=state.recipes.filter(item=>item.product_id&&item.ingredient_id); return {restaurant,cuisines:state.cuisines,hours:state.hours,areas:state.areas,tables:state.tables,categories:state.categories,products:state.products,images:state.images,locationMedia:state.locationMedia,layoutImageData:state.layoutImageData,ingredientCategories:state.ingredientCategories,ingredients:state.ingredients,recipes:completedRecipes,optionGroups:state.optionGroups,optionValues:state.optionValues}; }
 function readFileRawDataUrl(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});}
 async function readMediaAsDataUrl(file, maxDimension = 1280, quality = 0.78){
   if(!file.type.startsWith('image/')||file.type==='image/gif')return readFileRawDataUrl(file);
@@ -537,7 +537,12 @@ async function readMediaAsDataUrl(file, maxDimension = 1280, quality = 0.78){
 }
 async function save(status, successMessage){ try{const bodyStr=JSON.stringify(payload(status));const response=await fetch(state.id?`/api/restaurants/${state.id}`:'/api/restaurants',{method:state.id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:bodyStr});const rawText=await response.text();let data={};try{data=rawText?JSON.parse(rawText):{};}catch(_){if(response.status===413||/Request Entity Too Large/i.test(rawText))throw new Error('O tamanho total das imagens ultrapassou o limite de 4,5 MB por envio na Vercel. Salve com menos fotos por vez ou adicione em etapas.');throw new Error(rawText||'Resposta inválida do servidor.');}if(!response.ok)throw new Error(data.error||'Não foi possível salvar o cadastro.');state.id=data.restaurant.id;state.status=data.restaurant.status||status;localStorage.setItem('booking_selected_restaurant_id',state.id);try{const url=new URL(window.location);url.searchParams.set('id',state.id);window.history.replaceState({},'',url);}catch(_){}state.layoutImageUrl=data.restaurant.layout_image_url||'';state.layoutImageData='';if(Array.isArray(data.locationMedia))state.locationMedia=data.locationMedia;if(Array.isArray(data.images))state.images=data.images;if(Array.isArray(data.products)){state.products=data.products;renderProducts();}$('#formTitle').textContent=data.restaurant.name;$('#editRestaurant').hidden=false;$('#deleteRestaurant').hidden=false;updatePublishButton(state.status);renderLocationMedia();await listRestaurants();notice(successMessage|| (state.status==='published'?'Restaurante publicado com sucesso.':'Rascunho salvo com sucesso. Você pode continuar editando quando quiser.'));return true;}catch(e){const message=e instanceof TypeError&&/fetch/i.test(e.message)?'Não foi possível conectar ao servidor local. Verifique se a aplicação está aberta em http://localhost:3000 e tente novamente.':e.message;notice(message,true);return false;} }
 function loadProfile(data){productFilter.q=''; productFilter.categoryId=''; expandedProductCategoryId=null; closeProductModal(true); closeIngredientModal(true); setIngredientsCollapsed(true); state.id=data.restaurant.id;state.status=data.restaurant.status||'draft';localStorage.setItem('booking_selected_restaurant_id',state.id);try{const url=new URL(window.location);url.searchParams.set('id',state.id);window.history.replaceState({},'',url);}catch(_){}selectedLayoutTableId=null;state.layoutImageUrl=data.restaurant.layout_image_url||'';state.layoutImageData='';ingredientBaseLoaded=false; for(const key of ['cuisines','hours','areas','tables','categories','products','images','locationMedia','ingredientCategories','ingredients','recipes','optionGroups','optionValues','catalogImports'])state[key]=data[key]||[]; state.tables=state.tables.map(t=>{const area=state.areas.find(a=>a.id===t.area_id);return {...t,kind:t.kind||area?.kind||'indoor',climate_controlled:Boolean(t.climate_controlled!=null?t.climate_controlled:area?.climate_controlled),heated:Boolean(t.heated!=null?t.heated:area?.heated)};}); ensureIngredientBase(); for(const [key,value] of Object.entries(data.restaurant)){const field=$(`[name="${key}"]`);if(field)field.value=value??'';} $('#formTitle').textContent=data.restaurant.name; $('#editRestaurant').hidden=false; $('#deleteRestaurant').hidden=false;updatePublishButton(state.status);renderAll();locationCtrl.loadFromRestaurant(data.restaurant);}
-async function listRestaurants(){const list=await (await fetch('/api/restaurants')).json();$('#restaurantList').innerHTML=list.map(r=>`<button type="button" class="restaurant-item ${r.id===state.id?'active':''}" data-restaurant="${r.id}"><strong>${r.name}</strong><small>${r.city||'Sem cidade'} · ${r.status==='published'?'Publicado':'Rascunho'} · Editar</small></button>`).join('')||'<p class="help">Nenhum restaurante salvo.</p>';}
+async function fetchManagedRestaurants(){
+  const res = await fetch('/api/restaurants?scope=manage', { credentials: 'same-origin' });
+  if (!res.ok) return [];
+  return res.json();
+}
+async function listRestaurants(){const list=await fetchManagedRestaurants();$('#restaurantList').innerHTML=list.map(r=>`<button type="button" class="restaurant-item ${r.id===state.id?'active':''}" data-restaurant="${r.id}"><strong>${escHtml(r.name)}</strong><small>${escHtml(r.city||'Sem cidade')} · ${r.status==='published'?'Publicado':'Rascunho'} · Editar</small></button>`).join('')||'<p class="help">Nenhum restaurante vinculado à sua conta.</p>';return list;}
 function openMediaModal(item){const type=item.media_type||'image';const src=item.upload_data||item.image_url||item.media_url;if(!src)return;$('#mediaModalContent').innerHTML=type==='video'?`<video src="${src}" controls autoplay></video>`:`<img src="${src}" alt="Visualização ampliada">`;$('#mediaModal').hidden=false;}
 function closeMediaModal(){ $('#mediaModal').hidden=true;$('#mediaModalContent').innerHTML=''; }
 function closeTableTypePicker(){pendingTablePosition=null;$('#tableTypeModal').hidden=true;$('#tableTypeChoices').innerHTML='';}
@@ -562,4 +567,256 @@ async function loadTableTypes(){try{const response=await fetch('/api/table-types
 let initializationAttempts=0;
 setTimeout(loadTableTypes,0);
 setIngredientsCollapsed(true);
-async function init(){try{const cuisinesResponse=await fetch('/api/cuisines');if(!cuisinesResponse.ok)throw new Error('Não foi possível carregar as especialidades.');state.allCuisines=await cuisinesResponse.json();const [catalogResponse,productCategoryResponse]=await Promise.all([fetch('/api/ingredient-catalog'),fetch('/api/product-category-catalog')]);if(!catalogResponse.ok||!productCategoryResponse.ok)throw new Error('Não foi possível carregar os catálogos iniciais.');const [catalog,productCategoryCatalog]=await Promise.all([catalogResponse.json(),productCategoryResponse.json()]);state.ingredientCatalogCategories=catalog.categories;state.ingredientCatalog=catalog.ingredients;state.productCategoryCatalog=productCategoryCatalog;seedProductCategories();ensureIngredientBase();renderAll();await listRestaurants();const urlId=new URLSearchParams(window.location.search).get('id');const storedId=localStorage.getItem('booking_selected_restaurant_id');const targetId=urlId||storedId;if(targetId){try{const res=await fetch(`/api/restaurants/${targetId}`);if(res.ok){const profileData=await res.json();loadProfile(profileData);await listRestaurants();}}catch(_){}}else{const listRes=await fetch('/api/restaurants');if(listRes.ok){const list=await listRes.json();if(list.length>0){const found=list.find(r=>/churrascaria|chuccarcaria/i.test(r.name))||list[0];const firstProfile=await (await fetch(`/api/restaurants/${found.id}`)).json();loadProfile(firstProfile);await listRestaurants();}}}$('#notice').innerHTML='';initializationAttempts=0;}catch(e){renderAll();initializationAttempts+=1;if(initializationAttempts<3){notice(`A conexão local ainda está iniciando. Tentando novamente (${initializationAttempts}/3)...`,true);setTimeout(init,1200);return;}const detail=e instanceof TypeError&&/fetch/i.test(e.message)?'Não foi possível conectar ao servidor local. Verifique se a aplicação está aberta em http://localhost:3000.':'Não foi possível carregar o cadastro: '+e.message;notice(detail,true);}} init();
+let initializedCadastro = false;
+async function init(){
+  if (initializedCadastro) return;
+  initializedCadastro = true;
+  try{
+    const cuisinesResponse=await fetch('/api/cuisines');
+    if(!cuisinesResponse.ok)throw new Error('Não foi possível carregar as especialidades.');
+    state.allCuisines=await cuisinesResponse.json();
+    const [catalogResponse,productCategoryResponse]=await Promise.all([fetch('/api/ingredient-catalog'),fetch('/api/product-category-catalog')]);
+    if(!catalogResponse.ok||!productCategoryResponse.ok)throw new Error('Não foi possível carregar os catálogos iniciais.');
+    const [catalog,productCategoryCatalog]=await Promise.all([catalogResponse.json(),productCategoryResponse.json()]);
+    state.ingredientCatalogCategories=catalog.categories;
+    state.ingredientCatalog=catalog.ingredients;
+    state.productCategoryCatalog=productCategoryCatalog;
+    seedProductCategories();
+    ensureIngredientBase();
+    renderAll();
+    const managedList=await listRestaurants();
+    const allowedIds=new Set(managedList.map(r=>r.id));
+    const urlId=new URLSearchParams(window.location.search).get('id');
+    const storedId=localStorage.getItem('booking_selected_restaurant_id');
+    const candidateId=(urlId && allowedIds.has(urlId))?urlId:((storedId && allowedIds.has(storedId))?storedId:null);
+    if(candidateId){
+      try{
+        const res=await fetch(`/api/restaurants/${candidateId}`);
+        if(res.ok){const profileData=await res.json();loadProfile(profileData);await listRestaurants();}
+      }catch(_){}
+    }else if(managedList.length>0){
+      const found=managedList.find(r=>/churrascaria|chuccarcaria/i.test(r.name))||managedList[0];
+      const firstProfile=await (await fetch(`/api/restaurants/${found.id}`)).json();
+      loadProfile(firstProfile);
+      await listRestaurants();
+    }
+    $('#notice').innerHTML='';
+    initializationAttempts=0;
+  }catch(e){
+    initializedCadastro = false;
+    renderAll();
+    initializationAttempts+=1;
+    if(initializationAttempts<3){
+      notice(`A conexão local ainda está iniciando. Tentando novamente (${initializationAttempts}/3)...`,true);
+      setTimeout(init,1200);
+      return;
+    }
+    const detail=e instanceof TypeError&&/fetch/i.test(e.message)?'Não foi possível conectar ao servidor local. Verifique se a aplicação está aberta em http://localhost:3000.':'Não foi possível carregar o cadastro: '+e.message;
+    notice(detail,true);
+  }
+}
+
+// ---------------------------------------------------------------- Fila de Aprovações Master
+let activeMasterTab = window.location.hash === '#aprovacoes' ? 'approvals' : 'restaurants';
+
+function switchMasterTab(tab) {
+  activeMasterTab = tab === 'approvals' ? 'approvals' : 'restaurants';
+  const tabsBar = $('#masterTabsBar');
+  const workspace = $('#restaurantsWorkspace');
+  const approvalsSec = $('#masterApprovalsSection');
+  if (!tabsBar || tabsBar.hidden) return;
+  tabsBar.querySelectorAll('[data-master-tab]').forEach(btn => {
+    const active = btn.dataset.masterTab === activeMasterTab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  if (workspace) workspace.hidden = activeMasterTab === 'approvals';
+  if (approvalsSec) approvalsSec.hidden = activeMasterTab !== 'approvals';
+  if (activeMasterTab === 'approvals') loadMasterApplications();
+}
+
+function appStatusLabel(status) {
+  if (status === 'approved') return { cls: 'approved', text: 'Aprovado' };
+  if (status === 'rejected') return { cls: 'rejected', text: 'Rejeitado' };
+  return { cls: 'pending', text: 'Pendente' };
+}
+
+async function loadMasterApplications() {
+  const listEl = $('#masterApprovalsList');
+  if (!listEl) return;
+  const filterVal = $('#masterAppsFilter')?.value || 'pending';
+  listEl.innerHTML = '<p class="help">Carregando solicitações...</p>';
+  try {
+    const res = await fetch(`/api/admin/restaurant-applications?status=${encodeURIComponent(filterVal)}`, { credentials: 'same-origin' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Falha ao carregar solicitações.');
+    const pendingCount = Number(data.counts?.pending || 0);
+    const badge = $('#pendingAppsBadge');
+    if (badge) {
+      badge.textContent = String(pendingCount);
+      badge.hidden = pendingCount === 0;
+    }
+    const apps = data.applications || [];
+    if (!apps.length) {
+      listEl.innerHTML = '<p class="help">Nenhuma solicitação encontrada neste filtro.</p>';
+      return;
+    }
+    listEl.innerHTML = apps.map(app => {
+      const st = appStatusLabel(app.status);
+      return `
+        <article class="approval-card" data-app-id="${escHtml(app.id)}">
+          <div class="approval-video-wrap">
+            <video class="approval-video" controls preload="metadata" src="${escHtml(app.confirmation_video_url)}"></video>
+            <small class="help" style="margin:0">${escHtml(app.confirmation_video_name || 'Vídeo de confirmação do local')}</small>
+          </div>
+          <div class="approval-body">
+            <div class="approval-head">
+              <div>
+                <h3>${escHtml(app.restaurant_name)}</h3>
+                <p class="approval-meta">${escHtml(app.cuisine_name || 'Especialidade não informada')} · ${escHtml(app.city)}${app.neighborhood ? ` · ${escHtml(app.neighborhood)}` : ''}</p>
+              </div>
+              <span class="approval-status ${st.cls}">${st.text}</span>
+            </div>
+            <p class="approval-meta"><strong>Endereço:</strong> ${escHtml(app.address)}${app.phone ? ` · <strong>Tel:</strong> ${escHtml(app.phone)}` : ''}</p>
+            ${app.description ? `<p class="approval-meta">${escHtml(app.description)}</p>` : ''}
+            <div class="approval-applicant">
+              <strong>Solicitante:</strong> ${escHtml(app.applicant_name || '')} (${escHtml(app.applicant_email || '')})
+            </div>
+            ${app.status === 'pending' ? `
+              <div class="approval-actions">
+                <textarea data-app-notes placeholder="Observação ou motivo (obrigatório ao rejeitar)"></textarea>
+                <div class="approval-btns">
+                  <button type="button" class="button small" data-approve-app="${escHtml(app.id)}">Aprovar e criar restaurante</button>
+                  <button type="button" class="button ghost small danger" data-reject-app="${escHtml(app.id)}">Rejeitar solicitação</button>
+                </div>
+              </div>
+            ` : `
+              ${app.review_notes ? `<p class="approval-meta"><strong>Observação:</strong> ${escHtml(app.review_notes)}</p>` : ''}
+              ${app.approved_restaurant_id ? `<div><button type="button" class="button small secondary" data-open-approved-rest="${escHtml(app.approved_restaurant_id)}">Abrir restaurante no editor →</button></div>` : ''}
+            `}
+          </div>
+        </article>
+      `;
+    }).join('');
+  } catch (err) {
+    listEl.innerHTML = `<p class="help danger">${escHtml(err.message)}</p>`;
+  }
+}
+
+async function handleMasterAccountSync(account) {
+  const tabsBar = $('#masterTabsBar');
+  const isMaster = Boolean(account?.is_master);
+  const newBtn = $('#newRestaurant');
+  const newSmallBtn = $('#newRestaurantSmall');
+  if (newBtn) newBtn.hidden = !isMaster;
+  if (newSmallBtn) newSmallBtn.hidden = !isMaster;
+  if (tabsBar) tabsBar.hidden = !isMaster;
+  if (!isMaster) {
+    if ($('#restaurantsWorkspace')) $('#restaurantsWorkspace').hidden = false;
+    if ($('#masterApprovalsSection')) $('#masterApprovalsSection').hidden = true;
+    return;
+  }
+  const badge = $('#pendingAppsBadge');
+  const pendingCount = Number(account.pending_applications_count || 0);
+  if (badge) {
+    badge.textContent = String(pendingCount);
+    badge.hidden = pendingCount === 0;
+  }
+  if (window.location.hash === '#aprovacoes') activeMasterTab = 'approvals';
+  switchMasterTab(activeMasterTab);
+}
+
+$('#masterTabsBar')?.addEventListener('click', ev => {
+  const btn = ev.target.closest('[data-master-tab]');
+  if (btn) switchMasterTab(btn.dataset.masterTab);
+});
+
+$('#masterAppsFilter')?.addEventListener('change', loadMasterApplications);
+$('#refreshMasterAppsBtn')?.addEventListener('click', loadMasterApplications);
+
+$('#masterApprovalsList')?.addEventListener('click', async ev => {
+  const approveBtn = ev.target.closest('[data-approve-app]');
+  const rejectBtn = ev.target.closest('[data-reject-app]');
+  const openBtn = ev.target.closest('[data-open-approved-rest]');
+
+  if (openBtn) {
+    const restId = openBtn.dataset.openApprovedRest;
+    const res = await fetch(`/api/restaurants/${restId}`);
+    if (res.ok) {
+      loadProfile(await res.json());
+      await listRestaurants();
+      switchMasterTab('restaurants');
+    }
+    return;
+  }
+
+  if (approveBtn) {
+    const appId = approveBtn.dataset.approveApp;
+    const card = approveBtn.closest('.approval-card');
+    const notes = card?.querySelector('[data-app-notes]')?.value?.trim() || '';
+    approveBtn.disabled = true;
+    try {
+      const res = await fetch(`/api/admin/restaurant-applications/${appId}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ review_notes: notes })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Falha ao aprovar.');
+      notice('Solicitação aprovada! Restaurante criado e solicitante promovido a Dono.');
+      await loadMasterApplications();
+      await listRestaurants();
+      window.CustomerAuth?.refresh?.();
+    } catch (err) {
+      notice(err.message, true);
+      approveBtn.disabled = false;
+    }
+    return;
+  }
+
+  if (rejectBtn) {
+    const appId = rejectBtn.dataset.rejectApp;
+    const card = rejectBtn.closest('.approval-card');
+    const notes = card?.querySelector('[data-app-notes]')?.value?.trim() || '';
+    if (!notes) {
+      notice('Informe o motivo da rejeição no campo de observação.', true);
+      card?.querySelector('[data-app-notes]')?.focus();
+      return;
+    }
+    rejectBtn.disabled = true;
+    try {
+      const res = await fetch(`/api/admin/restaurant-applications/${appId}/reject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ review_notes: notes })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Falha ao rejeitar.');
+      notice('Solicitação rejeitada.');
+      await loadMasterApplications();
+      window.CustomerAuth?.refresh?.();
+    } catch (err) {
+      notice(err.message, true);
+      rejectBtn.disabled = false;
+    }
+  }
+});
+
+window.addEventListener('role-guard:authorized', ev => {
+  handleMasterAccountSync(ev.detail);
+  init();
+});
+
+window.addEventListener('customer-auth:changed', ev => {
+  if (ev.detail && (ev.detail.is_master || ev.detail.is_restaurant_manager)) {
+    handleMasterAccountSync(ev.detail);
+  }
+});
+
+const existingAcc = window.CustomerAuth?.getAccount?.();
+if (existingAcc && (existingAcc.is_master || existingAcc.is_restaurant_manager)) {
+  handleMasterAccountSync(existingAcc);
+  init();
+}

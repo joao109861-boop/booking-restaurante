@@ -143,6 +143,13 @@
     }
 
     const fullName = currentAccount.name || `${currentAccount.first_name} ${currentAccount.last_name}`.trim();
+    const roleTagMap = {
+      master: 'Master',
+      manager: 'Gestor / Dono',
+      staff: 'Equipe',
+      partner: 'Parceiro'
+    };
+    const roleTag = roleTagMap[currentAccount.access_level] || '';
     slot.innerHTML = `
       <button type="button" class="cust-avatar-pill" id="custAvatarToggle" aria-expanded="false">
         <span class="cust-avatar-circle">${escapeHtml(initials(currentAccount))}</span>
@@ -151,13 +158,14 @@
       <div class="cust-auth-menu" id="custAuthMenu" hidden>
         <div class="cust-auth-menu-head">
           <strong>${escapeHtml(fullName)}</strong>
-          <small>${escapeHtml(currentAccount.email)}</small>
+          <small>${escapeHtml(currentAccount.email)}${roleTag ? ` · ${escapeHtml(roleTag)}` : ''}</small>
         </div>
         <a href="/conta.html">Minha Conta</a>
         <a href="/conta.html#viagem">Home &amp; Modo Viagem</a>
         <a href="/conta.html#reservas">Minhas Reservas</a>
         ${currentAccount.supplier_id ? '<a href="/fornecedor-portal.html">Portal do Fornecedor</a>' : ''}
         ${currentAccount.courier_id ? '<a href="/entregador.html">Portal do Entregador</a>' : ''}
+        ${(currentAccount.is_master || currentAccount.is_restaurant_manager) ? '<a href="/index.html">Painel do Restaurante</a>' : ''}
         <button type="button" class="danger" id="custLogoutBtn">Sair</button>
       </div>
     `;

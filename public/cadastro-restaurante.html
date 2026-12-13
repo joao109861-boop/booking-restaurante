@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0F2A26">
+  <title>Cadastro de Restaurante — Booking Restaurantes</title>
+  <meta name="description" content="Solicite o cadastro do seu restaurante no Booking Restaurantes com confirmação em vídeo para aprovação Master.">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/customer-auth.css">
+  <link rel="stylesheet" href="/conta.css">
+  <link rel="stylesheet" href="/components/site-footer.css">
+  <link rel="stylesheet" href="/cadastro-restaurante.css">
+</head>
+<body class="account-page">
+  <header class="topbar">
+    <a class="brand" href="/principal.html">
+      <span class="brand-mark">⌖</span>
+      <span>Booking <small>RESTAURANTES</small></span>
+    </a>
+    <div class="topbar-actions" style="display:flex;gap:8px;align-items:center;">
+      <a href="/principal.html" class="button ghost small">← Voltar à busca</a>
+    </div>
+  </header>
+
+  <main class="account-main rest-app-grid">
+    <div id="appNotice" role="status" aria-live="polite"></div>
+
+    <div class="account-hero">
+      <div>
+        <p class="eyebrow">PARCEIRO RESTAURANTE</p>
+        <h1>Cadastre seu restaurante</h1>
+        <p class="help" style="margin:0">Envie os dados do estabelecimento e um <strong>vídeo obrigatório</strong> mostrando o local. Após análise e aprovação do usuário Master, você receberá acesso completo ao painel do seu restaurante.</p>
+      </div>
+      <div class="id-badges" id="appAccountBadges"></div>
+    </div>
+
+    <section id="myAppsSection" class="account-card" hidden>
+      <h2>Minhas solicitações enviadas</h2>
+      <p class="help">Acompanhe o status de avaliação pelo Master.</p>
+      <div id="myAppsList" class="my-apps-list"></div>
+    </section>
+
+    <section class="account-card">
+      <h2 id="appFormHeading">Nova solicitação de cadastro</h2>
+      <div id="loggedAccountBanner" class="rest-app-banner" hidden>
+        <span>Solicitando com a conta: <strong id="loggedAccountText"></strong></span>
+      </div>
+
+      <form id="restApplicationForm" class="account-form-grid">
+        <div id="appAccountFields" class="account-form-grid">
+          <div class="rest-app-banner">
+            <span>Crie sua conta de responsável ou entre se já tiver cadastro.</span>
+            <button type="button" class="button ghost small" id="appOpenLoginBtn" style="color:var(--forest);border-color:var(--forest);">Já tenho conta · Entrar</button>
+          </div>
+          <div class="account-row-2">
+            <label>Nome do responsável *
+              <input type="text" id="appFirstName" required autocomplete="given-name" placeholder="João">
+            </label>
+            <label>Sobrenome *
+              <input type="text" id="appLastName" required autocomplete="family-name" placeholder="Silva">
+            </label>
+          </div>
+          <div class="account-row-2">
+            <label>E-mail do responsável *
+              <input type="email" id="appEmail" required autocomplete="email" placeholder="contato@restaurante.com">
+            </label>
+            <label>Senha (mínimo 8 caracteres) *
+              <input type="password" id="appPassword" minlength="8" required autocomplete="new-password" placeholder="••••••••">
+            </label>
+          </div>
+        </div>
+
+        <div class="account-row-2">
+          <label>Nome do restaurante *
+            <input type="text" id="appRestName" required placeholder="Ex.: Cantina da Serra">
+          </label>
+          <label>Razão social (opcional)
+            <input type="text" id="appLegalName" placeholder="Ex.: Cantina da Serra Ltda.">
+          </label>
+        </div>
+
+        <div class="account-row-2">
+          <label>Especialidade principal
+            <select id="appCuisine">
+              <option value="">Selecione...</option>
+            </select>
+          </label>
+          <label>Telefone / WhatsApp *
+            <input type="tel" id="appPhone" required placeholder="+595981000000">
+          </label>
+        </div>
+
+        <div class="account-row-2">
+          <label>Cidade *
+            <input type="text" id="appCity" required placeholder="Ex.: Assunção">
+          </label>
+          <label>Bairro
+            <input type="text" id="appNeighborhood" placeholder="Ex.: Villa Morra">
+          </label>
+        </div>
+
+        <label>Endereço completo *
+          <input type="text" id="appAddress" required placeholder="Rua, número e ponto de referência">
+        </label>
+
+        <label>Sobre o restaurante (opcional)
+          <textarea id="appDescription" rows="3" placeholder="Conte brevemente sobre o ambiente, proposta gastronômica e capacidade aproximada."></textarea>
+        </label>
+
+        <div id="videoUploadBox" class="video-upload-box">
+          <div class="video-upload-head">
+            <div>
+              <strong>Vídeo de confirmação da existência do local *</strong>
+              <p class="help" style="margin:4px 0 0">Grave um vídeo curto (5 a 15 segundos) mostrando a fachada e o ambiente interno. Formatos aceitos: MP4, WEBM ou MOV.</p>
+            </div>
+            <span class="video-required-tag">Obrigatório</span>
+          </div>
+          <input type="file" id="appVideoFile" accept="video/mp4,video/webm,video/quicktime" required>
+          <div id="videoPreviewWrap" class="video-preview-wrap" hidden>
+            <video id="appVideoPreview" controls preload="metadata"></video>
+            <div class="video-file-meta">
+              <span id="appVideoMeta"></span>
+              <button type="button" class="button ghost small" id="appVideoClear" style="color:var(--danger);border-color:var(--danger);">Remover vídeo</button>
+            </div>
+          </div>
+        </div>
+
+        <label id="appLgpdWrap" class="cust-check">
+          <input type="checkbox" id="appLgpd" required>
+          <span>Aceito os Termos de Uso e Política de Privacidade (LGPD) e confirmo que as informações e o vídeo do local são verdadeiros.</span>
+        </label>
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end;">
+          <a href="/principal.html" class="button ghost" style="color:var(--forest);border-color:var(--forest);text-decoration:none;display:inline-flex;align-items:center;">Cancelar</a>
+          <button type="submit" class="button" id="appSubmitBtn">Enviar solicitação para aprovação Master</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <footer id="siteFooter" class="site-footer" aria-label="Rodapé institucional"></footer>
+
+  <script src="/customer-auth.js"></script>
+  <script src="/components/site-footer.js" defer></script>
+  <script src="/cadastro-restaurante.js" type="module"></script>
+</body>
+</html>
