@@ -250,6 +250,15 @@ test('Níveis de usuário, Master (joao.tavoni@gmail.com), solicitações com v�
     assert.equal(principalHtml.includes('id="siteFooter"'), true);
     assert.equal(principalHtml.includes('/components/site-footer.js'), true);
 
+    const detalheHtml = await readFile(fileURLToPath(new URL('../public/detalhe.html', import.meta.url)), 'utf8');
+    assert.equal(detalheHtml.includes('id="backToSearch"'), false);
+    assert.equal(detalheHtml.includes('>Cadastro</a>'), false);
+    assert.equal(detalheHtml.includes('id="siteFooter"'), true);
+    assert.equal(detalheHtml.includes('/components/site-footer.css'), true);
+    assert.equal(detalheHtml.includes('/components/site-footer.js'), true);
+    assert.equal(detalheHtml.includes('id="floatingBackToSearch"'), true);
+    assert.equal(detalheHtml.includes('href="/principal.html"'), true);
+
     for (const page of ['index.html', 'pulse-operacao.html', 'fornecedores.html']) {
       const html = await readFile(fileURLToPath(new URL(`../public/${page}`, import.meta.url)), 'utf8');
       assert.equal(html.includes('data-required-role="manager"'), true, `${page} deve exigir manager`);
