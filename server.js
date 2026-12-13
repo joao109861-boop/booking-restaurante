@@ -378,6 +378,12 @@ async function seedAmenitiesAndResources(restaurantId) {
 
 
 async function seedDrinksAndInclusions(restaurantId) {
+  const [hasInclusions, hasBeverages] = await Promise.all([
+    db.prepare('SELECT 1 AS ok FROM inclusion_items WHERE restaurant_id=? LIMIT 1').get(restaurantId),
+    db.prepare('SELECT 1 AS ok FROM products WHERE restaurant_id=? AND is_beverage=1 LIMIT 1').get(restaurantId)
+  ]);
+  if (hasInclusions && hasBeverages) return;
+
   // 1. Cadastra inclusion_items padrão do restaurante
   const existingInclusions = await db.prepare('SELECT id, name FROM inclusion_items WHERE restaurant_id=?').all(restaurantId);
   const inclusionMap = new Map();
@@ -387,12 +393,12 @@ async function seedDrinksAndInclusions(restaurantId) {
 
   for (const inc of defaultInclusionItems) {
     if (!inclusionMap.has(inc.name)) {
-      const id = randomUUID();
       await db.prepare(`
-        INSERT INTO inclusion_items (id, restaurant_id, name, price_pyg, applies_to, active, sort_order)
+        INSERT OR IGNORE INTO inclusion_items (id, restaurant_id, name, price_pyg, applies_to, active, sort_order)
         VALUES (?, ?, ?, ?, ?, 1, ?)
-      `).run(id, restaurantId, inc.name, inc.price_pyg, inc.applies_to, inc.sort_order);
-      inclusionMap.set(inc.name, id);
+      `).run(randomUUID(), restaurantId, inc.name, inc.price_pyg, inc.applies_to, inc.sort_order);
+      const savedInc = await db.prepare('SELECT id FROM inclusion_items WHERE restaurant_id=? AND name=?').get(restaurantId, inc.name);
+      if (savedInc?.id) inclusionMap.set(inc.name, savedInc.id);
     }
   }
 
@@ -407,13 +413,15 @@ async function seedDrinksAndInclusions(restaurantId) {
   for (const catData of drinksCategoriesData) {
     let catId = categoryMap.get(catData.category);
     if (!catId) {
-      catId = randomUUID();
       await db.prepare(`
-        INSERT INTO product_categories (id, restaurant_id, name, sort_order, active)
+        INSERT OR IGNORE INTO product_categories (id, restaurant_id, name, sort_order, active)
         VALUES (?, ?, ?, ?, 1)
-      `).run(catId, restaurantId, catData.category, catSort++);
-      categoryMap.set(catData.category, catId);
+      `).run(randomUUID(), restaurantId, catData.category, catSort++);
+      const savedCat = await db.prepare('SELECT id FROM product_categories WHERE restaurant_id=? AND name=?').get(restaurantId, catData.category);
+      catId = savedCat?.id;
+      if (catId) categoryMap.set(catData.category, catId);
     }
+    if (!catId) continue;
 
     for (const typeGroup of catData.types) {
       for (const item of typeGroup.items) {
@@ -421,15 +429,20 @@ async function seedDrinksAndInclusions(restaurantId) {
         let prodId = prod?.id;
         if (!prodId) {
           prodId = randomUUID();
-          await db.prepare(`
-            INSERT INTO products (id, restaurant_id, category_id, name, description, price, currency_code, preparation_time_target_min, availability_status, active, sales_count, allows_inclusions, is_beverage, beverage_type)
+          const ins = await db.prepare(`
+            INSERT OR IGNORE INTO products (id, restaurant_id, category_id, name, description, price, currency_code, preparation_time_target_min, availability_status, active, sales_count, allows_inclusions, is_beverage, beverage_type)
             VALUES (?, ?, ?, ?, ?, ?, 'PYG', 5, 'available', 1, 0, ?, 1, ?)
           `).run(prodId, restaurantId, catId, item.name, item.desc, item.price, item.allows_inclusions ? 1 : 0, typeGroup.type);
+          if (!ins?.changes) {
+            prod = await db.prepare('SELECT id FROM products WHERE restaurant_id=? AND name=?').get(restaurantId, item.name);
+            prodId = prod?.id;
+          }
         } else {
           await db.prepare(`
             UPDATE products SET allows_inclusions=?, is_beverage=1, beverage_type=? WHERE id=?
           `).run(item.allows_inclusions ? 1 : 0, typeGroup.type, prodId);
         }
+        if (!prodId) continue;
 
         // Vincula as inclusões padrão
         if (item.allows_inclusions && Array.isArray(item.inclusions)) {
@@ -600,26 +613,33 @@ async function importPizzaCatalogForRestaurant(restaurantId) {
       const categoryIds=new Map();
       for (const name of [...new Set(products.map(product=>product.category))]) {
         let category=await db.prepare('SELECT id FROM product_categories WHERE restaurant_id=? AND name=?').get(restaurantId,name);
-        if (!category) { const id=randomUUID(); await db.prepare('INSERT INTO product_categories (id,restaurant_id,name,sort_order,active) VALUES (?,?,?,?,1)').run(id,restaurantId,name,categoryIds.size+1); category={id}; }
-        categoryIds.set(name,category.id);
+        if (!category) {
+          await db.prepare('INSERT OR IGNORE INTO product_categories (id,restaurant_id,name,sort_order,active) VALUES (?,?,?,?,1)').run(randomUUID(),restaurantId,name,categoryIds.size+1);
+          category=await db.prepare('SELECT id FROM product_categories WHERE restaurant_id=? AND name=?').get(restaurantId,name);
+        }
+        if (category?.id) categoryIds.set(name,category.id);
       }
       for (const product of products) {
         const existing=await db.prepare('SELECT id FROM products WHERE restaurant_id=? AND name=?').get(restaurantId,product.name);
-        if (!existing) await db.prepare('INSERT INTO products (id,restaurant_id,category_id,name,description,price,currency_code,availability_status,active) VALUES (?,?,?,?,?,0,\'PYG\',\'available\',1)').run(randomUUID(),restaurantId,categoryIds.get(product.category),product.name,product.description);
+        if (!existing) await db.prepare('INSERT OR IGNORE INTO products (id,restaurant_id,category_id,name,description,price,currency_code,availability_status,active) VALUES (?,?,?,?,?,0,\'PYG\',\'available\',1)').run(randomUUID(),restaurantId,categoryIds.get(product.category),product.name,product.description);
         for (const rawName of (product.ingredients_text||'').split(',').map(value=>value.trim()).filter(Boolean)) {
           const ingredient=await db.prepare('SELECT id FROM ingredients WHERE restaurant_id=? AND lower(name)=lower(?)').get(restaurantId,rawName);
-          if (!ingredient) await db.prepare('INSERT INTO ingredients (id,restaurant_id,name,unit,active,notes) VALUES (?,?,?,?,1,?)').run(randomUUID(),restaurantId,rawName,'un','Importado do catálogo de pizzas. Custo e vínculo com ficha técnica aguardam revisão.');
+          if (!ingredient) await db.prepare('INSERT OR IGNORE INTO ingredients (id,restaurant_id,name,unit,active,notes) VALUES (?,?,?,?,1,?)').run(randomUUID(),restaurantId,rawName,'un','Importado do catálogo de pizzas. Custo e vínculo com ficha técnica aguardam revisão.');
         }
       }
       for (const [productCategory,categoryId] of categoryIds) for (const optionCategory of [...new Set(options.map(option=>option.category))]) {
         let group=await db.prepare('SELECT id FROM product_option_groups WHERE restaurant_id=? AND category_id=? AND name=?').get(restaurantId,categoryId,optionCategory);
-        if (!group) { const id=randomUUID(); await db.prepare('INSERT INTO product_option_groups (id,restaurant_id,category_id,name,required,sort_order) VALUES (?,?,?,?,0,?)').run(id,restaurantId,categoryId,optionCategory,[...new Set(options.map(option=>option.category))].indexOf(optionCategory)); group={id}; }
+        if (!group) {
+          await db.prepare('INSERT OR IGNORE INTO product_option_groups (id,restaurant_id,category_id,name,required,sort_order) VALUES (?,?,?,?,0,?)').run(randomUUID(),restaurantId,categoryId,optionCategory,[...new Set(options.map(option=>option.category))].indexOf(optionCategory));
+          group=await db.prepare('SELECT id FROM product_option_groups WHERE restaurant_id=? AND category_id=? AND name=?').get(restaurantId,categoryId,optionCategory);
+        }
+        if (!group?.id) continue;
         for (const option of options.filter(item=>item.category===optionCategory)) {
           const found=await db.prepare('SELECT id FROM product_option_values WHERE group_id=? AND name=?').get(group.id,option.name);
-          if (!found) await db.prepare('INSERT INTO product_option_values (id,group_id,name,description,price_delta_pyg,sort_order,active) VALUES (?,?,?,?,0,?,1)').run(randomUUID(),group.id,option.name,option.description||option.format||null,option.sort_order);
+          if (!found) await db.prepare('INSERT OR IGNORE INTO product_option_values (id,group_id,name,description,price_delta_pyg,sort_order,active) VALUES (?,?,?,?,0,?,1)').run(randomUUID(),group.id,option.name,option.description||option.format||null,option.sort_order);
         }
       }
-      await db.prepare("INSERT INTO restaurant_catalog_imports (restaurant_id,catalog_code) VALUES (?, 'pizza-completo-v1')").run(restaurantId);
+      await db.prepare("INSERT OR IGNORE INTO restaurant_catalog_imports (restaurant_id,catalog_code) VALUES (?, 'pizza-completo-v1')").run(restaurantId);
     });
   };
   await save(); await enrichImportedPizzaIngredients(restaurantId); return true;
