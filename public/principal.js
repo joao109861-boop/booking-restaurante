@@ -106,27 +106,32 @@ function formatCurrency(price) {
 }
 
 function dishItemMarkup(dish, restaurantSlug) {
+  const safeName = escapeHtml(dish.name);
   const thumb = dish.image_url
-    ? `<div class="dish-thumb"><img src="${dish.image_url}" alt="${dish.name}"></div>`
+    ? `<div class="dish-thumb"><img src="${escapeHtml(dish.image_url)}" alt="${safeName}"></div>`
     : `<div class="dish-thumb">🍽️</div>`;
   const isPopular = dish.sales_count && Number(dish.sales_count) > 0;
   const popularBadge = isPopular ? `<span class="dish-badge-popular">🔥 Mais pedido</span>` : '';
-  const desc = dish.description ? `<p class="dish-desc">${dish.description}</p>` : '';
-  const category = dish.category_name ? `<span class="dish-category">${dish.category_name}</span>` : '';
+  const isPriceLocked = Boolean(dish.price_hidden || dish.price === undefined || dish.price === null);
+  const desc = !isPriceLocked && dish.description ? `<p class="dish-desc">${escapeHtml(dish.description)}</p>` : '';
+  const category = dish.category_name ? `<span class="dish-category">${escapeHtml(dish.category_name)}</span>` : '';
+  const priceMarkup = isPriceLocked
+    ? `<span class="menu-price-locked-pill dish-price-locked">🔒 Preço na reserva / mesa</span>`
+    : `<span class="dish-price">${formatCurrency(dish.price)}</span>`;
 
   return `
     <article class="dish-item">
       ${thumb}
       <div class="dish-details">
         <div class="dish-title-row">
-          <h4 class="dish-name" title="${dish.name}">${dish.name}</h4>
+          <h4 class="dish-name" title="${safeName}">${safeName}</h4>
           ${popularBadge}
         </div>
         ${category}
         ${desc}
         <div class="dish-price-row">
-          <span class="dish-price">${formatCurrency(dish.price)}</span>
-          <a href="/detalhe.html?slug=${encodeURIComponent(restaurantSlug)}" class="button small secondary dish-action">Pedir / Detalhes</a>
+          ${priceMarkup}
+          <a href="/detalhe.html?slug=${encodeURIComponent(restaurantSlug)}" class="button small secondary dish-action">Ver detalhes</a>
         </div>
       </div>
     </article>

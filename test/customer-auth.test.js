@@ -124,6 +124,18 @@ test('Área de Clientes: user_id, perfis por papel, visibilidade de cardápio, r
 
     // 4. Visibilidade do cardápio
     // 4a. Vitrine pública padrão (sem preços nem descrição/ingredientes)
+    const pubList = await callApi('GET', '/api/public/restaurants');
+    assert.equal(pubList.status, 200);
+    const pubListRest = pubList.json.restaurants.find(r => r.id === restId);
+    assert.ok(pubListRest, 'Restaurante deve aparecer na listagem pública');
+    assert.equal(pubListRest.menu_price_visibility, 'table_only');
+    assert.ok(pubListRest.matched_dishes.length > 0);
+    assert.equal(pubListRest.matched_dishes[0].name, 'Bife Especial');
+    assert.equal(pubListRest.matched_dishes[0].price, undefined);
+    assert.equal(pubListRest.matched_dishes[0].currency_code, undefined);
+    assert.equal(pubListRest.matched_dishes[0].description, undefined);
+    assert.equal(pubListRest.matched_dishes[0].price_hidden, true);
+
     const pubDetail = await callApi('GET', `/api/public/restaurants/${slug}`);
     assert.equal(pubDetail.status, 200);
     assert.equal(pubDetail.json.menu_price_visibility, 'table_only');

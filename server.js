@@ -35,7 +35,7 @@ import {
   normalizePhone,
   refreshReservationMetrics
 } from './lib/customers/auth.js';
-import { toBasicMenu, toPreReservationMenu } from './lib/customers/menu-visibility.js';
+import { toBasicDishList, toBasicMenu, toPreReservationMenu } from './lib/customers/menu-visibility.js';
 import { notifyCustomer } from './lib/customers/notify.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -898,8 +898,9 @@ async function publicRestaurants(params) {
       cover_url: cover?.media_url || null,
       open_now: isOpenNow(hours, timezone),
       distance_km: dist !== null ? Math.round(dist * 10) / 10 : null,
-      matched_dishes: displayedProducts,
+      matched_dishes: toBasicDishList(displayedProducts),
       matched_dish_count: text ? matchedProducts.length : 0,
+      menu_price_visibility: 'table_only',
       has_query_match: !text || nameOrCuisineMatches || matchedProducts.length > 0,
       pulse
     };

@@ -96,8 +96,9 @@ body.discover main{padding-bottom:110px}
 .dish-badge-popular{font-size:11px;font-weight:750;color:#c45000;background:#fff1e5;border:1px solid #ffcca3;border-radius:6px;padding:2px 6px;white-space:nowrap;flex-shrink:0}
 .dish-category{font-size:11.5px;color:var(--muted);font-weight:600}
 .dish-desc{font-size:12px;color:#635f59;line-height:1.35;margin:2px 0 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.dish-price-row{display:flex;justify-content:space-between;align-items:center;margin-top:4px}
+.dish-price-row{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:4px}
 .dish-price{font-weight:800;font-size:14.5px;color:var(--copper)}
+.dish-price-locked{margin-top:0;font-size:11.5px;padding:3px 9px}
 .dish-action{min-height:30px;font-size:12px;padding:0 10px;border-radius:999px;text-decoration:none;display:inline-flex;align-items:center}
 
 /* Bottom Sheet for Mobile */
