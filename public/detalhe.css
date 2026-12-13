@@ -614,3 +614,47 @@
 .pulse-sim-form label{font-size:11.5px;font-weight:700;color:var(--graphite)}
 .pulse-sim-form input,.pulse-sim-form select{font-size:13px;min-height:38px;padding:6px 8px;margin-top:4px}
 @media(max-width:800px){.pulse-detail-grid{grid-template-columns:1fr}.pulse-sim-form{grid-template-columns:1fr}}
+
+/* Botão flutuante "Voltar" à direita */
+.floating-back-btn{
+  position:fixed;
+  right:20px;
+  bottom:16px;
+  z-index:7;
+  min-height:54px;
+  padding:0 20px;
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  border-radius:999px;
+  background:var(--forest,#0F2A26);
+  color:#fff;
+  border:1px solid rgba(255,255,255,.14);
+  box-shadow:0 10px 28px rgba(15,42,38,.24);
+  text-decoration:none;
+  font:700 13.5px/1 Inter,Arial,sans-serif;
+  transition:transform .15s,background .15s,border-color .15s;
+}
+.floating-back-btn svg{
+  width:20px;
+  height:20px;
+  fill:none;
+  stroke:var(--copper,#E67E22);
+  stroke-width:2;
+  stroke-linecap:round;
+  stroke-linejoin:round;
+  flex:0 0 auto;
+}
+.floating-back-btn:hover{
+  background:#163b35;
+  border-color:var(--copper,#E67E22);
+  transform:translateY(-2px);
+}
+@media(max-width:999px){
+  .floating-back-btn{
+    right:14px;
+    bottom:calc(74px + env(safe-area-inset-bottom, 0px));
+    min-height:46px;
+    padding:0 16px;
+  }
+}
