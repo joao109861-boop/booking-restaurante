@@ -15,7 +15,8 @@ import { checkRateLimit, forwardGeocodeWithCache, reverseGeocodeWithCache, valid
 import { DEPOSIT_PAYMENT_METHODS } from './lib/payments/provider.js';
 import { MockPaymentProvider } from './lib/payments/mock-provider.js';
 import { WhatsAppCloudProvider, extractWhatsAppButtonDecisions } from './lib/notifications/whatsapp-provider.js';
-import { initAnalyticsSchema, seedRestaurantBiDefaults } from './lib/analytics/schema.js';
+import { hashPassword, initAnalyticsSchema, seedRestaurantBiDefaults } from './lib/analytics/schema.js';
+import { logBiAudit } from './lib/analytics/auth.js';
 import { handleAnalyticsRequest } from './lib/analytics/router.js';
 import { recordOperationalEvent } from './lib/analytics/events.js';
 import {
@@ -33,15 +34,19 @@ import { handleCustomerRequest } from './lib/customers/router.js';
 import {
   AccountError,
   buildAccountCookie,
+  computeAccessProfile,
   createAccountSession,
   createCustomerProfile,
   getAuthenticatedAccount,
+  isMasterEmail,
   loadAccountById,
+  normalizeEmail,
   normalizePhone,
   refreshReservationMetrics,
-  registerAccount
+  registerAccount,
+  validatePassword
 } from './lib/customers/auth.js';
-import { toBasicDishList, toBasicMenu, toPreReservationMenu } from './lib/customers/menu-visibility.js';
+import { toBasicDishList, toBasicMenu, toPreReservationMenu, toReservationGuestMenu } from './lib/customers/menu-visibility.js';
 import { notifyCustomer } from './lib/customers/notify.js';
 import {
   DEFAULT_NO_SHOW_POLICY,
@@ -1116,7 +1121,7 @@ async function publicRestaurants(params) {
 async function buildMenuForRestaurant(restaurantId) {
   const [categories, products, images, productInclusionRows] = await Promise.all([
     db.prepare('SELECT id,name,sort_order FROM product_categories WHERE restaurant_id=? AND active=1 ORDER BY sort_order,name').all(restaurantId),
-    db.prepare('SELECT id,category_id,name,description,price,currency_code,sales_count,availability_status,allows_inclusions,is_beverage,beverage_type FROM products WHERE restaurant_id=? AND active=1 ORDER BY sales_count DESC, name').all(restaurantId),
+    db.prepare('SELECT id,category_id,name,description,price,currency_code,sales_count,availability_status,allows_inclusions,is_beverage,beverage_type,preparation_time_target_min,prep_time_calibrated_min FROM products WHERE restaurant_id=? AND active=1 ORDER BY sales_count DESC, name').all(restaurantId),
     db.prepare(`
       SELECT id, product_id,
              CASE WHEN substr(image_url, 1, 5) = 'data:' THEN NULL ELSE image_url END AS direct_url,
@@ -1146,11 +1151,13 @@ async function buildMenuForRestaurant(restaurantId) {
     });
   }
 
-  const primaryImageByProduct = new Map();
+  const imagesByProduct = new Map();
   for (const image of images) {
-    if (primaryImageByProduct.has(image.product_id)) continue;
     const resolvedUrl = image.is_data_url ? `/api/public/product-images/${image.id}` : image.direct_url;
-    if (resolvedUrl) primaryImageByProduct.set(image.product_id, resolvedUrl);
+    if (!resolvedUrl) continue;
+    if (!imagesByProduct.has(image.product_id)) imagesByProduct.set(image.product_id, []);
+    const list = imagesByProduct.get(image.product_id);
+    if (!list.includes(resolvedUrl)) list.push(resolvedUrl);
   }
 
   return categories.map(category => {
@@ -1160,20 +1167,28 @@ async function buildMenuForRestaurant(restaurantId) {
       name: category.name,
       sort_order: Number(category.sort_order ?? 0),
       is_beverage: Boolean(catProducts.some(p => p.is_beverage)),
-      products: catProducts.map(product => ({
-        id: product.id,
-        name: product.name,
-        description: product.description,
-        price: product.price,
-        currency_code: product.currency_code,
-        sales_count: product.sales_count,
-        available: product.availability_status === 'available',
-        allows_inclusions: Boolean(product.allows_inclusions),
-        is_beverage: Boolean(product.is_beverage),
-        beverage_type: product.beverage_type || null,
-        inclusions: inclusionsByProduct.get(product.id) || [],
-        image_url: primaryImageByProduct.get(product.id) || null
-      }))
+      products: catProducts.map(product => {
+        const productImages = imagesByProduct.get(product.id) || [];
+        const rawPrep = product.prep_time_calibrated_min ?? product.preparation_time_target_min;
+        const prepNum = Number(rawPrep);
+        const preparationTimeMin = Number.isFinite(prepNum) && prepNum > 0 ? Math.round(prepNum) : null;
+        return {
+          id: product.id,
+          name: product.name,
+          description: product.description,
+          price: product.price,
+          currency_code: product.currency_code,
+          sales_count: product.sales_count,
+          available: product.availability_status === 'available',
+          allows_inclusions: Boolean(product.allows_inclusions),
+          is_beverage: Boolean(product.is_beverage),
+          beverage_type: product.beverage_type || null,
+          inclusions: inclusionsByProduct.get(product.id) || [],
+          image_url: productImages[0] || null,
+          images: productImages,
+          preparation_time_min: preparationTimeMin
+        };
+      })
     };
   }).filter(category => category.products.length);
 }
@@ -1185,7 +1200,9 @@ async function publicRestaurantDetail(slug, { menuMode = 'basic' } = {}) {
   const hours=await db.prepare('SELECT weekday,opens_at,closes_at,is_closed,notes FROM restaurant_hours WHERE restaurant_id=? ORDER BY weekday,opens_at').all(id);
   const {id:_id,timezone,...publicData}=r;
   const fullMenu = await buildMenuForRestaurant(id);
-  const visibleMenu = menuMode === 'pre_reservation' ? toPreReservationMenu(fullMenu) : toBasicMenu(fullMenu);
+  const visibleMenu = menuMode === 'pre_reservation'
+    ? toPreReservationMenu(fullMenu)
+    : (menuMode === 'reservation_guest' ? toReservationGuestMenu(fullMenu) : toBasicMenu(fullMenu));
 
   return {...publicData,
     id,
@@ -1268,6 +1285,41 @@ async function seedDefaultKdsStations(restaurantId) {
       }
     }
   }
+}
+
+function deriveItemStatusFromTasks(item, tasksForItem = []) {
+  const activeTasks = tasksForItem.filter(t => t.status !== 'cancelled');
+  if (!tasksForItem.length) return item.status || 'queued';
+  if (!activeTasks.length) return 'cancelled';
+  if (activeTasks.every(t => t.status === 'station_ready')) return 'station_ready';
+  if (activeTasks.some(t => t.status === 'preparing' || t.status === 'station_ready' || Number(t.quantity_completed || 0) > 0 || Boolean(t.started_at))) {
+    return 'preparing';
+  }
+  if (activeTasks.some(t => t.status === 'waiting_release') || item.course_status === 'held') {
+    return 'waiting_release';
+  }
+  return 'queued';
+}
+
+function deriveEffectiveOrderKitchenState(ord, tasks = []) {
+  if (ord.status === 'ready' || ord.status === 'delivered' || ord.status === 'cancelled') {
+    return { status: ord.status, kitchen_started_at: ord.kitchen_started_at || null };
+  }
+  const activeTasks = tasks.filter(t => t.status !== 'cancelled');
+  if (!activeTasks.length) {
+    return { status: ord.status, kitchen_started_at: ord.status === 'pending' ? null : (ord.kitchen_started_at || null) };
+  }
+  const startedTasks = activeTasks.filter(t =>
+    t.status === 'preparing' || t.status === 'station_ready' || Number(t.quantity_completed || 0) > 0 || Boolean(t.started_at)
+  );
+  if (!startedTasks.length) {
+    return { status: 'pending', kitchen_started_at: null };
+  }
+  const earliestTaskStartedAt = startedTasks.map(t => t.started_at).filter(Boolean).sort()[0] || null;
+  return {
+    status: 'preparing',
+    kitchen_started_at: ord.kitchen_started_at || earliestTaskStartedAt || null
+  };
 }
 
 async function dispatchKdsTasksForOrder(orderId) {
@@ -1608,7 +1660,7 @@ export async function handleRequest(req, res) { try {
     let menuMode = 'basic';
     if (u.searchParams.get('context') === 'reservation') {
       const account = await getAuthenticatedAccount(db, req);
-      if (account) menuMode = 'pre_reservation';
+      menuMode = account ? 'pre_reservation' : 'reservation_guest';
     }
     const detail=await publicRestaurantDetail(publicDetailMatch[1], { menuMode });
     return detail ? json(res,200,detail) : json(res,404,{error:'Restaurante não encontrado.'});
@@ -1824,6 +1876,410 @@ async function generateUniqueRestaurantSlug(name) {
     `).run(reviewNotes, acc.user_id, appId);
     const updated = await db.prepare('SELECT * FROM restaurant_applications WHERE id=?').get(appId);
     return json(res, 200, { ok: true, application: updated });
+  }
+
+  // ---------------------------------------------------------------- Gestão de Usuários Master (/api/admin/users)
+  async function loadAdminUsersData() {
+    const [usersRows, custRows, supRows, courRows, roleRows, sessionRows, restaurants] = await Promise.all([
+      db.prepare('SELECT id, name, first_name, last_name, email, phone, role_global, active, email_verified_at, created_at, updated_at FROM users ORDER BY created_at DESC, name ASC').all(),
+      db.prepare('SELECT id, user_id, phone_e164 FROM customer_profiles').all(),
+      db.prepare('SELECT id, user_id, company_name, status FROM supplier_profiles').all(),
+      db.prepare('SELECT id, user_id, vehicle_type, status FROM courier_profiles').all(),
+      db.prepare(`
+        SELECT r.id, r.user_id, r.restaurant_id, r.role, r.active, rest.name AS restaurant_name
+        FROM restaurant_user_roles r
+        JOIN restaurants rest ON rest.id = r.restaurant_id
+        WHERE r.active = 1
+        ORDER BY rest.name ASC
+      `).all(),
+      db.prepare("SELECT user_id, COUNT(*) AS active_sessions FROM auth_sessions WHERE expires_at > CURRENT_TIMESTAMP GROUP BY user_id").all(),
+      db.prepare('SELECT id, name, slug, status FROM restaurants ORDER BY name ASC').all()
+    ]);
+
+    const custByUser = new Map(custRows.map(c => [c.user_id, c]));
+    const supByUser = new Map(supRows.map(s => [s.user_id, s]));
+    const courByUser = new Map(courRows.map(c => [c.user_id, c]));
+    const rolesByUser = new Map();
+    for (const r of roleRows) {
+      if (!rolesByUser.has(r.user_id)) rolesByUser.set(r.user_id, []);
+      rolesByUser.get(r.user_id).push({
+        id: r.id,
+        restaurant_id: r.restaurant_id,
+        restaurant_name: r.restaurant_name,
+        role: r.role,
+        active: Boolean(r.active)
+      });
+    }
+    const sessionsByUser = new Map(sessionRows.map(s => [s.user_id, Number(s.active_sessions || 0)]));
+
+    const users = usersRows.map(u => {
+      const cust = custByUser.get(u.id) || null;
+      const sup = supByUser.get(u.id) || null;
+      const cour = courByUser.get(u.id) || null;
+      const restRoles = rolesByUser.get(u.id) || [];
+      const access = computeAccessProfile({
+        roleGlobal: u.role_global || 'user',
+        customerId: cust?.id || null,
+        supplierId: sup?.id || null,
+        courierId: cour?.id || null,
+        restaurantRoles: restRoles
+      });
+      const first = u.first_name || String(u.name || '').split(' ')[0] || '';
+      const last = u.last_name || String(u.name || '').split(' ').slice(1).join(' ');
+      return {
+        id: u.id,
+        name: u.name,
+        first_name: first,
+        last_name: last,
+        email: u.email,
+        phone: u.phone || cust?.phone_e164 || null,
+        role_global: u.role_global || 'user',
+        active: Boolean(u.active),
+        email_verified: Boolean(u.email_verified_at),
+        created_at: u.created_at,
+        updated_at: u.updated_at,
+        customer_id: cust?.id || null,
+        supplier_id: sup?.id || null,
+        courier_id: cour?.id || null,
+        supplier_info: sup ? { company_name: sup.company_name, status: sup.status } : null,
+        courier_info: cour ? { vehicle_type: cour.vehicle_type, status: cour.status } : null,
+        restaurant_roles: restRoles,
+        active_sessions_count: sessionsByUser.get(u.id) || 0,
+        is_protected_master: isMasterEmail(u.email),
+        ...access
+      };
+    });
+
+    const summary = {
+      total: users.length,
+      active: users.filter(u => u.active).length,
+      inactive: users.filter(u => !u.active).length,
+      masters: users.filter(u => u.access_level === 'master').length,
+      managers: users.filter(u => u.access_level === 'manager').length,
+      staff: users.filter(u => u.access_level === 'staff').length,
+      partners: users.filter(u => u.access_level === 'partner').length,
+      customers: users.filter(u => u.access_level === 'customer').length
+    };
+
+    return { users, restaurants, summary };
+  }
+
+  async function loadAdminUserById(userId) {
+    const { users } = await loadAdminUsersData();
+    return users.find(u => u.id === userId) || null;
+  }
+
+  if (u.pathname === '/api/admin/users' && req.method === 'GET') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    if (!acc.is_master) return json(res, 403, { error: 'Acesso exclusivo do usuário Master.' });
+
+    const { users, restaurants, summary } = await loadAdminUsersData();
+    const q = slugify(u.searchParams.get('q') || '');
+    const level = (u.searchParams.get('level') || 'all').toLowerCase();
+    const status = (u.searchParams.get('status') || 'all').toLowerCase();
+
+    const filtered = users.filter(usr => {
+      if (status === 'active' && !usr.active) return false;
+      if (status === 'inactive' && usr.active) return false;
+      if (level !== 'all' && usr.access_level !== level) return false;
+      if (q) {
+        const hay = slugify(`${usr.name || ''} ${usr.email || ''} ${usr.phone || ''} ${usr.restaurant_roles.map(r => r.restaurant_name).join(' ')}`);
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    return json(res, 200, { users: filtered, restaurants, summary });
+  }
+
+  if (u.pathname === '/api/admin/users' && req.method === 'POST') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    if (!acc.is_master) return json(res, 403, { error: 'Acesso exclusivo do usuário Master.' });
+
+    const payload = await body(req).catch(() => ({}));
+    const firstName = String(payload?.first_name || '').trim().replace(/\s+/g, ' ');
+    const lastName = String(payload?.last_name || '').trim().replace(/\s+/g, ' ');
+    const email = normalizeEmail(payload?.email);
+    const password = String(payload?.password || '');
+    const rawPhone = String(payload?.phone || '').trim();
+    const roleGlobal = payload?.role_global === 'platform_admin' ? 'platform_admin' : 'user';
+    const isActive = payload?.active === false ? 0 : 1;
+
+    if (!firstName) return json(res, 400, { error: 'Nome é obrigatório.' });
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return json(res, 400, { error: 'E-mail inválido.' });
+    try { validatePassword(password); } catch (err) { return json(res, err.status || 400, { error: err.message }); }
+
+    let phoneNormalized = null;
+    if (rawPhone) {
+      phoneNormalized = normalizePhone(rawPhone);
+      if (!phoneNormalized) return json(res, 400, { error: 'Telefone inválido. Informe com DDI e DDD (8 a 15 dígitos).' });
+    }
+
+    const existing = await db.prepare('SELECT id FROM users WHERE lower(email)=?').get(email);
+    if (existing) return json(res, 409, { error: 'Já existe uma conta cadastrada com este e-mail.' });
+
+    const incomingRoles = Array.isArray(payload?.restaurant_roles) ? payload.restaurant_roles : [];
+    const allowedRestRoles = new Set(['owner', 'manager', 'financial', 'waiter']);
+    const dedupRoles = new Map();
+    for (const item of incomingRoles) {
+      if (!item || !item.restaurant_id || !allowedRestRoles.has(item.role)) continue;
+      dedupRoles.set(String(item.restaurant_id), item.role);
+    }
+    for (const restId of dedupRoles.keys()) {
+      const restRow = await db.prepare('SELECT id FROM restaurants WHERE id=?').get(restId);
+      if (!restRow) return json(res, 400, { error: `Restaurante não encontrado: ${restId}` });
+    }
+
+    const userId = randomUUID();
+    const fullName = [firstName, lastName].filter(Boolean).join(' ');
+    const effectiveRoleGlobal = isMasterEmail(email) ? 'platform_admin' : roleGlobal;
+
+    await db.prepare(`
+      INSERT INTO users (id, name, first_name, last_name, email, phone, password_hash, role_global, active)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(userId, fullName, firstName, lastName || null, email, phoneNormalized, hashPassword(password), effectiveRoleGlobal, isActive);
+
+    const customerId = await createCustomerProfile(db, userId, { marketingOptIn: false });
+    if (phoneNormalized) {
+      await db.prepare('UPDATE customer_profiles SET phone_e164=?, updated_at=CURRENT_TIMESTAMP WHERE id=?').run(phoneNormalized, customerId);
+    }
+
+    for (const [restId, role] of dedupRoles.entries()) {
+      await db.prepare(`
+        INSERT INTO restaurant_user_roles (id, user_id, restaurant_id, role, active)
+        VALUES (?, ?, ?, ?, 1)
+      `).run(randomUUID(), userId, restId, role);
+    }
+
+    await logBiAudit(db, {
+      userId: acc.user_id,
+      action: 'master_create_user',
+      resource: 'users',
+      details: { created_user_id: userId, email, role_global: effectiveRoleGlobal }
+    });
+
+    const user = await loadAdminUserById(userId);
+    return json(res, 201, { user });
+  }
+
+  const adminUserMatch = u.pathname.match(/^\/api\/admin\/users\/([\w-]+)$/);
+  if (adminUserMatch && req.method === 'PATCH') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    if (!acc.is_master) return json(res, 403, { error: 'Acesso exclusivo do usuário Master.' });
+
+    const targetId = adminUserMatch[1];
+    const target = await db.prepare('SELECT id, name, first_name, last_name, email, phone, role_global, active FROM users WHERE id=?').get(targetId);
+    if (!target) return json(res, 404, { error: 'Usuário não encontrado.' });
+
+    const payload = await body(req).catch(() => ({}));
+    const nextActive = payload.active !== undefined ? Boolean(payload.active) : Boolean(target.active);
+    const nextRoleGlobal = payload.role_global !== undefined
+      ? (payload.role_global === 'platform_admin' ? 'platform_admin' : 'user')
+      : (target.role_global || 'user');
+
+    if (target.id === acc.user_id && (!nextActive || nextRoleGlobal !== 'platform_admin')) {
+      return json(res, 400, { error: 'Você não pode desativar ou remover o nível Master da sua própria conta.' });
+    }
+    if (isMasterEmail(target.email) && (!nextActive || nextRoleGlobal !== 'platform_admin')) {
+      return json(res, 400, { error: 'A conta Master principal não pode ser desativada ou rebaixada.' });
+    }
+    if (target.role_global === 'platform_admin' && (!nextActive || nextRoleGlobal !== 'platform_admin')) {
+      const otherMasters = await db.prepare("SELECT COUNT(*) AS c FROM users WHERE role_global='platform_admin' AND active=1 AND id <> ?").get(target.id);
+      if (Number(otherMasters?.c || 0) === 0) {
+        return json(res, 400, { error: 'É necessário manter pelo menos um usuário Master ativo.' });
+      }
+    }
+
+    const firstName = payload.first_name !== undefined
+      ? String(payload.first_name || '').trim().replace(/\s+/g, ' ')
+      : (target.first_name || String(target.name || '').split(' ')[0] || '');
+    const lastName = payload.last_name !== undefined
+      ? String(payload.last_name || '').trim().replace(/\s+/g, ' ')
+      : (target.last_name || String(target.name || '').split(' ').slice(1).join(' '));
+    if (!firstName) return json(res, 400, { error: 'Nome é obrigatório.' });
+
+    let nextPhone = target.phone;
+    if (payload.phone !== undefined) {
+      const rawPhone = String(payload.phone || '').trim();
+      if (!rawPhone) {
+        nextPhone = null;
+      } else {
+        const normalized = normalizePhone(rawPhone);
+        if (!normalized) return json(res, 400, { error: 'Telefone inválido. Informe com DDI e DDD (8 a 15 dígitos).' });
+        nextPhone = normalized;
+      }
+    }
+
+    const fullName = [firstName, lastName].filter(Boolean).join(' ');
+    await db.prepare(`
+      UPDATE users
+      SET name=?, first_name=?, last_name=?, phone=?, active=?, role_global=?, updated_at=CURRENT_TIMESTAMP
+      WHERE id=?
+    `).run(fullName, firstName, lastName || null, nextPhone, nextActive ? 1 : 0, nextRoleGlobal, target.id);
+
+    if (payload.phone !== undefined) {
+      await db.prepare('UPDATE customer_profiles SET phone_e164=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?').run(nextPhone, target.id);
+    }
+    if (!nextActive) {
+      await db.prepare('DELETE FROM auth_sessions WHERE user_id=?').run(target.id);
+    }
+
+    await logBiAudit(db, {
+      userId: acc.user_id,
+      action: 'master_update_user',
+      resource: 'users',
+      details: { target_user_id: target.id, active: nextActive, role_global: nextRoleGlobal }
+    });
+
+    const user = await loadAdminUserById(target.id);
+    return json(res, 200, { user });
+  }
+
+  if (adminUserMatch && req.method === 'DELETE') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    if (!acc.is_master) return json(res, 403, { error: 'Acesso exclusivo do usuário Master.' });
+
+    const targetId = adminUserMatch[1];
+    const target = await db.prepare('SELECT id, email, role_global FROM users WHERE id=?').get(targetId);
+    if (!target) return json(res, 404, { error: 'Usuário não encontrado.' });
+
+    if (target.id === acc.user_id) {
+      return json(res, 400, { error: 'Você não pode excluir sua própria conta Master.' });
+    }
+    if (isMasterEmail(target.email)) {
+      return json(res, 400, { error: 'A conta Master principal não pode ser excluída.' });
+    }
+    if (target.role_global === 'platform_admin') {
+      const otherMasters = await db.prepare("SELECT COUNT(*) AS c FROM users WHERE role_global='platform_admin' AND active=1 AND id <> ?").get(target.id);
+      if (Number(otherMasters?.c || 0) === 0) {
+        return json(res, 400, { error: 'Não é possível excluir o único usuário Master ativo.' });
+      }
+    }
+
+    await db.transaction(async () => {
+      await db.prepare('UPDATE reservations SET customer_id=NULL WHERE customer_id IN (SELECT id FROM customer_profiles WHERE user_id=?)').run(target.id);
+      await db.prepare('DELETE FROM auth_sessions WHERE user_id=?').run(target.id);
+      await db.prepare('DELETE FROM users WHERE id=?').run(target.id);
+    });
+
+    await logBiAudit(db, {
+      userId: acc.user_id,
+      action: 'master_delete_user',
+      resource: 'users',
+      details: { deleted_user_id: target.id, deleted_email: target.email }
+    });
+
+    return json(res, 200, { ok: true, deleted_id: target.id });
+  }
+
+  const adminUserRolesMatch = u.pathname.match(/^\/api\/admin\/users\/([\w-]+)\/restaurant-roles$/);
+  if (adminUserRolesMatch && req.method === 'PUT') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    if (!acc.is_master) return json(res, 403, { error: 'Acesso exclusivo do usuário Master.' });
+
+    const targetId = adminUserRolesMatch[1];
+    const target = await db.prepare('SELECT id FROM users WHERE id=?').get(targetId);
+    if (!target) return json(res, 404, { error: 'Usuário não encontrado.' });
+
+    const payload = await body(req).catch(() => ({}));
+    const rawRoles = Array.isArray(payload?.roles) ? payload.roles : [];
+    const allowedRoles = new Set(['owner', 'manager', 'financial', 'waiter']);
+    const dedup = new Map();
+    for (const item of rawRoles) {
+      if (!item || !item.restaurant_id) continue;
+      if (!allowedRoles.has(item.role)) {
+        return json(res, 400, { error: `Papel inválido: ${item.role}` });
+      }
+      dedup.set(String(item.restaurant_id), item.role);
+    }
+
+    for (const restId of dedup.keys()) {
+      const rest = await db.prepare('SELECT id FROM restaurants WHERE id=?').get(restId);
+      if (!rest) return json(res, 400, { error: `Restaurante não encontrado: ${restId}` });
+    }
+
+    await db.transaction(async () => {
+      await db.prepare('DELETE FROM restaurant_user_roles WHERE user_id=?').run(target.id);
+      for (const [restId, role] of dedup.entries()) {
+        await db.prepare(`
+          INSERT INTO restaurant_user_roles (id, user_id, restaurant_id, role, active)
+          VALUES (?, ?, ?, ?, 1)
+        `).run(randomUUID(), target.id, restId, role);
+      }
+    });
+
+    await logBiAudit(db, {
+      userId: acc.user_id,
+      action: 'master_update_user_roles',
+      resource: 'restaurant_user_roles',
+      details: { target_user_id: target.id, roles: Array.from(dedup.entries()).map(([restaurant_id, role]) => ({ restaurant_id, role })) }
+    });
+
+    const user = await loadAdminUserById(target.id);
+    return json(res, 200, { user });
+  }
+
+  const adminUserResetPwMatch = u.pathname.match(/^\/api\/admin\/users\/([\w-]+)\/reset-password$/);
+  if (adminUserResetPwMatch && req.method === 'POST') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    if (!acc.is_master) return json(res, 403, { error: 'Acesso exclusivo do usuário Master.' });
+
+    const targetId = adminUserResetPwMatch[1];
+    const target = await db.prepare('SELECT id, email FROM users WHERE id=?').get(targetId);
+    if (!target) return json(res, 404, { error: 'Usuário não encontrado.' });
+
+    const payload = await body(req).catch(() => ({}));
+    const newPassword = String(payload?.new_password || '');
+    try { validatePassword(newPassword); } catch (err) { return json(res, err.status || 400, { error: err.message }); }
+
+    await db.prepare('UPDATE users SET password_hash=?, updated_at=CURRENT_TIMESTAMP WHERE id=?').run(hashPassword(newPassword), target.id);
+
+    if (payload?.revoke_sessions !== false) {
+      if (target.id === acc.user_id && acc.session_id) {
+        await db.prepare('DELETE FROM auth_sessions WHERE user_id=? AND id <> ?').run(target.id, acc.session_id);
+      } else {
+        await db.prepare('DELETE FROM auth_sessions WHERE user_id=?').run(target.id);
+      }
+    }
+
+    await logBiAudit(db, {
+      userId: acc.user_id,
+      action: 'master_reset_password',
+      resource: 'users',
+      details: { target_user_id: target.id }
+    });
+
+    return json(res, 200, { ok: true, message: 'Senha redefinida com sucesso.' });
+  }
+
+  const adminUserRevokeMatch = u.pathname.match(/^\/api\/admin\/users\/([\w-]+)\/revoke-sessions$/);
+  if (adminUserRevokeMatch && req.method === 'POST') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    if (!acc.is_master) return json(res, 403, { error: 'Acesso exclusivo do usuário Master.' });
+
+    const targetId = adminUserRevokeMatch[1];
+    const target = await db.prepare('SELECT id FROM users WHERE id=?').get(targetId);
+    if (!target) return json(res, 404, { error: 'Usuário não encontrado.' });
+
+    const result = (target.id === acc.user_id && acc.session_id)
+      ? await db.prepare('DELETE FROM auth_sessions WHERE user_id=? AND id <> ?').run(target.id, acc.session_id)
+      : await db.prepare('DELETE FROM auth_sessions WHERE user_id=?').run(target.id);
+
+    await logBiAudit(db, {
+      userId: acc.user_id,
+      action: 'master_revoke_sessions',
+      resource: 'auth_sessions',
+      details: { target_user_id: target.id, revoked_count: Number(result?.changes || 0) }
+    });
+
+    return json(res, 200, { ok: true, revoked_count: Number(result?.changes || 0) });
   }
   const ingredientCategoryMatch=u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/ingredient-categories$/);
   if (ingredientCategoryMatch && req.method==='POST') {
@@ -2976,12 +3432,12 @@ async function generateUniqueRestaurantSlug(name) {
     for (const ord of advanceOrders) {
       await dispatchKdsTasksForOrder(ord.id);
     }
-    await db.prepare("UPDATE table_orders SET status='preparing', kitchen_started_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE reservation_id=? AND origin='advance'").run(resId);
+    await db.prepare("UPDATE table_orders SET updated_at=CURRENT_TIMESTAMP WHERE reservation_id=? AND origin='advance' AND status='pending'").run(resId);
 
     return json(res, 200, {
       ok: true,
       status: 'on_the_way',
-      message: 'Previsão de chegada confirmada! A cozinha foi avisada e o preparo dos seus pratos foi iniciado com sucesso.'
+      message: 'Previsão de chegada confirmada! Seu pedido entrou na fila da cozinha e será iniciado em breve.'
     });
   }
 
@@ -3038,13 +3494,38 @@ async function generateUniqueRestaurantSlug(name) {
     `).all(table.id, table.current_reservation_id || '');
 
     const populatedOrders = await Promise.all(orders.map(async ord => {
-      const items = await db.prepare(`
-        SELECT oi.id, oi.quantity, oi.unit_price, oi.notes, oi.options_summary, p.name AS product_name
-        FROM table_order_items oi
-        JOIN products p ON p.id=oi.product_id
-        WHERE oi.order_id=?
-      `).all(ord.id);
-      return { ...ord, items };
+      const [items, tasks] = await Promise.all([
+        db.prepare(`
+          SELECT oi.id, oi.quantity, oi.unit_price, oi.notes, oi.options_summary, oi.status, oi.course_status, oi.quantity_ready, p.name AS product_name
+          FROM table_order_items oi
+          JOIN products p ON p.id=oi.product_id
+          WHERE oi.order_id=?
+        `).all(ord.id),
+        db.prepare(`
+          SELECT order_item_id, status, started_at, quantity, quantity_completed
+          FROM kds_station_tasks
+          WHERE order_id=?
+        `).all(ord.id)
+      ]);
+
+      const tasksByItem = new Map();
+      for (const t of tasks) {
+        if (!tasksByItem.has(t.order_item_id)) tasksByItem.set(t.order_item_id, []);
+        tasksByItem.get(t.order_item_id).push(t);
+      }
+
+      const itemsWithStatus = items.map(item => ({
+        ...item,
+        status: deriveItemStatusFromTasks(item, tasksByItem.get(item.id) || [])
+      }));
+      const effective = deriveEffectiveOrderKitchenState(ord, tasks);
+
+      return {
+        ...ord,
+        status: effective.status,
+        kitchen_started_at: effective.kitchen_started_at,
+        items: itemsWithStatus
+      };
     }));
 
     const restaurantTables = await db.prepare(`
@@ -3409,8 +3890,8 @@ async function generateUniqueRestaurantSlug(name) {
 
     await db.prepare(`
       INSERT INTO table_orders (id, restaurant_id, table_id, reservation_id, table_session_id, waiter_id, channel, origin, status, estimated_prep_time_min, kitchen_started_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
-    `).run(orderId, table.restaurant_id, table.id, table.current_reservation_id || null, tableSession?.id || null, tableSession?.waiter_id || null, table.current_reservation_id ? 'reservation' : 'dine_in', origin, 'preparing', prepTime);
+      VALUES (?,?,?,?,?,?,?,?,?,?,NULL)
+    `).run(orderId, table.restaurant_id, table.id, table.current_reservation_id || null, tableSession?.id || null, tableSession?.waiter_id || null, table.current_reservation_id ? 'reservation' : 'dine_in', origin, 'pending', prepTime);
 
     for (const item of d.items) {
       const orderItemId = randomUUID();
@@ -3449,7 +3930,7 @@ async function generateUniqueRestaurantSlug(name) {
       ok: true,
       order_id: orderId,
       estimated_prep_time_min: prepTime,
-      message: `Pedido enviado para a cozinha! Tempo estimado de preparo: ${prepTime} minutos.`
+      message: 'Pedido enviado para a fila da cozinha! Aguardando início do preparo.'
     });
   }
 
@@ -4011,8 +4492,15 @@ async function generateUniqueRestaurantSlug(name) {
         WHERE st.order_id = ? AND st.status IN ('queued', 'preparing', 'waiting_release')
       `).all(ord.id);
 
+      const allOrderTasks = (targetStation && !isExpoParam)
+        ? await db.prepare('SELECT order_item_id, status, started_at, quantity, quantity_completed FROM kds_station_tasks WHERE order_id = ?').all(ord.id)
+        : tasks;
+      const effectiveOrderState = deriveEffectiveOrderKitchenState(ord, allOrderTasks);
+
       tickets.push({
         ...ord,
+        status: effectiveOrderState.status,
+        kitchen_started_at: effectiveOrderState.kitchen_started_at,
         elapsed_seconds: elapsedSeconds,
         target_seconds: targetSeconds,
         sla_status: slaStatus,
@@ -4047,6 +4535,7 @@ async function generateUniqueRestaurantSlug(name) {
       newStatus = 'preparing';
       await db.prepare("UPDATE kds_station_tasks SET status='preparing', started_at=COALESCE(started_at, CURRENT_TIMESTAMP), updated_at=CURRENT_TIMESTAMP WHERE id=?").run(taskId);
       await db.prepare("UPDATE table_order_items SET status='preparing' WHERE id=?").run(task.order_item_id);
+      await db.prepare("UPDATE table_orders SET status='preparing', kitchen_started_at=COALESCE(kitchen_started_at, CURRENT_TIMESTAMP), updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'").run(task.order_id);
     } else {
       if (qtyBumped > 0) {
         qtyCompleted = Math.min(task.quantity, qtyCompleted + qtyBumped);
@@ -4056,11 +4545,13 @@ async function generateUniqueRestaurantSlug(name) {
 
       if (qtyCompleted >= task.quantity) {
         newStatus = 'station_ready';
-        await db.prepare("UPDATE kds_station_tasks SET quantity_completed=?, status='station_ready', ready_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(qtyCompleted, taskId);
+        await db.prepare("UPDATE kds_station_tasks SET quantity_completed=?, status='station_ready', started_at=COALESCE(started_at, CURRENT_TIMESTAMP), ready_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(qtyCompleted, taskId);
       } else {
         newStatus = 'preparing';
-        await db.prepare("UPDATE kds_station_tasks SET quantity_completed=?, status='preparing', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(qtyCompleted, taskId);
+        await db.prepare("UPDATE kds_station_tasks SET quantity_completed=?, status='preparing', started_at=COALESCE(started_at, CURRENT_TIMESTAMP), updated_at=CURRENT_TIMESTAMP WHERE id=?").run(qtyCompleted, taskId);
       }
+
+      await db.prepare("UPDATE table_orders SET status='preparing', kitchen_started_at=COALESCE(kitchen_started_at, CURRENT_TIMESTAMP), updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'").run(task.order_id);
 
       await db.prepare("UPDATE table_order_items SET quantity_ready=? WHERE id=?").run(qtyCompleted, task.order_item_id);
 
@@ -4157,12 +4648,14 @@ async function generateUniqueRestaurantSlug(name) {
 
     await db.prepare(`
       UPDATE kds_station_tasks
-      SET quantity_completed = 0, status = 'queued', rework_count = rework_count + 1, ready_at = NULL, updated_at = CURRENT_TIMESTAMP
+      SET quantity_completed = 0, status = 'queued', rework_count = rework_count + 1, started_at = NULL, ready_at = NULL, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(taskId);
 
-    await db.prepare("UPDATE table_order_items SET status='preparing', quantity_ready=0 WHERE id=?").run(task.order_item_id);
-    await db.prepare("UPDATE table_orders SET status='preparing', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(task.order_id);
+    await db.prepare("UPDATE table_order_items SET status='queued', quantity_ready=0 WHERE id=?").run(task.order_item_id);
+    const activeTasks = await db.prepare("SELECT status FROM kds_station_tasks WHERE order_id=? AND status <> 'cancelled'").all(task.order_id);
+    const anyStillPreparingOrReady = activeTasks.some(t => t.status === 'preparing' || t.status === 'station_ready');
+    await db.prepare("UPDATE table_orders SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(anyStillPreparingOrReady ? 'preparing' : 'pending', task.order_id);
 
     await db.prepare(`
       INSERT INTO kds_events (id, restaurant_id, order_id, order_item_id, task_id, event_type, previous_state, new_state, responsible_name, reason, waste_occurred)
@@ -4353,8 +4846,10 @@ async function generateUniqueRestaurantSlug(name) {
     if (!['pending', 'preparing', 'ready', 'delivered', 'cancelled'].includes(newStatus)) {
       return json(res, 400, { error: 'Status de pedido inválido.' });
     }
-    const readyAtClause = newStatus === 'ready' ? ', kitchen_ready_at=CURRENT_TIMESTAMP' : '';
-    await db.prepare(`UPDATE table_orders SET status=?, updated_at=CURRENT_TIMESTAMP ${readyAtClause} WHERE id=? AND restaurant_id=?`).run(newStatus, orderId, restId);
+    const extraSet = newStatus === 'ready'
+      ? ', kitchen_ready_at=CURRENT_TIMESTAMP, kitchen_started_at=COALESCE(kitchen_started_at, CURRENT_TIMESTAMP)'
+      : (newStatus === 'preparing' ? ', kitchen_started_at=COALESCE(kitchen_started_at, CURRENT_TIMESTAMP)' : '');
+    await db.prepare(`UPDATE table_orders SET status=?, updated_at=CURRENT_TIMESTAMP ${extraSet} WHERE id=? AND restaurant_id=?`).run(newStatus, orderId, restId);
     if (newStatus === 'ready') {
       try {
         await calibrateOrderPrepTimes(db, { restaurantId: restId, orderId });
@@ -4434,7 +4929,17 @@ async function generateUniqueRestaurantSlug(name) {
   if (match && req.method==='GET') { const p=await profile(match[1]); return p ? json(res,200,p) : json(res,404,{error:'Restaurante não encontrado.'}); }
   if (match && req.method==='PUT') return json(res,200,await upsertAll(await body(req),match[1]));
   if (match && req.method==='DELETE') { await db.prepare('DELETE FROM restaurants WHERE id=?').run(match[1]); res.writeHead(204); res.end(); return; }
-  const file=u.pathname==='/' ? 'public/home.html' : join('public',u.pathname); const safe=join(root,file); if (!safe.startsWith(join(root,'public'))) return json(res,403,{error:'Acesso negado.'});
+  if (u.pathname === '/home.html') {
+    res.writeHead(302, { Location: '/principal.html', 'Cache-Control': 'no-store' });
+    res.end();
+    return;
+  }
+  const file = u.pathname === '/'
+    ? 'public/principal.html'
+    : ((u.pathname === '/central-telas' || u.pathname === '/central-telas/')
+      ? 'public/central-telas.html'
+      : join('public', u.pathname));
+  const safe=join(root,file); if (!safe.startsWith(join(root,'public'))) return json(res,403,{error:'Acesso negado.'});
   const headers = {'Content-Type':mime[extname(safe)]||'application/octet-stream','Cache-Control':'no-store'};
   if (u.pathname === '/sw.js') {
     headers['Service-Worker-Allowed'] = '/';
