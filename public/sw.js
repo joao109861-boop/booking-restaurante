@@ -3,9 +3,8 @@
  * Faz cache apenas da casca estática do app de clientes.
  * Nunca faz cache de rotas /api/* para preservar dados em tempo real e regras de visibilidade.
  */
-const CACHE_NAME = 'booking-restaurantes-shell-v2';
+const CACHE_NAME = 'booking-restaurantes-shell-v3';
 const SHELL_ASSETS = [
-  '/home.html',
   '/principal.html',
   '/conta.html',
   '/styles.css',

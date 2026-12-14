@@ -2,7 +2,7 @@
   "name": "Booking Restaurantes",
   "short_name": "Booking",
   "description": "Descubra restaurantes, faça reservas, salve favoritos e ative o Modo Viagem.",
-  "start_url": "/home.html",
+  "start_url": "/principal.html",
   "scope": "/",
   "display": "standalone",
   "background_color": "#F7F3E9",
