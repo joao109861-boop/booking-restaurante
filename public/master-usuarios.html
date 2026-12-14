@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0F2A26">
+  <title>Gestão de Usuários (Master) — Booking Restaurantes</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/customer-auth.css">
+  <link rel="stylesheet" href="/master-usuarios.css">
+</head>
+<body class="master-users-page" data-required-role="master">
+  <header class="topbar">
+    <a class="brand" href="/principal.html">
+      <span class="brand-mark">⌖</span>
+      <span>Booking <small>MASTER</small></span>
+    </a>
+    <div class="topbar-actions master-topbar-actions">
+      <a href="/conta.html" class="button ghost small">← Minha Conta</a>
+      <a href="/central-telas.html" class="button ghost small">🗂️ Central de Telas</a>
+      <a href="/index.html" class="button ghost small">Restaurantes</a>
+      <a href="/pulse-operacao.html" class="button ghost small">Pulse / BI</a>
+      <a href="/recepcao.html" class="button ghost small">Recepção</a>
+      <a href="/kds.html" class="button ghost small">KDS</a>
+      <a href="/mesa.html" class="button ghost small">Mesa</a>
+    </div>
+  </header>
+
+  <main class="mu-main">
+    <div id="muNotice" role="status" aria-live="polite"></div>
+
+    <section class="mu-hero">
+      <div>
+        <p class="eyebrow">CONTROLE CENTRAL DE ACESSOS</p>
+        <h1>Gestão de Usuários Master</h1>
+        <p class="help">Visualize todas as contas cadastradas, configure níveis globais, vínculos com restaurantes, senhas, sessões ativas e status.</p>
+      </div>
+      <div class="mu-hero-actions">
+        <button type="button" id="muRefreshBtn" class="button secondary small">↻ Atualizar</button>
+        <button type="button" id="muCreateBtn" class="button">+ Novo Usuário</button>
+      </div>
+    </section>
+
+    <section class="mu-kpis" id="muKpis" aria-label="Resumo de usuários">
+      <article class="mu-kpi"><span>Total</span><strong id="kpiTotal">0</strong></article>
+      <article class="mu-kpi ok"><span>Ativos</span><strong id="kpiActive">0</strong></article>
+      <article class="mu-kpi muted"><span>Inativos</span><strong id="kpiInactive">0</strong></article>
+      <article class="mu-kpi master"><span>Master</span><strong id="kpiMasters">0</strong></article>
+      <article class="mu-kpi"><span>Gestores / Equipe</span><strong id="kpiRestStaff">0</strong></article>
+      <article class="mu-kpi"><span>Clientes / Parceiros</span><strong id="kpiCustPartners">0</strong></article>
+    </section>
+
+    <section class="mu-controls">
+      <div class="mu-search-wrap">
+        <input type="search" id="muSearchInput" placeholder="Buscar por nome, e-mail, telefone ou restaurante..." aria-label="Buscar usuários" autocomplete="off">
+      </div>
+      <select id="muLevelFilter" aria-label="Filtrar por nível de acesso">
+        <option value="all">Todos os níveis</option>
+        <option value="master">Master</option>
+        <option value="manager">Gestores / Donos</option>
+        <option value="staff">Equipe / Operação</option>
+        <option value="partner">Parceiros</option>
+        <option value="customer">Clientes</option>
+      </select>
+      <select id="muStatusFilter" aria-label="Filtrar por status">
+        <option value="all">Todos os status</option>
+        <option value="active">Ativos</option>
+        <option value="inactive">Inativos</option>
+      </select>
+    </section>
+
+    <section class="mu-list" id="muUsersList" aria-live="polite">
+      <div class="mu-empty">Carregando usuários...</div>
+    </section>
+  </main>
+
+  <!-- Modal Configurar Usuário -->
+  <div id="muEditModal" class="mu-modal" hidden role="dialog" aria-modal="true" aria-labelledby="muEditTitle">
+    <div class="mu-modal-backdrop" data-close-modal="muEditModal"></div>
+    <div class="mu-modal-dialog">
+      <div class="mu-modal-head">
+        <div>
+          <p class="eyebrow" style="margin:0 0 3px">CONFIGURAR CONTA</p>
+          <h2 id="muEditTitle">Usuário</h2>
+        </div>
+        <button type="button" class="mu-modal-close" data-close-modal="muEditModal" aria-label="Fechar">×</button>
+      </div>
+
+      <div class="mu-modal-body">
+        <div id="muEditNotice" role="alert"></div>
+
+        <!-- Dados Básicos & Nível -->
+        <form id="muEditProfileForm" class="mu-section">
+          <h3>Dados Básicos &amp; Nível Global</h3>
+          <div class="mu-grid-2">
+            <label>Nome *
+              <input type="text" id="editFirstName" required>
+            </label>
+            <label>Sobrenome
+              <input type="text" id="editLastName">
+            </label>
+            <label>E-mail
+              <input type="email" id="editEmail" readonly>
+            </label>
+            <label>Telefone / WhatsApp
+              <input type="text" id="editPhone" placeholder="+55 11 99999-9999">
+            </label>
+            <label>Nível Global
+              <select id="editRoleGlobal">
+                <option value="user">Usuário Padrão (user)</option>
+                <option value="platform_admin">Master (platform_admin)</option>
+              </select>
+            </label>
+            <label>Status da Conta
+              <select id="editActive">
+                <option value="true">Ativa</option>
+                <option value="false">Inativa (Bloqueada)</option>
+              </select>
+            </label>
+          </div>
+          <div class="mu-section-actions">
+            <button type="submit" class="button small" id="btnSaveUserProfile">Salvar Dados &amp; Nível</button>
+          </div>
+        </form>
+
+        <!-- Vínculos com Restaurantes -->
+        <div class="mu-section">
+          <h3>Vínculos e Papéis em Restaurantes</h3>
+          <p class="help">Defina o papel operacional deste usuário em cada estabelecimento (Dono, Gestor, Financeiro ou Garçom).</p>
+          <div id="editRolesList" class="mu-roles-list"></div>
+          <div class="mu-add-role-row">
+            <select id="addRoleRestaurantSel" aria-label="Selecionar restaurante"></select>
+            <select id="addRoleTypeSel" aria-label="Selecionar papel">
+              <option value="owner">Dono (owner)</option>
+              <option value="manager">Gestor (manager)</option>
+              <option value="financial">Financeiro (financial)</option>
+              <option value="waiter">Garçom (waiter)</option>
+            </select>
+            <button type="button" class="button secondary small" id="btnAddRoleRow">+ Adicionar</button>
+          </div>
+          <div class="mu-section-actions">
+            <button type="button" class="button small" id="btnSaveUserRoles">Salvar Vínculos</button>
+          </div>
+        </div>
+
+        <!-- Segurança & Sessões -->
+        <div class="mu-section">
+          <h3>Segurança &amp; Sessões Ativas</h3>
+          <div class="mu-security-row">
+            <input type="password" id="editNewPassword" placeholder="Nova senha (mínimo 8 caracteres)" minlength="8" autocomplete="new-password">
+            <button type="button" class="button secondary small" id="btnResetUserPassword">Redefinir Senha</button>
+          </div>
+          <div class="mu-sessions-bar">
+            <span id="editSessionsInfo" class="help" style="margin:0">0 sessão(ões) ativa(s)</span>
+            <button type="button" class="button ghost small mu-btn-dark-ghost" id="btnRevokeUserSessions">Encerrar Sessões Ativas</button>
+          </div>
+        </div>
+
+        <!-- Zona de Perigo -->
+        <div class="mu-section mu-danger-zone" id="muDangerZone">
+          <h3>Zona de Perigo</h3>
+          <p class="help">A exclusão permanente remove a conta, perfis vinculados e sessões. Reservas históricas são preservadas sem vínculo pessoal.</p>
+          <button type="button" class="button small mu-btn-danger" id="btnOpenDeleteFromEdit">Excluir Usuário Permanentemente</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Novo Usuário -->
+  <div id="muCreateModal" class="mu-modal" hidden role="dialog" aria-modal="true" aria-labelledby="muCreateTitle">
+    <div class="mu-modal-backdrop" data-close-modal="muCreateModal"></div>
+    <div class="mu-modal-dialog mu-modal-sm">
+      <div class="mu-modal-head">
+        <div>
+          <p class="eyebrow" style="margin:0 0 3px">NOVA CONTA</p>
+          <h2 id="muCreateTitle">Criar Usuário</h2>
+        </div>
+        <button type="button" class="mu-modal-close" data-close-modal="muCreateModal" aria-label="Fechar">×</button>
+      </div>
+      <form id="muCreateForm" class="mu-modal-body">
+        <div id="muCreateNotice" role="alert"></div>
+        <div class="mu-grid-2">
+          <label>Nome *
+            <input type="text" id="createFirstName" required>
+          </label>
+          <label>Sobrenome
+            <input type="text" id="createLastName">
+          </label>
+          <label class="wide">E-mail *
+            <input type="email" id="createEmail" required placeholder="usuario@exemplo.com">
+          </label>
+          <label>Telefone / WhatsApp
+            <input type="text" id="createPhone" placeholder="+55 11 99999-9999">
+          </label>
+          <label>Senha inicial * (8+ caracteres)
+            <input type="password" id="createPassword" minlength="8" required autocomplete="new-password">
+          </label>
+          <label>Nível Global
+            <select id="createRoleGlobal">
+              <option value="user">Usuário Padrão (user)</option>
+              <option value="platform_admin">Master (platform_admin)</option>
+            </select>
+          </label>
+          <label>Status Inicial
+            <select id="createActive">
+              <option value="true">Ativa</option>
+              <option value="false">Inativa</option>
+            </select>
+          </label>
+          <label>Restaurante Inicial (opcional)
+            <select id="createRestaurantSel"></select>
+          </label>
+          <label>Papel no Restaurante
+            <select id="createRestaurantRoleSel">
+              <option value="manager">Gestor (manager)</option>
+              <option value="owner">Dono (owner)</option>
+              <option value="financial">Financeiro (financial)</option>
+              <option value="waiter">Garçom (waiter)</option>
+            </select>
+          </label>
+        </div>
+        <div class="mu-modal-footer">
+          <button type="button" class="button ghost small mu-btn-dark-ghost" data-close-modal="muCreateModal">Cancelar</button>
+          <button type="submit" class="button" id="btnSubmitCreateUser">Criar Usuário ✓</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Confirmação de Exclusão -->
+  <div id="muDeleteModal" class="mu-modal" hidden role="dialog" aria-modal="true" aria-labelledby="muDeleteTitle">
+    <div class="mu-modal-backdrop" data-close-modal="muDeleteModal"></div>
+    <div class="mu-modal-dialog mu-modal-sm">
+      <div class="mu-modal-head">
+        <div>
+          <p class="eyebrow" style="margin:0 0 3px; color:#b42318;">EXCLUSÃO PERMANENTE</p>
+          <h2 id="muDeleteTitle">Confirmar exclusão</h2>
+        </div>
+        <button type="button" class="mu-modal-close" data-close-modal="muDeleteModal" aria-label="Fechar">×</button>
+      </div>
+      <div class="mu-modal-body">
+        <p id="muDeleteText" style="margin:0;line-height:1.5;">Tem certeza que deseja excluir este usuário permanentemente?</p>
+        <label style="margin-top:10px;">Digite o e-mail do usuário para confirmar: <strong id="muDeleteExpectedEmail"></strong>
+          <input type="text" id="muDeleteConfirmInput" autocomplete="off" placeholder="Digite o e-mail exatamente...">
+        </label>
+        <div class="mu-modal-footer">
+          <button type="button" class="button ghost small mu-btn-dark-ghost" data-close-modal="muDeleteModal">Cancelar</button>
+          <button type="button" class="button mu-btn-danger" id="btnConfirmDeleteUser" disabled>Excluir Permanentemente</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/customer-auth.js"></script>
+  <script src="/components/role-guard.js"></script>
+  <script src="/master-usuarios.js"></script>
+</body>
+</html>
