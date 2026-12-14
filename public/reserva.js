@@ -31,6 +31,13 @@ const state = {
   specialNotes: '',
   menuProducts: [],
   cartDishes: [], // [{ product, quantity, notes }]
+  dishSearchQuery: '',
+  expandedDishId: undefined,
+  lightbox: {
+    images: [],
+    index: 0,
+    title: ''
+  },
   customer: {
     name: '',
     phone: '',
@@ -498,13 +505,101 @@ function renderSpecialResources() {
   $('specialNotes').oninput = e => { state.specialNotes = e.target.value; };
 }
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function normalizeSearchText(value) {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function getDishImages(prod) {
+  const raw = Array.isArray(prod?.images) && prod.images.length
+    ? prod.images
+    : (prod?.image_url ? [prod.image_url] : []);
+  const seen = new Set();
+  return raw.filter(url => {
+    if (typeof url !== 'string' || !url.trim() || seen.has(url)) return false;
+    seen.add(url);
+    return true;
+  });
+}
+
+function openDishLightbox(images, startIndex = 0, title = '') {
+  if (!Array.isArray(images) || !images.length) return;
+  const safeIndex = ((startIndex % images.length) + images.length) % images.length;
+  state.lightbox = { images, index: safeIndex, title: title || 'Foto do prato' };
+  renderDishLightbox();
+  const modal = $('dishLightboxModal');
+  if (modal) {
+    modal.hidden = false;
+    document.body.style.overflow = 'hidden';
+  }
+}
+
+function renderDishLightbox() {
+  const { images, index, title } = state.lightbox;
+  if (!images.length) return;
+  const imgEl = $('dishLightboxImg');
+  const titleEl = $('dishLightboxTitle');
+  const counterEl = $('dishLightboxCounter');
+  const prevBtn = $('btnLightboxPrev');
+  const nextBtn = $('btnLightboxNext');
+
+  if (imgEl) {
+    imgEl.src = images[index];
+    imgEl.alt = `${title} — foto ${index + 1}`;
+  }
+  if (titleEl) titleEl.textContent = title;
+  if (counterEl) counterEl.textContent = `${index + 1} / ${images.length}`;
+  const hasMultiple = images.length > 1;
+  if (prevBtn) prevBtn.hidden = !hasMultiple;
+  if (nextBtn) nextBtn.hidden = !hasMultiple;
+}
+
+function stepDishLightbox(delta) {
+  const { images, index } = state.lightbox;
+  if (images.length <= 1) return;
+  state.lightbox.index = (index + delta + images.length) % images.length;
+  renderDishLightbox();
+}
+
+function closeDishLightbox() {
+  const modal = $('dishLightboxModal');
+  if (!modal || modal.hidden) return;
+  modal.hidden = true;
+  document.body.style.overflow = '';
+  const imgEl = $('dishLightboxImg');
+  if (imgEl) imgEl.src = '';
+}
+
 // Passo 4: Pratos Antecipados & Sinal
-function renderDishesCatalog() {
+function renderDishesCatalog({ preserveScroll = false } = {}) {
   const dishesList = $('dishesList');
+  if (!dishesList) return;
+  const prevScrollTop = dishesList.scrollTop;
   dishesList.innerHTML = '';
 
+  const searchInput = $('dishSearchInput');
+  const searchClearBtn = $('dishSearchClear');
+  if (searchInput && searchInput.value !== state.dishSearchQuery) {
+    searchInput.value = state.dishSearchQuery;
+  }
+  if (searchClearBtn) {
+    searchClearBtn.hidden = !state.dishSearchQuery;
+  }
+
   const menu = state.restaurant?.menu || [];
-  let allProducts = [];
+  const allProducts = [];
   menu.forEach(cat => {
     (cat.products || []).forEach(p => {
       allProducts.push({ ...p, category_name: cat.name });
@@ -513,6 +608,7 @@ function renderDishesCatalog() {
 
   if (!allProducts.length) {
     dishesList.innerHTML = '<div style="padding: 1rem; color: #64748b;">Nenhum prato disponível no cardápio online.</div>';
+    updateCartView();
     return;
   }
 
@@ -528,33 +624,178 @@ function renderDishesCatalog() {
     dishesList.appendChild(gate);
   }
 
-  allProducts.forEach(prod => {
-    const card = document.createElement('div');
-    card.className = 'dish-card';
+  const normalizedQuery = normalizeSearchText(state.dishSearchQuery);
+  const filteredProducts = normalizedQuery
+    ? allProducts.filter(prod => {
+        const haystack = normalizeSearchText(`${prod.name || ''} ${prod.category_name || ''} ${prod.description || ''}`);
+        return haystack.includes(normalizedQuery);
+      })
+    : allProducts;
+
+  if (!filteredProducts.length) {
+    const emptyBox = document.createElement('div');
+    emptyBox.className = 'dish-empty-search';
+    emptyBox.innerHTML = `
+      <p>Nenhum prato encontrado para <strong>"${escapeHtml(state.dishSearchQuery)}"</strong>.</p>
+      <button type="button" class="button ghost small" id="btnResetDishSearch">Limpar busca</button>
+    `;
+    emptyBox.querySelector('#btnResetDishSearch').addEventListener('click', () => {
+      state.dishSearchQuery = '';
+      state.expandedDishId = undefined;
+      if (searchInput) {
+        searchInput.value = '';
+        searchInput.focus();
+      }
+      renderDishesCatalog();
+    });
+    dishesList.appendChild(emptyBox);
+    updateCartView();
+    return;
+  }
+
+  if (state.expandedDishId === undefined || (state.expandedDishId !== null && !filteredProducts.some(p => p.id === state.expandedDishId))) {
+    state.expandedDishId = filteredProducts[0].id;
+  }
+
+  filteredProducts.forEach(prod => {
+    const isExpanded = state.expandedDishId === prod.id;
+    const images = getDishImages(prod);
+    const prepMin = Number(prod.preparation_time_min) > 0 ? Math.round(Number(prod.preparation_time_min)) : 25;
+    const isAvailable = prod.available !== false;
+
+    const card = document.createElement('article');
+    card.className = `dish-card ${isExpanded ? 'is-expanded' : 'is-collapsed'}${!isAvailable ? ' is-unavailable' : ''}`;
+
     const priceHtml = canSeePrePrices && prod.price !== undefined
       ? `<span class="dish-price">${formatCurrency(prod.price, state.restaurant?.currency_code)}</span>`
       : `<span class="dish-price" style="color:#746f67;font-size:12px;">🔒 Login p/ pré-reserva</span>`;
-    card.innerHTML = `
-      <div class="dish-info">
-        <h4>${prod.name}</h4>
-        <div class="dish-meta">
-          ${priceHtml}
-          <span>⏱ ~25 min preparo</span>
+
+    const thumbHtml = !isExpanded && images.length > 0
+      ? `<img class="dish-thumb" src="${escapeHtml(images[0])}" alt="${escapeHtml(prod.name)}" loading="lazy">`
+      : '';
+
+    const categoryBadge = prod.category_name
+      ? `<span class="dish-category-pill">${escapeHtml(prod.category_name)}</span>`
+      : '';
+
+    const unavailableBadge = !isAvailable
+      ? '<span class="dish-unavailable-pill">Indisponível</span>'
+      : '';
+
+    const descPreviewHtml = !isExpanded && prod.description
+      ? `<p class="dish-desc-preview">${escapeHtml(prod.description)}</p>`
+      : '';
+
+    const photoCountHtml = !isExpanded && images.length > 0
+      ? `<span class="dish-photo-count">📷 ${images.length} ${images.length === 1 ? 'foto' : 'fotos'}</span>`
+      : '';
+
+    const expandHintHtml = !isExpanded
+      ? '<span class="dish-expand-hint">Toque para ver mais ▾</span>'
+      : '';
+
+    const actionHtml = canSeePrePrices
+      ? `<div class="dish-card-actions"><button type="button" class="button secondary small btn-add-dish" data-id="${escapeHtml(prod.id)}"${!isAvailable ? ' disabled' : ''}>+ Adicionar</button></div>`
+      : '';
+
+    let expandedHtml = '';
+    if (isExpanded) {
+      const descFullHtml = prod.description
+        ? `<p class="dish-desc-full">${escapeHtml(prod.description)}</p>`
+        : '';
+
+      const galleryHtml = images.length > 0
+        ? `<div class="dish-gallery" aria-label="Fotos de ${escapeHtml(prod.name)}">
+            ${images.map((url, idx) => `
+              <button type="button" class="dish-gallery-item" data-img-index="${idx}" aria-label="Ampliar foto ${idx + 1} de ${escapeHtml(prod.name)}">
+                <img src="${escapeHtml(url)}" alt="${escapeHtml(prod.name)} — foto ${idx + 1}" loading="lazy">
+                <span class="dish-gallery-zoom">🔍 Ampliar</span>
+              </button>
+            `).join('')}
+          </div>`
+        : '';
+
+      expandedHtml = `
+        <div class="dish-card-expanded">
+          ${descFullHtml}
+          ${galleryHtml}
+          <div class="dish-expanded-footer">
+            <button type="button" class="dish-collapse-btn">Recolher ▴</button>
+          </div>
         </div>
+      `;
+    }
+
+    card.innerHTML = `
+      <div class="dish-card-top">
+        <div class="dish-card-main" role="button" tabindex="0" aria-expanded="${isExpanded ? 'true' : 'false'}">
+          ${thumbHtml}
+          <div class="dish-info">
+            <div class="dish-title-row">
+              <h4>${escapeHtml(prod.name)}</h4>
+              ${categoryBadge}
+              ${unavailableBadge}
+            </div>
+            ${descPreviewHtml}
+            <div class="dish-meta">
+              ${priceHtml}
+              <span>⏱ ~${prepMin} min preparo</span>
+              ${photoCountHtml}
+            </div>
+            ${expandHintHtml}
+          </div>
+        </div>
+        ${actionHtml}
       </div>
-      ${canSeePrePrices ? `<button type="button" class="button secondary small btn-add-dish" data-id="${prod.id}">+ Adicionar</button>` : ''}
+      ${expandedHtml}
     `;
+
+    const toggleExpand = () => {
+      state.expandedDishId = isExpanded ? null : prod.id;
+      renderDishesCatalog({ preserveScroll: true });
+    };
+
+    const mainEl = card.querySelector('.dish-card-main');
+    if (mainEl) {
+      mainEl.addEventListener('click', toggleExpand);
+      mainEl.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          toggleExpand();
+        }
+      });
+    }
 
     const addBtn = card.querySelector('.btn-add-dish');
     if (addBtn) {
-      addBtn.addEventListener('click', () => {
+      addBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        if (!isAvailable) return;
         addDishToCart(prod);
+      });
+    }
+
+    card.querySelectorAll('.dish-gallery-item').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.imgIndex || '0', 10);
+        openDishLightbox(images, idx, prod.name);
+      });
+    });
+
+    const collapseBtn = card.querySelector('.dish-collapse-btn');
+    if (collapseBtn) {
+      collapseBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        state.expandedDishId = null;
+        renderDishesCatalog({ preserveScroll: true });
       });
     }
 
     dishesList.appendChild(card);
   });
 
+  dishesList.scrollTop = preserveScroll ? prevScrollTop : 0;
   updateCartView();
 }
 
@@ -1258,6 +1499,43 @@ async function init() {
   $('btnGoToStep5').onclick = () => setStep(5);
   $('btnBackToStep4').onclick = () => setStep(4);
   $('btnConfirmReservation').onclick = submitReservation;
+
+  const dishSearchInput = $('dishSearchInput');
+  const dishSearchClear = $('dishSearchClear');
+  if (dishSearchInput) {
+    dishSearchInput.addEventListener('input', e => {
+      state.dishSearchQuery = e.target.value;
+      state.expandedDishId = undefined;
+      if (dishSearchClear) dishSearchClear.hidden = !state.dishSearchQuery;
+      renderDishesCatalog();
+    });
+  }
+  if (dishSearchClear) {
+    dishSearchClear.addEventListener('click', () => {
+      state.dishSearchQuery = '';
+      state.expandedDishId = undefined;
+      if (dishSearchInput) {
+        dishSearchInput.value = '';
+        dishSearchInput.focus();
+      }
+      dishSearchClear.hidden = true;
+      renderDishesCatalog();
+    });
+  }
+
+  $('btnCloseDishLightbox')?.addEventListener('click', closeDishLightbox);
+  $('btnLightboxPrev')?.addEventListener('click', () => stepDishLightbox(-1));
+  $('btnLightboxNext')?.addEventListener('click', () => stepDishLightbox(1));
+  document.querySelectorAll('[data-lightbox-close]').forEach(el => {
+    el.addEventListener('click', closeDishLightbox);
+  });
+  document.addEventListener('keydown', e => {
+    const modal = $('dishLightboxModal');
+    if (!modal || modal.hidden) return;
+    if (e.key === 'Escape') closeDishLightbox();
+    else if (e.key === 'ArrowLeft') stepDishLightbox(-1);
+    else if (e.key === 'ArrowRight') stepDishLightbox(1);
+  });
 
   document.querySelectorAll('[data-deposit-method]').forEach(btn => {
     btn.onclick = () => selectDepositMethod(btn.dataset.depositMethod);

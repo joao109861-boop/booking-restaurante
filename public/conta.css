@@ -62,6 +62,24 @@
   color: #0F2A26;
   font: 600 11.5px/1.2 ui-monospace, Consolas, monospace;
 }
+.id-pill-master {
+  background: #fff1e0;
+  color: #9a4408;
+  border: 1px solid #f2c997;
+  font-family: Inter, Arial, sans-serif;
+  font-weight: 700;
+}
+.account-hero-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.account-hero-actions a.button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
 
 .account-tabs {
   display: flex;

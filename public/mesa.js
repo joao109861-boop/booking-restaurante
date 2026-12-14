@@ -23,6 +23,10 @@ const state = {
   menuError: '',
   activeMenuTab: 'food',
   userChoseMenuTab: false,
+  menuSearchQuery: '',
+  selectedCategoryId: 'all',
+  expandedCategoryIds: new Set(),
+  hasUserToggledCategories: false,
   selectedInclusionProduct: null,
   selectedInclusions: new Set(),
   pollTimer: null,
@@ -41,6 +45,14 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+function normalizeSearchText(value) {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
 function resetMenuState(clearCart = false) {
   state.menu = [];
   state.menuRestaurantId = null;
@@ -48,6 +60,10 @@ function resetMenuState(clearCart = false) {
   state.menuError = '';
   state.userChoseMenuTab = false;
   state.activeMenuTab = 'food';
+  state.menuSearchQuery = '';
+  state.selectedCategoryId = 'all';
+  state.expandedCategoryIds = new Set();
+  state.hasUserToggledCategories = false;
   if (clearCart) {
     state.cart = [];
     updateTabletCartView();
@@ -428,6 +444,9 @@ function syncMenuTabButtons() {
 function switchMenuTab(tab, fromUser = true) {
   state.activeMenuTab = tab;
   if (fromUser) state.userChoseMenuTab = true;
+  state.selectedCategoryId = 'all';
+  state.expandedCategoryIds = new Set();
+  state.hasUserToggledCategories = false;
   syncMenuTabButtons();
   renderTabletMenu();
 }
@@ -489,17 +508,44 @@ function isProductBeverage(prod, cat) {
   return prod?.is_beverage != null ? Boolean(prod.is_beverage) : Boolean(cat?.is_beverage);
 }
 
+function syncToggleAllButton(visibleCategories, isSearching) {
+  const btn = $('btnToggleAllCategories');
+  if (!btn) return;
+  if (!visibleCategories.length || visibleCategories.length <= 1 || isSearching) {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  const allExpanded = visibleCategories.every(cat => state.expandedCategoryIds.has(cat.id));
+  btn.textContent = allExpanded ? 'Recolher todas' : 'Expandir todas';
+}
+
 function renderTabletMenu() {
   const container = $('tabletMenuGrid');
+  const pillsEl = $('menuCategoryPills');
+  const toggleAllBtn = $('btnToggleAllCategories');
+  const searchInput = $('tabletMenuSearch');
+  const searchClearBtn = $('tabletMenuSearchClear');
   if (!container) return;
   container.innerHTML = '';
 
+  if (searchInput && searchInput.value !== state.menuSearchQuery) {
+    searchInput.value = state.menuSearchQuery;
+  }
+  if (searchClearBtn) {
+    searchClearBtn.hidden = !state.menuSearchQuery;
+  }
+
   if (state.menuStatus === 'loading') {
+    if (pillsEl) pillsEl.hidden = true;
+    if (toggleAllBtn) toggleAllBtn.hidden = true;
     container.innerHTML = '<div style="padding:2rem; text-align:center; color:#94a3b8;">⏳ Carregando cardápio...</div>';
     return;
   }
 
   if (state.menuStatus === 'error') {
+    if (pillsEl) pillsEl.hidden = true;
+    if (toggleAllBtn) toggleAllBtn.hidden = true;
     container.innerHTML = `
       <div style="padding:2rem; text-align:center; color:#fca5a5; background:rgba(127,29,29,0.22); border:1px solid #ef4444; border-radius:12px;">
         <div style="font-size:1.5rem; margin-bottom:0.5rem;">⚠️</div>
@@ -517,6 +563,8 @@ function renderTabletMenu() {
     const drinksBadge = $('drinksCountBadge');
     if (foodBadge) foodBadge.textContent = '0';
     if (drinksBadge) drinksBadge.textContent = '0';
+    if (pillsEl) pillsEl.hidden = true;
+    if (toggleAllBtn) toggleAllBtn.hidden = true;
     container.innerHTML = '<div style="padding:2rem; text-align:center; color:#94a3b8;">Nenhum produto disponível no cardápio no momento.</div>';
     return;
   }
@@ -545,16 +593,18 @@ function renderTabletMenu() {
     syncMenuTabButtons();
   }
 
-  // Filtragem conforme a aba selecionada
+  // Categorias da aba selecionada
   const isDrinksTab = state.activeMenuTab === 'drinks';
-  const filteredCategories = state.menu
+  const tabCategories = state.menu
     .map(cat => ({
       ...cat,
       products: (cat.products || []).filter(prod => isDrinksTab ? isProductBeverage(prod, cat) : !isProductBeverage(prod, cat))
     }))
     .filter(cat => cat.products.length > 0);
 
-  if (!filteredCategories.length) {
+  if (!tabCategories.length) {
+    if (pillsEl) pillsEl.hidden = true;
+    if (toggleAllBtn) toggleAllBtn.hidden = true;
     container.innerHTML = `
       <div style="padding:2.5rem 1rem; text-align:center; color:#94a3b8;">
         <div style="font-size:2rem; margin-bottom:0.5rem;">${isDrinksTab ? '🍸' : '🍽️'}</div>
@@ -563,12 +613,100 @@ function renderTabletMenu() {
     return;
   }
 
+  if (state.selectedCategoryId !== 'all' && !tabCategories.some(cat => cat.id === state.selectedCategoryId)) {
+    state.selectedCategoryId = 'all';
+  }
+
+  // Pills de atalho por categoria
+  if (pillsEl) {
+    pillsEl.innerHTML = '';
+    if (tabCategories.length > 1) {
+      pillsEl.hidden = false;
+      const totalTabItems = tabCategories.reduce((acc, c) => acc + c.products.length, 0);
+
+      const allPill = document.createElement('button');
+      allPill.type = 'button';
+      allPill.className = `category-pill-btn${state.selectedCategoryId === 'all' ? ' active' : ''}`;
+      allPill.innerHTML = `<span>Todas</span><span class="category-pill-count">${totalTabItems}</span>`;
+      allPill.onclick = () => {
+        state.selectedCategoryId = 'all';
+        state.hasUserToggledCategories = false;
+        state.expandedCategoryIds = new Set();
+        renderTabletMenu();
+      };
+      pillsEl.appendChild(allPill);
+
+      tabCategories.forEach(cat => {
+        const icon = getCategoryIcon(cat.name, isDrinksTab || cat.is_beverage);
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = `category-pill-btn${state.selectedCategoryId === cat.id ? ' active' : ''}`;
+        pill.innerHTML = `<span>${icon} ${escapeHtml(cat.name)}</span><span class="category-pill-count">${cat.products.length}</span>`;
+        pill.onclick = () => {
+          state.selectedCategoryId = cat.id;
+          state.expandedCategoryIds.add(cat.id);
+          renderTabletMenu();
+        };
+        pillsEl.appendChild(pill);
+      });
+    } else {
+      pillsEl.hidden = true;
+    }
+  }
+
+  const normalizedQuery = normalizeSearchText(state.menuSearchQuery);
+  const isSearching = Boolean(normalizedQuery);
+
+  let visibleCategories = state.selectedCategoryId === 'all'
+    ? tabCategories
+    : tabCategories.filter(cat => cat.id === state.selectedCategoryId);
+
+  if (isSearching) {
+    visibleCategories = visibleCategories
+      .map(cat => ({
+        ...cat,
+        products: cat.products.filter(prod => {
+          const haystack = normalizeSearchText(`${prod.name || ''} ${prod.description || ''} ${prod.beverage_type || ''} ${cat.name || ''}`);
+          return haystack.includes(normalizedQuery);
+        })
+      }))
+      .filter(cat => cat.products.length > 0);
+  }
+
+  if (!visibleCategories.length) {
+    syncToggleAllButton([], isSearching);
+    const emptyBox = document.createElement('div');
+    emptyBox.className = 'menu-empty-search';
+    emptyBox.innerHTML = `
+      <p>Nenhum item encontrado para <strong>"${escapeHtml(state.menuSearchQuery)}"</strong>.</p>
+      <button type="button" class="button ghost small" id="btnResetTabletSearch">Limpar busca</button>
+    `;
+    emptyBox.querySelector('#btnResetTabletSearch').onclick = () => {
+      state.menuSearchQuery = '';
+      if (searchInput) {
+        searchInput.value = '';
+        searchInput.focus();
+      }
+      renderTabletMenu();
+    };
+    container.appendChild(emptyBox);
+    return;
+  }
+
+  const forceOpenAll = isSearching || state.selectedCategoryId !== 'all';
+  if (!forceOpenAll && !state.hasUserToggledCategories) {
+    state.expandedCategoryIds = new Set([visibleCategories[0].id]);
+  }
+
+  syncToggleAllButton(visibleCategories, isSearching);
+
   const fallbackCurrency = state.table?.restaurant_currency_code || 'PYG';
 
-  filteredCategories.forEach((cat, catIdx) => {
+  visibleCategories.forEach((cat, catIdx) => {
     const products = cat.products || [];
     if (!products.length) return;
 
+    const isExpanded = forceOpenAll || state.expandedCategoryIds.has(cat.id);
     const section = document.createElement('div');
     section.className = 'menu-category-section';
 
@@ -576,7 +714,7 @@ function renderTabletMenu() {
     const catIcon = getCategoryIcon(cat.name, isDrinksTab || cat.is_beverage);
 
     section.innerHTML = `
-      <button type="button" class="category-header-btn" id="catBtn_${catIdx}" aria-expanded="true">
+      <button type="button" class="category-header-btn" id="catBtn_${catIdx}" aria-expanded="${isExpanded ? 'true' : 'false'}">
         <div class="category-header-title">
           <span class="category-icon">${catIcon}</span>
           <span class="category-name">${escapeHtml(cat.name)}</span>
@@ -589,15 +727,18 @@ function renderTabletMenu() {
 
     const btn = section.querySelector('.category-header-btn');
     const itemsGrid = section.querySelector('.category-items-grid');
+    itemsGrid.hidden = !isExpanded;
 
     btn.onclick = () => {
-      const isExpanded = btn.getAttribute('aria-expanded') === 'true';
-      btn.setAttribute('aria-expanded', isExpanded ? 'false' : 'true');
-      itemsGrid.hidden = isExpanded;
-      if (isExpanded) {
-        itemsGrid.style.setProperty('display', 'none', 'important');
-      } else {
-        itemsGrid.style.setProperty('display', 'grid', 'important');
+      const currentlyExpanded = btn.getAttribute('aria-expanded') === 'true';
+      const nextExpanded = !currentlyExpanded;
+      btn.setAttribute('aria-expanded', nextExpanded ? 'true' : 'false');
+      itemsGrid.hidden = !nextExpanded;
+      if (!forceOpenAll) {
+        state.hasUserToggledCategories = true;
+        if (nextExpanded) state.expandedCategoryIds.add(cat.id);
+        else state.expandedCategoryIds.delete(cat.id);
+        syncToggleAllButton(visibleCategories, isSearching);
       }
     };
 
@@ -681,8 +822,9 @@ function openInclusionModal(prod) {
   state.selectedInclusionProduct = prod;
   state.selectedInclusions = new Set();
 
+  const currency = state.table?.restaurant_currency_code || prod.currency_code || 'PYG';
   $('incModalProdName').textContent = prod.name;
-  $('incModalProdBasePrice').textContent = `Preço base: ${formatCurrency(prod.price)}`;
+  $('incModalProdBasePrice').textContent = `Preço base: ${formatCurrency(prod.price, currency)}`;
   $('incNotesInput').value = '';
 
   const list = $('incModalItemsList');
@@ -696,11 +838,11 @@ function openInclusionModal(prod) {
       const label = document.createElement('label');
       label.className = 'inclusion-option-item';
       const priceDelta = Number(inc.price_pyg || 0);
-      const priceText = priceDelta > 0 ? `+ ${formatCurrency(priceDelta)}` : 'Sem custo';
+      const priceText = priceDelta > 0 ? `+ ${formatCurrency(priceDelta, currency)}` : 'Sem custo';
 
       label.innerHTML = `
-        <input type="checkbox" data-inc-id="${inc.id}">
-        <span class="inclusion-option-name">${inc.name}</span>
+        <input type="checkbox" data-inc-id="${escapeHtml(inc.id)}">
+        <span class="inclusion-option-name">${escapeHtml(inc.name)}</span>
         <span class="inclusion-option-price">${priceText}</span>
       `;
 
@@ -731,11 +873,12 @@ function openInclusionModal(prod) {
 
 function updateInclusionModalTotal() {
   if (!state.selectedInclusionProduct) return;
+  const currency = state.table?.restaurant_currency_code || state.selectedInclusionProduct.currency_code || 'PYG';
   let total = state.selectedInclusionProduct.price || 0;
   for (const item of state.selectedInclusions) {
     total += Number(item.price_pyg || 0);
   }
-  $('incModalTotalPreview').textContent = formatCurrency(total);
+  $('incModalTotalPreview').textContent = formatCurrency(total, currency);
 }
 
 function closeInclusionModal() {
@@ -806,23 +949,25 @@ function updateTabletCartView() {
 
   footer.hidden = false;
   let total = 0;
+  const currency = state.table?.restaurant_currency_code || 'PYG';
 
   state.cart.forEach((item, index) => {
+    const itemCurrency = item.product.currency_code || currency;
     const itemTotal = (item.unit_price != null ? item.unit_price : item.product.price) * item.quantity;
     total += itemTotal;
 
     const row = document.createElement('div');
     row.className = 't-cart-row';
 
-    const optHtml = item.options_summary ? `<div style="font-size:0.75rem; color:#38bdf8; margin-top:2px;">🍋 + ${item.options_summary}</div>` : '';
-    const notesHtml = item.notes ? `<div style="font-size:0.75rem; color:#94a3b8; font-style:italic; margin-top:2px;">Obs: ${item.notes}</div>` : '';
+    const optHtml = item.options_summary ? `<div style="font-size:0.75rem; color:#38bdf8; margin-top:2px;">🍋 + ${escapeHtml(item.options_summary)}</div>` : '';
+    const notesHtml = item.notes ? `<div style="font-size:0.75rem; color:#94a3b8; font-style:italic; margin-top:2px;">Obs: ${escapeHtml(item.notes)}</div>` : '';
 
     row.innerHTML = `
       <div style="flex:1;">
-        <strong>${item.quantity}x ${item.product.name}</strong>
+        <strong>${item.quantity}x ${escapeHtml(item.product.name)}</strong>
         ${optHtml}
         ${notesHtml}
-        <div style="font-size:0.78rem; color:#38bdf8; font-weight:600; margin-top:2px;">${formatCurrency(itemTotal)}</div>
+        <div style="font-size:0.78rem; color:#38bdf8; font-weight:600; margin-top:2px;">${formatCurrency(itemTotal, itemCurrency)}</div>
       </div>
       <button type="button" class="btn-remove-dish" data-idx="${index}" style="color:#ef4444; border:none; background:none; cursor:pointer; font-weight:700; font-size:1.15rem; padding:0 4px;" title="Remover item">×</button>
     `;
@@ -835,10 +980,10 @@ function updateTabletCartView() {
     list.appendChild(row);
   });
 
-  $('tabletCartTotal').textContent = formatCurrency(total);
+  $('tabletCartTotal').textContent = formatCurrency(total, currency);
 }
 
-// Renderizar Pedidos em Andamento na Cozinha (Countdown Timer)
+// Renderizar Pedidos na Cozinha (Fila, Em preparo com cronômetro após início no KDS, e Prontos)
 function renderKitchenOrders() {
   const list = $('kitchenOrdersList');
   list.innerHTML = '';
@@ -847,38 +992,60 @@ function renderKitchenOrders() {
   $('comandaItemCount').textContent = `${activeOrders.length} ${activeOrders.length === 1 ? 'pedido' : 'pedidos'}`;
 
   if (!activeOrders.length) {
-    list.innerHTML = '<div class="empty-orders-text">Nenhum pedido em preparo no momento.</div>';
+    list.innerHTML = '<div class="empty-orders-text">Nenhum pedido na cozinha no momento.</div>';
     return;
   }
 
+  const itemStatusMeta = (rawStatus, orderStatus) => {
+    const st = orderStatus === 'ready' && rawStatus !== 'cancelled' ? 'station_ready' : (rawStatus || 'queued');
+    if (st === 'station_ready') return { cls: 'is-ready', label: 'Pronto' };
+    if (st === 'preparing') return { cls: 'is-preparing', label: 'Em preparo' };
+    if (st === 'waiting_release') return { cls: 'is-waiting', label: 'Aguardando' };
+    if (st === 'cancelled') return { cls: 'is-cancelled', label: 'Cancelado' };
+    return { cls: 'is-queued', label: 'Na fila' };
+  };
+
   activeOrders.forEach(ord => {
     const itemEl = document.createElement('div');
-    itemEl.className = `k-order-item ${ord.status === 'ready' ? 'status-ready' : ''}`;
+    let orderClass = 'status-pending';
+    let statusText = '📥 Na fila da cozinha';
 
-    let elapsedMin = 0;
-    if (ord.kitchen_started_at) {
-      const started = new Date(ord.kitchen_started_at.replace(' ', 'T') + 'Z').getTime();
-      const now = Date.now();
-      elapsedMin = Math.max(0, Math.floor((now - started) / 60000));
+    if (ord.status === 'ready') {
+      orderClass = 'status-ready';
+      statusText = '✓ Pronto para servir! Garçom a caminho';
+    } else if (ord.status === 'preparing') {
+      orderClass = 'status-preparing';
+      let elapsedMin = 0;
+      if (ord.kitchen_started_at) {
+        const started = new Date(ord.kitchen_started_at.replace(' ', 'T') + 'Z').getTime();
+        if (Number.isFinite(started)) {
+          elapsedMin = Math.max(0, Math.floor((Date.now() - started) / 60000));
+        }
+      }
+      const remainingMin = Math.max(0, (ord.estimated_prep_time_min || 20) - elapsedMin);
+      statusText = `🔥 Em preparo (~${remainingMin} min restantes)`;
     }
-    const remainingMin = Math.max(0, (ord.estimated_prep_time_min || 20) - elapsedMin);
 
-    let statusText = `⏱ Em preparo (~${remainingMin} min restantes)`;
-    if (ord.status === 'ready') statusText = '✓ Pronto para servir! Garçom a caminho';
+    itemEl.className = `k-order-item ${orderClass}`;
 
-    const itemsSummary = (ord.items || []).map(i => {
-      let s = `${i.quantity}x ${i.product_name}`;
-      if (i.options_summary) s += ` (${i.options_summary})`;
-      if (i.notes) s += ` [${i.notes}]`;
-      return s;
-    }).join(', ');
+    const itemsRowsHtml = (ord.items || []).map(i => {
+      const meta = itemStatusMeta(i.status, ord.status);
+      const optPart = i.options_summary ? ` <span class="k-order-item-extra">(${escapeHtml(i.options_summary)})</span>` : '';
+      const notePart = i.notes ? ` <span class="k-order-item-extra">[${escapeHtml(i.notes)}]</span>` : '';
+      return `
+        <div class="k-order-item-row">
+          <span class="k-order-item-name">${Number(i.quantity || 1)}x ${escapeHtml(i.product_name)}${optPart}${notePart}</span>
+          <span class="k-item-status-badge ${meta.cls}">${meta.label}</span>
+        </div>
+      `;
+    }).join('');
 
     itemEl.innerHTML = `
       <div class="k-order-head">
-        <span>Pedido #${ord.id.slice(0, 4).toUpperCase()}</span>
+        <span>Pedido #${escapeHtml(ord.id.slice(0, 4).toUpperCase())}</span>
         <span class="k-order-countdown">${statusText}</span>
       </div>
-      <div style="color: #cbd5e1; font-size: 0.84rem;">${itemsSummary || 'Itens diversos'}</div>
+      <div class="k-order-items-list">${itemsRowsHtml || '<div class="k-order-item-row"><span class="k-order-item-name">Itens diversos</span></div>'}</div>
     `;
 
     list.appendChild(itemEl);
@@ -1156,6 +1323,51 @@ async function init() {
   const tabDrinks = $('tabDrinks');
   if (tabFood) tabFood.onclick = () => switchMenuTab('food');
   if (tabDrinks) tabDrinks.onclick = () => switchMenuTab('drinks');
+
+  // Busca e expandir/recolher todas as categorias
+  const tabletMenuSearch = $('tabletMenuSearch');
+  const tabletMenuSearchClear = $('tabletMenuSearchClear');
+  if (tabletMenuSearch) {
+    tabletMenuSearch.addEventListener('input', e => {
+      state.menuSearchQuery = e.target.value;
+      if (tabletMenuSearchClear) tabletMenuSearchClear.hidden = !state.menuSearchQuery;
+      renderTabletMenu();
+    });
+  }
+  if (tabletMenuSearchClear) {
+    tabletMenuSearchClear.addEventListener('click', () => {
+      state.menuSearchQuery = '';
+      if (tabletMenuSearch) {
+        tabletMenuSearch.value = '';
+        tabletMenuSearch.focus();
+      }
+      tabletMenuSearchClear.hidden = true;
+      renderTabletMenu();
+    });
+  }
+  const btnToggleAllCategories = $('btnToggleAllCategories');
+  if (btnToggleAllCategories) {
+    btnToggleAllCategories.addEventListener('click', () => {
+      const isDrinksTab = state.activeMenuTab === 'drinks';
+      const tabCategories = (state.menu || [])
+        .map(cat => ({
+          ...cat,
+          products: (cat.products || []).filter(prod => isDrinksTab ? isProductBeverage(prod, cat) : !isProductBeverage(prod, cat))
+        }))
+        .filter(cat => cat.products.length > 0);
+      const visibleCategories = state.selectedCategoryId === 'all'
+        ? tabCategories
+        : tabCategories.filter(cat => cat.id === state.selectedCategoryId);
+      const allExpanded = visibleCategories.length > 0 && visibleCategories.every(cat => state.expandedCategoryIds.has(cat.id));
+      state.hasUserToggledCategories = true;
+      if (allExpanded) {
+        state.expandedCategoryIds = new Set();
+      } else {
+        state.expandedCategoryIds = new Set(visibleCategories.map(cat => cat.id));
+      }
+      renderTabletMenu();
+    });
+  }
 
   // Modal de Inclusões / Adicionais
   if ($('btnCloseIncModal')) $('btnCloseIncModal').onclick = closeInclusionModal;

@@ -150,6 +150,24 @@
       partner: 'Parceiro'
     };
     const roleTag = roleTagMap[currentAccount.access_level] || '';
+    const masterLinksHtml = currentAccount.is_master ? `
+        <div class="cust-auth-menu-section">Acesso Master — Todas as Telas</div>
+        <a href="/central-telas.html">🗂️ Central de Telas</a>
+        <a href="/master-usuarios.html">👑 Gestão de Usuários</a>
+        <a href="/index.html">🏪 Restaurantes &amp; Aprovações</a>
+        <a href="/pulse-operacao.html">📊 Pulse Operação / BI</a>
+        <a href="/recepcao.html">🖥️ Painel Recepção</a>
+        <a href="/kds.html">🔥 Cozinha (KDS)</a>
+        <a href="/garcom.html">🍽️ App do Garçom</a>
+        <a href="/mesa.html">📱 Tablet de Mesa</a>
+        <a href="/fornecedores.html">🤝 Fornecedores &amp; Entregadores</a>
+        <a href="/fornecedor-portal.html">📦 Portal do Fornecedor</a>
+        <a href="/entregador.html">🛵 Portal do Entregador</a>
+    ` : `
+        ${currentAccount.supplier_id ? '<a href="/fornecedor-portal.html">Portal do Fornecedor</a>' : ''}
+        ${currentAccount.courier_id ? '<a href="/entregador.html">Portal do Entregador</a>' : ''}
+        ${currentAccount.is_restaurant_manager ? '<a href="/index.html">Painel do Restaurante</a>' : ''}
+    `;
     slot.innerHTML = `
       <button type="button" class="cust-avatar-pill" id="custAvatarToggle" aria-expanded="false">
         <span class="cust-avatar-circle">${escapeHtml(initials(currentAccount))}</span>
@@ -163,9 +181,7 @@
         <a href="/conta.html">Minha Conta</a>
         <a href="/conta.html#viagem">Home &amp; Modo Viagem</a>
         <a href="/conta.html#reservas">Minhas Reservas</a>
-        ${currentAccount.supplier_id ? '<a href="/fornecedor-portal.html">Portal do Fornecedor</a>' : ''}
-        ${currentAccount.courier_id ? '<a href="/entregador.html">Portal do Entregador</a>' : ''}
-        ${(currentAccount.is_master || currentAccount.is_restaurant_manager) ? '<a href="/index.html">Painel do Restaurante</a>' : ''}
+        ${masterLinksHtml}
         <button type="button" class="danger" id="custLogoutBtn">Sair</button>
       </div>
     `;

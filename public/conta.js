@@ -205,12 +205,20 @@ function renderIdentity(meData) {
 
   $('accHeroName').textContent = `Olá, ${acc.first_name || acc.name}!`;
   const badges = [];
+  if (acc.is_master) badges.push('<span class="id-pill id-pill-master">👑 Master</span>');
   badges.push(`<span class="id-pill">user_id: ${escapeHtml(acc.user_id.slice(0, 8))}…</span>`);
   if (acc.customer_id) badges.push(`<span class="id-pill">customer_id: ${escapeHtml(acc.customer_id.slice(0, 8))}…</span>`);
   if (acc.supplier_id) badges.push(`<span class="id-pill">supplier_id: ${escapeHtml(acc.supplier_id.slice(0, 8))}…</span>`);
   if (acc.courier_id) badges.push(`<span class="id-pill">courier_id: ${escapeHtml(acc.courier_id.slice(0, 8))}…</span>`);
   if (acc.restaurant_ids?.length) badges.push(`<span class="id-pill">restaurantes: ${acc.restaurant_ids.length}</span>`);
   $('accIdBadges').innerHTML = badges.join('');
+
+  if ($('btnMasterCentralTelas')) {
+    $('btnMasterCentralTelas').hidden = !acc.is_master;
+  }
+  if ($('btnMasterUsersPanel')) {
+    $('btnMasterUsersPanel').hidden = !acc.is_master;
+  }
 
   $('profFirst').value = acc.first_name || '';
   $('profLast').value = acc.last_name || '';

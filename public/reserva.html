@@ -255,9 +255,19 @@
 
         <div class="dishes-selection-grid">
           <div class="dishes-catalog-col">
-            <h3>Cardápio do Restaurante</h3>
+            <div class="dishes-catalog-header">
+              <h3>Cardápio do Restaurante</h3>
+              <div class="dish-search-box">
+                <svg class="dish-search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7"></circle>
+                  <path d="M20 20l-3.5-3.5"></path>
+                </svg>
+                <input type="search" id="dishSearchInput" class="dish-search-input" placeholder="Buscar prato, categoria ou descrição..." aria-label="Buscar no cardápio do restaurante" autocomplete="off">
+                <button type="button" id="dishSearchClear" class="dish-search-clear" aria-label="Limpar busca" hidden>×</button>
+              </div>
+            </div>
             <div class="dishes-list" id="dishesList">
-              <!-- Itens do cardápio com botão de adicionar -->
+              <!-- Itens do cardápio com busca, expansão de detalhes e botão de adicionar -->
             </div>
           </div>
 
@@ -534,6 +544,24 @@
 
     </div>
   </main>
+
+  <div id="dishLightboxModal" class="dish-lightbox-modal" hidden role="dialog" aria-modal="true" aria-labelledby="dishLightboxTitle">
+    <div class="dish-lightbox-backdrop" data-lightbox-close></div>
+    <div class="dish-lightbox-dialog">
+      <div class="dish-lightbox-header">
+        <div class="dish-lightbox-title-wrap">
+          <strong id="dishLightboxTitle">Foto do prato</strong>
+          <span id="dishLightboxCounter" class="dish-lightbox-counter">1 / 1</span>
+        </div>
+        <button type="button" class="dish-lightbox-close" id="btnCloseDishLightbox" aria-label="Fechar visualização">×</button>
+      </div>
+      <div class="dish-lightbox-stage">
+        <button type="button" class="dish-lightbox-nav prev" id="btnLightboxPrev" aria-label="Foto anterior">‹</button>
+        <img id="dishLightboxImg" src="" alt="Foto ampliada do prato">
+        <button type="button" class="dish-lightbox-nav next" id="btnLightboxNext" aria-label="Próxima foto">›</button>
+      </div>
+    </div>
+  </div>
 
   <script src="/customer-auth.js"></script>
   <script src="/reserva.js"></script>

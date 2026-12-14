@@ -130,6 +130,19 @@
             </button>
           </div>
 
+          <div class="menu-toolbar">
+            <div class="menu-search-box">
+              <svg class="menu-search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <circle cx="11" cy="11" r="7"></circle>
+                <path d="M20 20l-3.5-3.5"></path>
+              </svg>
+              <input type="search" id="tabletMenuSearch" class="menu-search-input" placeholder="Buscar prato, bebida ou descrição..." aria-label="Buscar no cardápio da mesa" autocomplete="off">
+              <button type="button" id="tabletMenuSearchClear" class="menu-search-clear" aria-label="Limpar busca" hidden>×</button>
+            </div>
+            <button type="button" id="btnToggleAllCategories" class="button ghost small menu-toggle-all-btn" hidden>Expandir todas</button>
+          </div>
+          <div id="menuCategoryPills" class="menu-category-pills" role="navigation" aria-label="Atalhos de categorias" hidden></div>
+
           <div class="tablet-menu-grid" id="tabletMenuGrid">
             <!-- Produtos carregados dinamicamente -->
           </div>
@@ -143,11 +156,11 @@
               <span id="comandaItemCount" class="badge">0 itens</span>
             </div>
 
-            <!-- Pedidos em Andamento na Cozinha com Contagem Regressiva -->
+            <!-- Pedidos na Cozinha (Fila, Preparo e Prontos) -->
             <div class="kitchen-orders-box">
-              <h4>🔥 Na Cozinha (Tempo de Preparo)</h4>
+              <h4>👨‍🍳 Pedidos na Cozinha</h4>
               <div id="kitchenOrdersList" class="kitchen-orders-list">
-                <div class="empty-orders-text">Nenhum pedido em preparo no momento.</div>
+                <div class="empty-orders-text">Nenhum pedido na cozinha no momento.</div>
               </div>
             </div>
 
