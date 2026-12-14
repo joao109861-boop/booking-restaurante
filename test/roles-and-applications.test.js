@@ -52,7 +52,7 @@ function cookieFrom(resOut) {
 const TINY_MP4_DATA_URL = 'data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDE=';
 const TINY_PNG_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
-test('Níveis de usuário, Master (joao.tavoni@gmail.com), solicitações com vídeo obrigatório e aprovação Master', async () => {
+test('Níveis de usuário, Master (joao.109861@gmail.com), solicitações com vídeo obrigatório, aprovação e Gestão de Usuários Master', async () => {
   await callApi('GET', '/api/health');
 
   const dbPath = fileURLToPath(new URL('../data/booking-restaurantes.sqlite', import.meta.url));
@@ -73,15 +73,16 @@ test('Níveis de usuário, Master (joao.tavoni@gmail.com), solicitações com v�
     db.prepare("INSERT INTO restaurants (id, slug, name, status) VALUES (?, ?, ?, 'draft')")
       .run(otherRestId, `outro-${uid}`, `Outro Restaurante ${uid}`);
 
-    // 2. Conta Master joao.tavoni@gmail.com (usa existente ou cria para o teste e limpa somente se criada aqui)
-    const existingMaster = db.prepare("SELECT id, role_global FROM users WHERE lower(email)='joao.tavoni@gmail.com'").get();
+    // 2. Conta Master joao.109861@gmail.com (usa existente ou cria para o teste e limpa somente se criada aqui)
+    const existingMaster = db.prepare("SELECT id, role_global FROM users WHERE lower(email)='joao.109861@gmail.com'").get();
     let masterCookie = '';
+    let masterUserId = existingMaster?.id || null;
     let createdMasterHere = false;
     if (!existingMaster) {
       const regMaster = await callApi('POST', '/api/customer/auth/register', {
         first_name: 'João',
-        last_name: 'Tavoni',
-        email: 'joao.tavoni@gmail.com',
+        last_name: 'Master',
+        email: 'joao.109861@gmail.com',
         password: 'MasterPassword123',
         lgpd_accepted: true
       });
@@ -90,6 +91,7 @@ test('Níveis de usuário, Master (joao.tavoni@gmail.com), solicitações com v�
       assert.equal(regMaster.json.account.access_level, 'master');
       assert.equal(regMaster.json.account.role_global, 'platform_admin');
       masterCookie = cookieFrom(regMaster);
+      masterUserId = regMaster.json.account.user_id;
       createdMasterHere = true;
     } else {
       assert.equal(existingMaster.role_global, 'platform_admin');
@@ -275,8 +277,132 @@ test('Níveis de usuário, Master (joao.tavoni@gmail.com), solicitações com v�
       assert.equal(html.includes('/components/role-guard.js'), true, `${page} deve carregar role-guard.js`);
     }
 
+    const masterUsersHtml = await readFile(fileURLToPath(new URL('../public/master-usuarios.html', import.meta.url)), 'utf8');
+    assert.equal(masterUsersHtml.includes('data-required-role="master"'), true);
+    assert.equal(masterUsersHtml.includes('/components/role-guard.js'), true);
+    assert.equal(masterUsersHtml.includes('href="/central-telas.html"'), true);
+
+    const contaHtml = await readFile(fileURLToPath(new URL('../public/conta.html', import.meta.url)), 'utf8');
+    assert.equal(contaHtml.includes('id="btnMasterUsersPanel"'), true);
+    assert.equal(contaHtml.includes('id="btnMasterCentralTelas"'), true);
+
+    // Roteamento inicial '/' -> principal.html, /home.html -> 302, /central-telas(.html) -> Master
+    const rootRes = await callApi('GET', '/');
+    assert.equal(rootRes.status, 200);
+    assert.equal(rootRes.text, principalHtml);
+    assert.equal(rootRes.text.includes('Central de Telas'), false);
+
+    const homeRedirectRes = await callApi('GET', '/home.html');
+    assert.equal(homeRedirectRes.status, 302);
+    assert.equal(homeRedirectRes.headers.Location, '/principal.html');
+
+    for (const centralPath of ['/central-telas', '/central-telas.html']) {
+      const centralRes = await callApi('GET', centralPath);
+      assert.equal(centralRes.status, 200);
+      assert.equal(centralRes.text.includes('Central de Telas'), true);
+      assert.equal(centralRes.text.includes('data-required-role="master"'), true);
+      assert.equal(centralRes.text.includes('/components/role-guard.js'), true);
+      assert.equal(centralRes.text.includes('/master-usuarios.html'), true);
+    }
+
+    // 11. Acesso do Master ao BI (com BI_AUTH_REQUIRED=true) via account_session
+    const prevBiFlag = process.env.BI_AUTH_REQUIRED;
+    process.env.BI_AUTH_REQUIRED = 'true';
+    const biMasterOk = await callApi('GET', `/api/analytics/overview?restaurant_id=${createdRestId}&period=30d`, null, masterHeaders);
+    assert.notEqual(biMasterOk.status, 401, 'Master com account_session não deve receber 401 no BI');
+    assert.notEqual(biMasterOk.status, 403, 'Master com account_session não deve receber 403 no BI');
+    if (prevBiFlag === undefined) delete process.env.BI_AUTH_REQUIRED;
+    else process.env.BI_AUTH_REQUIRED = prevBiFlag;
+
+    // 12. Gestão de Usuários Master (/api/admin/users)
+    const usersDenied = await callApi('GET', '/api/admin/users', null, ownerHeaders);
+    assert.equal(usersDenied.status, 403);
+
+    const usersListRes = await callApi('GET', '/api/admin/users', null, masterHeaders);
+    assert.equal(usersListRes.status, 200);
+    assert.equal(Array.isArray(usersListRes.json.users), true);
+    assert.equal(usersListRes.json.users.some(u => u.email === 'joao.109861@gmail.com' && u.is_master), true);
+
+    // Criar novo usuário pelo Master
+    const managedEmail = `gerido-${uid}@test.local`;
+    createdUserEmails.push(managedEmail);
+    const createUserRes = await callApi('POST', '/api/admin/users', {
+      first_name: 'Lucas',
+      last_name: 'Operador',
+      email: managedEmail,
+      phone: '+55 11 98888-1234',
+      password: 'TempPassword123',
+      role_global: 'user',
+      active: true
+    }, masterHeaders);
+    assert.equal(createUserRes.status, 201);
+    const managedId = createUserRes.json.user.id;
+    assert.equal(createUserRes.json.user.active, true);
+    assert.equal(createUserRes.json.user.password_hash, undefined);
+
+    // Desativar usuário -> bloqueia login
+    const deactivateRes = await callApi('PATCH', `/api/admin/users/${managedId}`, {
+      first_name: 'Lucas',
+      last_name: 'Desativado',
+      active: false
+    }, masterHeaders);
+    assert.equal(deactivateRes.status, 200);
+    assert.equal(deactivateRes.json.user.active, false);
+
+    const blockedLogin = await callApi('POST', '/api/customer/auth/login', {
+      email: managedEmail,
+      password: 'TempPassword123'
+    });
+    assert.notEqual(blockedLogin.status, 200);
+
+    // Reativar e atribuir papel de gestor no restaurante
+    const reactivateRes = await callApi('PATCH', `/api/admin/users/${managedId}`, { active: true }, masterHeaders);
+    assert.equal(reactivateRes.status, 200);
+    assert.equal(reactivateRes.json.user.active, true);
+
+    const rolesPutRes = await callApi('PUT', `/api/admin/users/${managedId}/restaurant-roles`, {
+      roles: [{ restaurant_id: createdRestId, role: 'manager' }]
+    }, masterHeaders);
+    assert.equal(rolesPutRes.status, 200);
+    assert.equal(rolesPutRes.json.user.access_level, 'manager');
+    assert.equal(rolesPutRes.json.user.restaurant_roles.length, 1);
+
+    // Redefinir senha e revogar sessões
+    const resetPwRes = await callApi('POST', `/api/admin/users/${managedId}/reset-password`, {
+      new_password: 'NewMasterSet999',
+      revoke_sessions: true
+    }, masterHeaders);
+    assert.equal(resetPwRes.status, 200);
+
+    const loginNewPw = await callApi('POST', '/api/customer/auth/login', {
+      email: managedEmail,
+      password: 'NewMasterSet999'
+    });
+    assert.equal(loginNewPw.status, 200);
+
+    const revokeSessRes = await callApi('POST', `/api/admin/users/${managedId}/revoke-sessions`, {}, masterHeaders);
+    assert.equal(revokeSessRes.status, 200);
+    assert.ok(revokeSessRes.json.revoked_count >= 1);
+
+    // Proteções da própria conta Master
+    const selfDeactivate = await callApi('PATCH', `/api/admin/users/${masterUserId}`, { active: false }, masterHeaders);
+    assert.equal(selfDeactivate.status, 400);
+    const selfDemote = await callApi('PATCH', `/api/admin/users/${masterUserId}`, { role_global: 'user' }, masterHeaders);
+    assert.equal(selfDemote.status, 400);
+    const selfDelete = await callApi('DELETE', `/api/admin/users/${masterUserId}`, null, masterHeaders);
+    assert.equal(selfDelete.status, 400);
+
+    // Exclusão permanente do usuário gerido
+    const deleteUserRes = await callApi('DELETE', `/api/admin/users/${managedId}`, null, masterHeaders);
+    assert.equal(deleteUserRes.status, 200);
+    assert.equal(deleteUserRes.json.deleted_id, managedId);
+
+    const afterDeleteList = await callApi('GET', `/api/admin/users?q=${encodeURIComponent(managedEmail)}`, null, masterHeaders);
+    assert.equal(afterDeleteList.status, 200);
+    assert.equal(afterDeleteList.json.users.some(u => u.id === managedId), false);
+
     if (createdMasterHere) {
-      createdUserEmails.push('joao.tavoni@gmail.com');
+      createdUserEmails.push('joao.109861@gmail.com');
     }
   } finally {
     if (createdAppId) db.prepare('DELETE FROM restaurant_applications WHERE id=?').run(createdAppId);

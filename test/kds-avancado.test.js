@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { handleRequest } from '../server.js';
 
 const dbPath = fileURLToPath(new URL('../data/booking-restaurantes.sqlite', import.meta.url));
 const db = new DatabaseSync(dbPath);
@@ -259,4 +261,140 @@ test('7. Isolamento estrito entre restaurantes diferentes', () => {
   assert.equal(stationsB[0].name, 'Grelha B');
 
   db.prepare('DELETE FROM restaurants WHERE id IN (?,?)').run(restA, restB);
+});
+
+function createMockReq(method, url, bodyObj = null) {
+  const payload = bodyObj !== null ? JSON.stringify(bodyObj) : '';
+  const stream = Readable.from(payload ? [Buffer.from(payload)] : []);
+  stream.method = method;
+  stream.url = url;
+  stream.headers = { host: 'localhost:3000' };
+  stream.socket = { remoteAddress: '127.0.0.1' };
+  return stream;
+}
+
+function createMockRes() {
+  const out = { status: 200, headers: {} };
+  const chunks = [];
+  return {
+    headersSent: false,
+    writeHead(status, headers = {}) {
+      out.status = status;
+      out.headers = { ...out.headers, ...headers };
+      this.headersSent = true;
+    },
+    end(data = '') {
+      if (data) chunks.push(Buffer.isBuffer(data) ? data : Buffer.from(String(data)));
+      out.text = Buffer.concat(chunks).toString('utf8');
+      try { out.json = JSON.parse(out.text); } catch { out.json = null; }
+    },
+    out
+  };
+}
+
+async function callApi(method, url, bodyObj = null) {
+  const res = createMockRes();
+  await handleRequest(createMockReq(method, url, bodyObj), res);
+  return res.out;
+}
+
+test('8. Ciclo KDS ↔ Mesa: pedido entra como pending (na fila) e só vira preparing quando KDS inicia', async () => {
+  await callApi('GET', '/api/health');
+
+  const restId = '00000000-0000-4000-9000-000000000081';
+  const areaId = '00000000-0000-4000-9000-000000000082';
+  const tableId = '00000000-0000-4000-9000-000000000083';
+  const qrToken = 'mesa-kds-ciclo-0083';
+  const catId = '00000000-0000-4000-9000-000000000084';
+  const prod1Id = '00000000-0000-4000-9000-000000000085';
+  const prod2Id = '00000000-0000-4000-9000-000000000086';
+
+  db.prepare('DELETE FROM restaurants WHERE id=?').run(restId);
+  try {
+    db.prepare("INSERT INTO restaurants (id,slug,name,status,timezone,currency_code) VALUES (?,?,?,?,?,?)")
+      .run(restId, 'teste-kds-ciclo', 'Teste KDS Ciclo', 'published', 'America/Asuncion', 'PYG');
+    db.prepare("INSERT INTO dining_areas (id,restaurant_id,name,kind) VALUES (?,?,?,?)").run(areaId, restId, 'Salão', 'indoor');
+    db.prepare("INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,capacity_min,capacity_max,qr_code_token,current_status,active) VALUES (?,?,?,?,?,?,?,?,1)")
+      .run(tableId, restId, areaId, 'M08', 2, 4, qrToken, 'occupied');
+    db.prepare("INSERT INTO product_categories (id,restaurant_id,name) VALUES (?,?,?)").run(catId, restId, 'Carnes');
+    db.prepare("INSERT INTO products (id,restaurant_id,category_id,name,price,preparation_time_target_min) VALUES (?,?,?,?,?,?)")
+      .run(prod1Id, restId, catId, 'Assado de Tira', 90000, 20);
+    db.prepare("INSERT INTO products (id,restaurant_id,category_id,name,price,preparation_time_target_min) VALUES (?,?,?,?,?,?)")
+      .run(prod2Id, restId, catId, 'Bife de Chorizo', 95000, 22);
+
+    // 1. Pedido enviado pela mesa entra como pending, sem kitchen_started_at, itens queued
+    const createOrderRes = await callApi('POST', `/api/public/tables/${qrToken}/orders`, {
+      origin: 'tablet',
+      items: [
+        { product_id: prod1Id, quantity: 1, unit_price: 90000 },
+        { product_id: prod2Id, quantity: 1, unit_price: 95000 }
+      ]
+    });
+    assert.equal(createOrderRes.status, 201);
+    const orderId = createOrderRes.json.order_id;
+
+    const status1 = await callApi('GET', `/api/public/tables/${qrToken}/status`);
+    assert.equal(status1.status, 200);
+    const ord1 = status1.json.orders.find(o => o.id === orderId);
+    assert.ok(ord1);
+    assert.equal(ord1.status, 'pending');
+    assert.equal(ord1.kitchen_started_at, null);
+    assert.equal(ord1.items.length, 2);
+    assert.equal(ord1.items.every(i => i.status === 'queued'), true);
+
+    const board1 = await callApi('GET', `/api/restaurants/${restId}/kds/station-tasks`);
+    assert.equal(board1.status, 200);
+    const ticket1 = board1.json.tickets.find(t => t.id === orderId);
+    assert.ok(ticket1);
+    assert.equal(ticket1.status, 'pending');
+    assert.equal(ticket1.tasks.length, 2);
+
+    // 2. KDS inicia apenas o 1º item -> pedido vira preparing com kitchen_started_at; 2º item segue queued
+    const task1 = ticket1.tasks.find(t => t.task_name === 'Assado de Tira');
+    const task2 = ticket1.tasks.find(t => t.task_name === 'Bife de Chorizo');
+    const startRes = await callApi('PATCH', `/api/restaurants/${restId}/kds/tasks/${task1.id}/bump`, {
+      next_status: 'preparing'
+    });
+    assert.equal(startRes.status, 200);
+
+    const status2 = await callApi('GET', `/api/public/tables/${qrToken}/status`);
+    const ord2 = status2.json.orders.find(o => o.id === orderId);
+    assert.equal(ord2.status, 'preparing');
+    assert.ok(ord2.kitchen_started_at, 'kitchen_started_at deve ser preenchido ao iniciar no KDS');
+    assert.equal(ord2.items.find(i => i.product_name === 'Assado de Tira').status, 'preparing');
+    assert.equal(ord2.items.find(i => i.product_name === 'Bife de Chorizo').status, 'queued');
+
+    // 3. Concluir ambos os itens -> pedido vira ready e itens station_ready
+    await callApi('PATCH', `/api/restaurants/${restId}/kds/tasks/${task1.id}/bump`, {});
+    await callApi('PATCH', `/api/restaurants/${restId}/kds/tasks/${task2.id}/bump`, {});
+
+    const status3 = await callApi('GET', `/api/public/tables/${qrToken}/status`);
+    const ord3 = status3.json.orders.find(o => o.id === orderId);
+    assert.equal(ord3.status, 'ready');
+    assert.equal(ord3.items.every(i => i.status === 'station_ready'), true);
+
+    // 4. Retrocompatibilidade: pedido legado gravado como 'preparing' mas sem nenhuma tarefa iniciada
+    const legacyOrderId = randomUUID();
+    const legacyItemId = randomUUID();
+    const legacyStationId = db.prepare('SELECT id FROM kds_stations WHERE restaurant_id=? LIMIT 1').get(restId).id;
+    db.prepare("INSERT INTO table_orders (id, restaurant_id, table_id, origin, status, kitchen_started_at) VALUES (?,?,?,?, 'preparing', CURRENT_TIMESTAMP)")
+      .run(legacyOrderId, restId, tableId, 'tablet');
+    db.prepare("INSERT INTO table_order_items (id, order_id, product_id, quantity, status) VALUES (?,?,?,1,'queued')")
+      .run(legacyItemId, legacyOrderId, prod1Id);
+    db.prepare("INSERT INTO kds_station_tasks (id, restaurant_id, order_id, order_item_id, station_id, task_name, quantity, status) VALUES (?,?,?,?,?,?,1,'queued')")
+      .run(randomUUID(), restId, legacyOrderId, legacyItemId, legacyStationId, 'Assado de Tira');
+
+    const status4 = await callApi('GET', `/api/public/tables/${qrToken}/status`);
+    const legacyOrd = status4.json.orders.find(o => o.id === legacyOrderId);
+    assert.ok(legacyOrd);
+    assert.equal(legacyOrd.status, 'pending');
+    assert.equal(legacyOrd.kitchen_started_at, null);
+
+    const board4 = await callApi('GET', `/api/restaurants/${restId}/kds/station-tasks`);
+    assert.equal(board4.status, 200);
+    const legacyTicket = board4.json.tickets.find(t => t.id === legacyOrderId);
+    assert.equal(legacyTicket.status, 'pending');
+  } finally {
+    db.prepare('DELETE FROM restaurants WHERE id=?').run(restId);
+  }
 });

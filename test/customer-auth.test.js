@@ -70,8 +70,12 @@ test('Área de Clientes: user_id, perfis por papel, visibilidade de cardápio, r
     db.prepare("INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,capacity_min,capacity_max,current_status,qr_code_token,active) VALUES (?,?,?,?,?,?,?,?,1)")
       .run(tableId, restId, areaId, 'M-10', 2, 4, 'available', qrToken);
     db.prepare("INSERT INTO product_categories (id,restaurant_id,name,sort_order,active) VALUES (?,?,?,?,1)").run(catId, restId, 'Pratos', 1);
-    db.prepare("INSERT INTO products (id,restaurant_id,category_id,name,description,price,currency_code,availability_status,active) VALUES (?,?,?,?,?,?,?,?,1)")
-      .run(prodId, restId, catId, 'Bife Especial', 'Alcatra com ervas frescas e alho', 89, 'BRL', 'available');
+    db.prepare("INSERT INTO products (id,restaurant_id,category_id,name,description,price,currency_code,preparation_time_target_min,availability_status,active) VALUES (?,?,?,?,?,?,?,?,?,1)")
+      .run(prodId, restId, catId, 'Bife Especial', 'Alcatra com ervas frescas e alho', 89, 'BRL', 32, 'available');
+    db.prepare("INSERT INTO product_images (id,restaurant_id,product_id,image_url,image_type,moderation_status,sort_order,is_primary,media_type) VALUES (?,?,?,?,?,?,?,?,?)")
+      .run(randomUUID(), restId, prodId, '/uploads/bife-1.jpg', 'official', 'approved', 0, 1, 'image');
+    db.prepare("INSERT INTO product_images (id,restaurant_id,product_id,image_url,image_type,moderation_status,sort_order,is_primary,media_type) VALUES (?,?,?,?,?,?,?,?,?)")
+      .run(randomUUID(), restId, prodId, '/uploads/bife-2.jpg', 'official', 'approved', 1, 0, 'image');
 
     // Reserva histórica com o mesmo e-mail antes de criar a conta
     db.prepare(`INSERT INTO reservations (id,restaurant_id,customer_name,customer_phone,customer_email,adults_count,reservation_date,reservation_time,status)
@@ -145,15 +149,25 @@ test('Área de Clientes: user_id, perfis por papel, visibilidade de cardápio, r
     assert.equal(pubProd.description, undefined);
     assert.equal(pubProd.price_hidden, true);
 
-    // 4b. ?context=reservation anônimo -> ainda oculta preço
+    // 4b. ?context=reservation anônimo -> oculta preço, mas libera descrição, fotos e tempo de preparo
     const preAnon = await callApi('GET', `/api/public/restaurants/${slug}?context=reservation`);
-    assert.equal(preAnon.json.menu[0].products[0].price, undefined);
+    assert.equal(preAnon.status, 200);
+    assert.equal(preAnon.json.menu_price_visibility, 'table_only');
+    const preAnonProd = preAnon.json.menu[0].products[0];
+    assert.equal(preAnonProd.price, undefined);
+    assert.equal(preAnonProd.price_hidden, true);
+    assert.equal(preAnonProd.description, 'Alcatra com ervas frescas e alho');
+    assert.deepEqual(preAnonProd.images, ['/uploads/bife-1.jpg', '/uploads/bife-2.jpg']);
+    assert.equal(preAnonProd.preparation_time_min, 32);
 
-    // 4c. ?context=reservation logado (Q1 = b) -> libera preço, mantém descrição oculta
+    // 4c. ?context=reservation logado (Q1 = b) -> libera preço, descrição, fotos e tempo de preparo
     const preAuth = await callApi('GET', `/api/public/restaurants/${slug}?context=reservation`, null, custHeaders);
     assert.equal(preAuth.json.menu_price_visibility, 'pre_reservation');
-    assert.equal(preAuth.json.menu[0].products[0].price, 89);
-    assert.equal(preAuth.json.menu[0].products[0].description, undefined);
+    const preAuthProd = preAuth.json.menu[0].products[0];
+    assert.equal(preAuthProd.price, 89);
+    assert.equal(preAuthProd.description, 'Alcatra com ervas frescas e alho');
+    assert.deepEqual(preAuthProd.images, ['/uploads/bife-1.jpg', '/uploads/bife-2.jpg']);
+    assert.equal(preAuthProd.preparation_time_min, 32);
 
     // 4d. Tablet da mesa mantém comportamento completo (Q2)
     const tblMenu = await callApi('GET', `/api/public/tables/${qrToken}/menu`);
