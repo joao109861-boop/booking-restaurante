@@ -32,7 +32,18 @@
     },
     {
       "src": "^/$",
-      "dest": "/home.html"
+      "dest": "/principal.html"
+    },
+    {
+      "src": "^/home\\.html$",
+      "status": 302,
+      "headers": {
+        "Location": "/principal.html"
+      }
+    },
+    {
+      "src": "^/central-telas/?$",
+      "dest": "/central-telas.html"
     },
     {
       "src": "^/sw\\.js$",
