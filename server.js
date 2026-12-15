@@ -58,6 +58,12 @@ import {
 } from './lib/reservations/no-show.js';
 import dotenv from 'dotenv';
 import { handleAiRequest } from './lib/ai/router.js';
+import {
+  expirePendingDeviceRequests,
+  generatePairingCode,
+  handleTableDeviceRequest,
+  initTableDevicesSchema
+} from './lib/table-devices.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 if (existsSync(join(root, '.env.local'))) { dotenv.config({ path: join(root, '.env.local'), override: false }); }
@@ -732,7 +738,9 @@ function normalizeRestaurant(r, existing = null) {
   return { ...value, ...locationData };
 }
 async function profile(id) {
-  const restaurant = await db.prepare('SELECT * FROM restaurants WHERE id=?').get(id); if (!restaurant) return null;
+  const restaurantRow = await db.prepare('SELECT * FROM restaurants WHERE id=?').get(id); if (!restaurantRow) return null;
+  const { tablet_logout_pin_hash, ...restSafe } = restaurantRow;
+  const restaurant = { ...restSafe, has_tablet_logout_pin: Boolean(tablet_logout_pin_hash) };
   const q = async (table, order='created_at') => await db.prepare(`SELECT * FROM ${table} WHERE restaurant_id=? ORDER BY ${order}`).all(id);
   const optionGroups=await db.prepare('SELECT g.*,c.name AS category_name FROM product_option_groups g JOIN product_categories c ON c.id=g.category_id AND c.restaurant_id=g.restaurant_id WHERE g.restaurant_id=? ORDER BY c.sort_order,g.sort_order,g.name').all(id);
   const optionValues=await db.prepare('SELECT v.* FROM product_option_values v JOIN product_option_groups g ON g.id=v.group_id WHERE g.restaurant_id=? ORDER BY g.sort_order,v.sort_order,v.name').all(id);
@@ -748,6 +756,12 @@ function completeness(p) {
 }
 async function upsertAll(p, id) {
   const existing=id ? await db.prepare('SELECT * FROM restaurants WHERE id=?').get(id) : null;
+  const rawPin = p.restaurant?.tablet_logout_pin != null ? String(p.restaurant.tablet_logout_pin).trim() : '';
+  if (rawPin && !/^\d{4,6}$/.test(rawPin)) {
+    throw new Error('O PIN de logout dos tablets deve ter entre 4 e 6 dígitos numéricos.');
+  }
+  const clearPin = p.restaurant?.clear_tablet_logout_pin === true;
+  const nextPinHash = rawPin ? hashPassword(rawPin) : null;
   const r=normalizeRestaurant(p.restaurant || {}, existing);
   const restaurantId=existing ? id : randomUUID();
   const layoutUpload=p.layoutImageData ? await saveUpload(p.layoutImageData,'image') : null;
@@ -782,10 +796,15 @@ async function upsertAll(p, id) {
       location_confirmed_at=excluded.location_confirmed_at,location_confirmed_by=excluded.location_confirmed_by,location_updated_at=excluded.location_updated_at,
       updated_at=CURRENT_TIMESTAMP`).run({id:restaurantId, legal_name:null, phone:null, social_url:null, address:null, city:null, neighborhood:null, lat:null, lng:null, price_range:null, status:'draft', timezone:'America/Asuncion', currency_code:'PYG', ...r});
     if (layoutUpload) await db.prepare('UPDATE restaurants SET layout_image_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(layoutUpload.path,restaurantId);
+    if (nextPinHash) {
+      await db.prepare('UPDATE restaurants SET tablet_logout_pin_hash=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(nextPinHash, restaurantId);
+    } else if (clearPin) {
+      await db.prepare('UPDATE restaurants SET tablet_logout_pin_hash=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(restaurantId);
+    }
     for (const table of ['recipe_items','product_images','restaurant_media']) await db.prepare(`DELETE FROM ${table} WHERE restaurant_id=?`).run(restaurantId);
     await db.prepare('DELETE FROM product_option_values WHERE group_id IN (SELECT id FROM product_option_groups WHERE restaurant_id=?)').run(restaurantId);
     const prevAreas = await db.prepare('SELECT id, name FROM dining_areas WHERE restaurant_id=?').all(restaurantId);
-    const prevTables = await db.prepare('SELECT id, table_code, qr_code_token, current_status, current_reservation_id, assigned_waiter_name, allows_grouping FROM restaurant_tables WHERE restaurant_id=?').all(restaurantId);
+    const prevTables = await db.prepare('SELECT id, table_code, qr_code_token, pairing_code, draft_cart_json, current_status, current_reservation_id, assigned_waiter_name, allows_grouping FROM restaurant_tables WHERE restaurant_id=?').all(restaurantId);
     const prevById = new Map(prevTables.map(row => [row.id, row]));
     const prevByCode = new Map(prevTables.map(row => [String(row.table_code || '').trim().toLowerCase(), row]));
     const prevCategories = await db.prepare('SELECT id, name FROM product_categories WHERE restaurant_id=?').all(restaurantId);
@@ -853,22 +872,25 @@ async function upsertAll(p, id) {
       const tableId = t._resolvedId;
       const slugCode = (t.table_code || 'mesa').toLowerCase().replace(/[^a-z0-9]/g, '-');
       const qrToken = t.qr_code_token || prev?.qr_code_token || `mesa-${slugCode}-${randomUUID().slice(0, 8)}`;
+      const pairingCode = t.pairing_code || prev?.pairing_code || generatePairingCode(t.table_code);
+      const draftCartJson = prev?.draft_cart_json ?? null;
       const currentStatus = prev?.current_status || 'available';
       const currentReservationId = prev?.current_reservation_id || null;
       const assignedWaiterName = prev?.assigned_waiter_name || null;
       const allowsGrouping = t.allows_grouping != null ? (t.allows_grouping ? 1 : 0) : (prev?.allows_grouping ?? 1);
       await db.prepare(`
-        INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,table_type_id,capacity_min,capacity_max,accessible,active,layout_x,layout_y,notes,climate_controlled,heated,qr_code_token,current_status,current_reservation_id,assigned_waiter_name,allows_grouping)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,table_type_id,capacity_min,capacity_max,accessible,active,layout_x,layout_y,notes,climate_controlled,heated,qr_code_token,pairing_code,draft_cart_json,current_status,current_reservation_id,assigned_waiter_name,allows_grouping)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET
           area_id=excluded.area_id, table_code=excluded.table_code, table_type_id=excluded.table_type_id,
           capacity_min=excluded.capacity_min, capacity_max=excluded.capacity_max, accessible=excluded.accessible,
           active=excluded.active, layout_x=excluded.layout_x, layout_y=excluded.layout_y, notes=excluded.notes,
           climate_controlled=excluded.climate_controlled, heated=excluded.heated, qr_code_token=excluded.qr_code_token,
+          pairing_code=excluded.pairing_code, draft_cart_json=excluded.draft_cart_json,
           current_status=excluded.current_status, current_reservation_id=excluded.current_reservation_id,
           assigned_waiter_name=excluded.assigned_waiter_name, allows_grouping=excluded.allows_grouping,
           updated_at=CURRENT_TIMESTAMP
-      `).run(tableId,restaurantId,t.area_id, t.table_code,t.table_type_id||null,Number(t.capacity_min||1),Number(t.capacity_max),t.accessible?1:0,t.active===false?0:1,t.layout_x??null,t.layout_y??null,t.notes||null,t.climate_controlled?1:0,t.heated?1:0,qrToken,currentStatus,currentReservationId,assignedWaiterName,allowsGrouping);
+      `).run(tableId,restaurantId,t.area_id, t.table_code,t.table_type_id||null,Number(t.capacity_min||1),Number(t.capacity_max),t.accessible?1:0,t.active===false?0:1,t.layout_x??null,t.layout_y??null,t.notes||null,t.climate_controlled?1:0,t.heated?1:0,qrToken,pairingCode,draftCartJson,currentStatus,currentReservationId,assignedWaiterName,allowsGrouping);
     }
     for (const c of resolvedCategories) {
       await db.prepare(`
@@ -1520,10 +1542,12 @@ export async function handleRequest(req, res) { try {
     const handled = await handleAnalyticsRequest(req, res, u, { db, body, json });
     if (handled) return;
   }
+  if (await handleTableDeviceRequest(db, req, res, u, { body, json })) return;
   if (u.pathname.startsWith('/api/customer/') || u.pathname.startsWith('/api/partner-accounts/')) {
     const handled = await handleCustomerRequest(req, res, u, { db, body, json });
     if (handled) return;
   }
+  if (await handleTableDeviceRequest(db, req, res, u, { body, json })) return;
   if (u.pathname.startsWith('/api/ai/')) {
     const handled = await handleAiRequest(req, res, u, {
       db,
@@ -1535,6 +1559,7 @@ export async function handleRequest(req, res) { try {
     });
     if (handled) return;
   }
+  if (await handleTableDeviceRequest(db, req, res, u, { body, json })) return;
   if (u.pathname==='/api/health' && req.method==='GET') {
     const cuisinesCount = (await db.prepare('SELECT COUNT(*) AS c FROM cuisines').get())?.c || 0;
     const restaurantsCount = (await db.prepare('SELECT COUNT(*) AS c FROM restaurants').get())?.c || 0;
@@ -3810,8 +3835,8 @@ async function generateUniqueRestaurantSlug(name) {
     }
 
     const resId = sourceTable.current_reservation_id;
-    await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL WHERE id=?").run(sourceTable.id);
-    await db.prepare("UPDATE restaurant_tables SET current_status='occupied', current_reservation_id=? WHERE id=?").run(resId || null, targetTable.id);
+    await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL, draft_cart_json=NULL WHERE id=?").run(sourceTable.id);
+    await db.prepare("UPDATE restaurant_tables SET current_status='occupied', current_reservation_id=?, draft_cart_json=COALESCE(?, draft_cart_json) WHERE id=?").run(resId || null, sourceTable.draft_cart_json || null, targetTable.id);
 
     if (resId) {
       await db.prepare('DELETE FROM reservation_tables WHERE reservation_id=? AND table_id=?').run(resId, sourceTable.id);
@@ -4055,7 +4080,7 @@ async function generateUniqueRestaurantSlug(name) {
       await db.prepare("UPDATE reservations SET status='completed', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(table.current_reservation_id);
     }
     await db.prepare("UPDATE table_orders SET status='delivered' WHERE table_id=? AND status IN ('pending','preparing','ready')").run(table.id);
-    await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL WHERE id=?").run(table.id);
+    await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL, draft_cart_json=NULL WHERE id=?").run(table.id);
 
     return json(res, 200, {
       ok: true,
@@ -4069,6 +4094,7 @@ async function generateUniqueRestaurantSlug(name) {
   if (operationalDashboardMatch && req.method === 'GET') {
     await expirePendingReservationDeposits();
     await expirePendingCheckinRequests();
+    await expirePendingDeviceRequests(db);
     const restId = operationalDashboardMatch[1];
     const restaurant = await db.prepare('SELECT id, name, slug, timezone FROM restaurants WHERE id=?').get(restId);
     if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
@@ -4078,7 +4104,7 @@ async function generateUniqueRestaurantSlug(name) {
 
     const tables = await db.prepare(`
       SELECT t.id, t.table_code, t.capacity_min, t.capacity_max, t.allows_grouping, t.current_status,
-             t.climate_controlled, t.heated, t.layout_x, t.layout_y, t.qr_code_token, t.assigned_waiter_name,
+             t.climate_controlled, t.heated, t.layout_x, t.layout_y, t.qr_code_token, t.pairing_code, t.assigned_waiter_name,
              t.current_reservation_id,
              a.name AS area_name, a.kind AS area_kind, tt.icon_key,
              r.customer_name, r.reservation_date, r.reservation_time, r.expected_duration_min, r.status AS reservation_status,
@@ -4248,6 +4274,33 @@ async function generateUniqueRestaurantSlug(name) {
       });
     }
 
+    const pendingDeviceRequests = await db.prepare(`
+      SELECT dr.id, dr.table_id, dr.device_label, dr.ip_address, dr.created_at, dr.expires_at, t.table_code
+      FROM table_device_requests dr
+      JOIN restaurant_tables t ON t.id = dr.table_id
+      WHERE dr.restaurant_id = ? AND dr.status = 'pending'
+      ORDER BY dr.created_at ASC
+    `).all(restId);
+
+    for (const dr of pendingDeviceRequests) {
+      alerts.push({
+        type: 'table_device_request',
+        request_id: dr.id,
+        table_id: dr.table_id,
+        table_code: dr.table_code,
+        device_label: dr.device_label || 'Novo dispositivo',
+        created_at: dr.created_at,
+        message: `Novo dispositivo (${dr.device_label || 'Tablet'}) solicita pareamento na ${dr.table_code} (substituirá o aparelho atual)`
+      });
+    }
+
+    const activeDevices = await db.prepare(`
+      SELECT table_id, device_label, paired_at
+      FROM table_devices
+      WHERE restaurant_id = ? AND status = 'active'
+    `).all(restId);
+    const activeDeviceByTable = new Map(activeDevices.map(d => [d.table_id, d]));
+
     const { alerts: timingAlerts, reservationMetaById } = buildReceptionReservationAlerts(
       todayReservations,
       tables,
@@ -4261,11 +4314,17 @@ async function generateUniqueRestaurantSlug(name) {
       ...(reservationMetaById[r.id] || { delay_min: 0, grace_min: 15, remaining_grace_min: 15 })
     }));
 
-    const tablesWithCallInfo = tables.map(t => ({
-      ...t,
-      has_waiter_call: pendingCallsTableIds.has(t.id),
-      has_order_ready: readyOrderTableIds.has(t.id)
-    }));
+    const tablesWithCallInfo = tables.map(t => {
+      const dev = activeDeviceByTable.get(t.id) || null;
+      return {
+        ...t,
+        has_waiter_call: pendingCallsTableIds.has(t.id),
+        has_order_ready: readyOrderTableIds.has(t.id),
+        device_paired: Boolean(dev),
+        device_label: dev?.device_label || null,
+        device_paired_at: dev?.paired_at || null
+      };
+    });
 
     return json(res, 200, {
       restaurant,
@@ -4388,7 +4447,7 @@ async function generateUniqueRestaurantSlug(name) {
       await db.prepare("UPDATE reservations SET status='completed', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(table.current_reservation_id);
     }
     await db.prepare("UPDATE table_orders SET status='delivered' WHERE table_id=? AND status IN ('pending','preparing','ready')").run(table.id);
-    await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL WHERE id=?").run(table.id);
+    await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL, draft_cart_json=NULL WHERE id=?").run(table.id);
     try {
       await db.prepare("UPDATE table_sessions SET departed_at=COALESCE(departed_at, CURRENT_TIMESTAMP), status='closed', updated_at=CURRENT_TIMESTAMP WHERE restaurant_id=? AND table_id=? AND status IN ('open','bill_requested','paid','cleaning')").run(restId, table.id);
       await recordOperationalEvent(db, { event_type: 'customer_checked_out', restaurant_id: restId, table_id: table.id });
@@ -5368,6 +5427,8 @@ for (const t of existingTables) {
     await db.prepare('UPDATE restaurant_tables SET qr_code_token=? WHERE id=?').run(token, t.id);
   }
 }
+
+await initTableDevicesSchema(db);
 
 // --- RESTAURANT PULSE: TABELAS & INICIALIZAÇÃO ---
 await db.exec(`
