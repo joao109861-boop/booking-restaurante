@@ -280,7 +280,7 @@ test('Níveis de usuário, Master (joao.109861@gmail.com), solicitações com v�
     const masterUsersHtml = await readFile(fileURLToPath(new URL('../public/master-usuarios.html', import.meta.url)), 'utf8');
     assert.equal(masterUsersHtml.includes('data-required-role="master"'), true);
     assert.equal(masterUsersHtml.includes('/components/role-guard.js'), true);
-    assert.equal(masterUsersHtml.includes('href="/central-telas.html"'), true);
+    assert.equal(masterUsersHtml.includes('href="/central-telas.html"'), false);
 
     const contaHtml = await readFile(fileURLToPath(new URL('../public/conta.html', import.meta.url)), 'utf8');
     assert.equal(contaHtml.includes('id="btnMasterUsersPanel"'), true);
