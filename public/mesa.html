@@ -10,44 +10,82 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="/customer-auth.css">
   <link rel="stylesheet" href="/mesa.css">
 </head>
 <body class="table-tablet-app">
   <header class="tablet-header">
     <div class="tablet-header-left">
       <div class="tablet-brand-row">
-        <a class="brand" href="/principal.html">
+        <div class="brand" aria-label="Booking Restaurantes">
           <span class="brand-mark">⌖</span>
           <span>Booking <small>MESA</small></span>
-        </a>
-        <span class="tablet-badge">TABLET DE MESA</span>
-        <div class="restaurant-selector-box">
-          <label for="selPublishedRestaurants" class="sr-only">Restaurante:</label>
-          <select id="selPublishedRestaurants" class="tablet-restaurant-select" title="Selecione o restaurante instalado neste tablet">
-            <option value="">Carregando restaurantes...</option>
-          </select>
         </div>
+        <span class="tablet-badge">TABLET DE MESA</span>
+        <span id="boundRestaurantName" class="bound-restaurant-name">Aguardando vínculo...</span>
       </div>
       <div class="table-title-row">
-        <select id="selCurrentTable" class="tablet-table-select" aria-label="Mesa do Tablet" title="Selecione a mesa deste tablet para testar múltiplas telas">
-          <option value="">Carregando mesa...</option>
-        </select>
-        <span id="tableAreaSub" class="table-area-sub">Carregando...</span>
-        <div id="liveStatusPill" class="live-status-pill status-green">
+        <h1 id="boundTableCode" class="bound-table-code">—</h1>
+        <span id="tableAreaSub" class="table-area-sub">Aponte para o QR Code da mesa para vincular</span>
+        <div id="liveStatusPill" class="live-status-pill status-green" hidden>
           <span class="status-dot"></span>
           <span id="statusPillText">🟢 Livre</span>
         </div>
       </div>
     </div>
-    <div class="tablet-header-right"></div>
+    <div class="tablet-header-right">
+      <button type="button" class="button ghost small" id="btnTabletLogout" hidden>Logout</button>
+    </div>
   </header>
 
   <main class="tablet-main">
     <div id="notice" role="status" aria-live="polite"></div>
 
+    <!-- MODO 0A: DISPOSITIVO NÃO VINCULADO -->
+    <section id="unpairedScreen" class="kiosk-unpaired-screen" hidden>
+      <div class="kiosk-card">
+        <div class="kiosk-icon" aria-hidden="true">📱</div>
+        <h2>Dispositivo não vinculado a nenhuma mesa</h2>
+        <p class="kiosk-desc">
+          Aponte a câmera nativa deste tablet para o <strong>QR Code da mesa</strong> (gerado no Cadastro ou na Recepção) para vincular este equipamento permanentemente.
+        </p>
+
+        <div class="kiosk-scanner-actions">
+          <button type="button" class="button primary" id="btnStartQrScan">📷 Ler QR Code pela câmera</button>
+        </div>
+
+        <div id="qrScannerBox" class="qr-scanner-box" hidden>
+          <video id="qrScannerVideo" playsinline muted></video>
+          <div class="qr-scanner-foot">
+            <span id="qrScannerHint">Aponte a câmera para o QR Code da mesa...</span>
+            <button type="button" class="button ghost small" id="btnStopQrScan">Fechar câmera</button>
+          </div>
+        </div>
+
+        <form id="manualPairForm" class="manual-pair-form">
+          <label for="manualPairCodeInput">Ou digite o código de pareamento da mesa</label>
+          <div class="manual-pair-row">
+            <input type="text" id="manualPairCodeInput" placeholder="Ex.: M01-8F3A" autocomplete="off" autocapitalize="characters">
+            <button type="submit" class="button secondary" id="btnManualPairSubmit">Vincular Mesa</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- MODO 0B: AGUARDANDO AUTORIZAÇÃO DE SUBSTITUIÇÃO -->
+    <section id="pendingApprovalScreen" class="kiosk-pending-screen" hidden>
+      <div class="kiosk-card">
+        <div class="kiosk-pulse-dot" aria-hidden="true"></div>
+        <h2>Aguardando autorização</h2>
+        <p class="kiosk-desc" id="pendingApprovalDetails">
+          Esta mesa já possui um equipamento vinculado. Solicite à Recepção ou ao Gestor que clique em <strong>Autorizar e substituir</strong>.
+        </p>
+        <p class="kiosk-sub-hint">Assim que autorizado, este tablet assumirá a mesa automaticamente mantendo reserva, pedidos e comanda.</p>
+        <button type="button" class="button ghost" id="btnCancelPendingPair">Cancelar</button>
+      </div>
+    </section>
+
     <!-- MODO 1: STANDBY / PRÉ-CHECK-IN (TELA DE BOAS-VINDAS E STATUS COLORIDO) -->
-    <div id="standbyScreen" class="standby-screen status-green">
+    <div id="standbyScreen" class="standby-screen status-green" hidden>
       <div class="standby-card">
         <div class="standby-status-indicator">
           <div class="large-status-circle"></div>
@@ -79,8 +117,7 @@
         </div>
 
         <div class="standby-qr-box">
-          <img id="standbyQrImg" src="" alt="QR Code da Mesa">
-          <p class="qr-help">Aponte a câmera do seu smartphone ou toque abaixo para iniciar a visita:</p>
+          <p class="qr-help">Toque abaixo para iniciar sua visita e liberar o cardápio digital:</p>
           <button type="button" class="button primary large full-width" id="btnStandbyCheckIn">
             ✓ Fazer Check-in nesta Mesa
           </button>
@@ -263,7 +300,47 @@
     </div>
   </div>
 
-  <script src="/customer-auth.js"></script>
+  <!-- Modal de Logout Protegido (Desvincular Equipamento) -->
+  <div id="logoutModal" class="tablet-modal" hidden>
+    <div class="tablet-modal-dialog">
+      <div class="tablet-modal-head">
+        <h3>Desvincular Equipamento (Logout)</h3>
+        <button type="button" class="modal-close" id="btnCloseLogoutModal">×</button>
+      </div>
+      <p class="help">Esta ação desvincula apenas este aparelho da mesa. Reservas, pedidos e a comanda aberta serão mantidos intactos.</p>
+
+      <div class="logout-tabs" role="tablist">
+        <button type="button" class="logout-tab active" id="logoutPinTab">PIN da Equipe</button>
+        <button type="button" class="logout-tab" id="logoutCredsTab">Login Gestor / Master</button>
+      </div>
+
+      <form id="logoutForm">
+        <div id="logoutPinPanel" class="field">
+          <label for="logoutPinInput">PIN numérico do restaurante (4 a 6 dígitos)</label>
+          <input type="password" id="logoutPinInput" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="Digite o PIN">
+        </div>
+
+        <div id="logoutCredsPanel" hidden>
+          <div class="field" style="margin-bottom:0.75rem;">
+            <label for="logoutEmailInput">E-mail de Gestor, Dono ou Master</label>
+            <input type="email" id="logoutEmailInput" autocomplete="username" placeholder="gestor@restaurante.com">
+          </div>
+          <div class="field">
+            <label for="logoutPasswordInput">Senha</label>
+            <input type="password" id="logoutPasswordInput" autocomplete="current-password" placeholder="Senha da conta">
+          </div>
+        </div>
+
+        <p id="logoutErrorMsg" class="logout-error-msg" hidden role="alert"></p>
+
+        <div class="modal-actions">
+          <button type="button" class="button ghost" id="btnCancelLogout">Cancelar</button>
+          <button type="submit" class="button primary" id="btnConfirmLogout">Confirmar Logout</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script src="/mesa.js"></script>
   <script src="/analytics-tracker.js" defer></script>
 </body>

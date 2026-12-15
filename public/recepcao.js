@@ -120,6 +120,21 @@ function renderAlerts() {
       return;
     }
 
+    if (alert.type === 'table_device_request' && alert.request_id) {
+      banner.className = 'alert-banner alert-device-request';
+      banner.innerHTML = `
+        <span>📱 <strong>${alert.message}</strong></span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="button small" data-approve-device="${alert.request_id}">✓ Autorizar e substituir</button>
+          <button type="button" class="button small ghost" data-reject-device="${alert.request_id}">✕ Recusar</button>
+        </div>
+      `;
+      banner.querySelector('[data-approve-device]').onclick = () => respondDeviceRequestFromReception(alert.request_id, 'approve');
+      banner.querySelector('[data-reject-device]').onclick = () => respondDeviceRequestFromReception(alert.request_id, 'reject');
+      container.appendChild(banner);
+      return;
+    }
+
     banner.className = `alert-banner alert-${alert.type}`;
     const icon = alert.type === 'bill' ? '💳' : (alert.type === 'guest_checkin_request' ? '🙋' : '👥');
 
@@ -216,7 +231,10 @@ function selectTable(table) {
   card.hidden = false;
 
   $('recSelTableCode').textContent = `${table.table_code} — ${table.area_name || 'Salão'}`;
-  $('recSelTableSub').textContent = `Capacidade: ${table.capacity_max} lugares · ${table.climate_controlled ? 'Climatizada' : ''} ${table.heated ? '· Aquecida' : ''}`;
+  const deviceStatusText = table.device_paired
+    ? `📱 Tablet vinculado (${table.device_label || 'ativo'})`
+    : '⚠️ Sem tablet vinculado';
+  $('recSelTableSub').textContent = `Capacidade: ${table.capacity_max} lugares · ${table.climate_controlled ? 'Climatizada · ' : ''}${table.heated ? 'Aquecida · ' : ''}${deviceStatusText}`;
 
   const pill = $('recSelTableStatusPill');
   const actions = $('recSelTableActions');
@@ -234,13 +252,6 @@ function selectTable(table) {
     btnWalkIn.textContent = 'Check-in Walk-in (Entrada sem Reserva) →';
     btnWalkIn.onclick = () => openWalkInModal(table);
     actions.appendChild(btnWalkIn);
-
-    const tabletLink = document.createElement('a');
-    tabletLink.className = 'button ghost small';
-    tabletLink.href = `/mesa.html?token=${encodeURIComponent(table.qr_code_token || '')}`;
-    tabletLink.target = '_blank';
-    tabletLink.textContent = 'Abrir Tablet da Mesa ↗';
-    actions.appendChild(tabletLink);
   } else if (status === 'reserved') {
     pill.classList.add('status-blue');
     pill.textContent = '🔵 Reservada';
@@ -262,16 +273,39 @@ function selectTable(table) {
 
     const btnRelease = document.createElement('button');
     btnRelease.className = 'button primary small';
-    btnRelease.textContent = status === 'bill_requested' ? 'Confirmar Pagamento & Liberar Mesa ✓' : 'Confirmar Pagamento & Liberar Mesa ✓';
+    btnRelease.textContent = 'Confirmar Pagamento & Liberar Mesa ✓';
     btnRelease.onclick = () => releaseTable(table.id);
     actions.appendChild(btnRelease);
+  }
 
-    const tabletLink = document.createElement('a');
-    tabletLink.className = 'button ghost small';
-    tabletLink.href = `/mesa.html?token=${encodeURIComponent(table.qr_code_token || '')}`;
-    tabletLink.target = '_blank';
-    tabletLink.textContent = 'Ver Comanda no Tablet ↗';
-    actions.appendChild(tabletLink);
+  const btnShowQr = document.createElement('button');
+  btnShowQr.type = 'button';
+  btnShowQr.className = 'button secondary small';
+  btnShowQr.textContent = '📱 Mostrar QR';
+  btnShowQr.onclick = () => window.TableQrModal?.open({
+    restaurantId: state.restaurantId,
+    tableId: table.id,
+    restaurantName: state.restaurant?.name || '',
+    tableCode: table.table_code,
+    onChanged: loadDashboard
+  });
+  actions.appendChild(btnShowQr);
+}
+
+async function respondDeviceRequestFromReception(requestId, decision) {
+  try {
+    const res = await fetch(`/api/restaurants/${encodeURIComponent(state.restaurantId)}/device-requests/${encodeURIComponent(requestId)}/respond`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Erro ao responder solicitação de dispositivo.');
+    notice(decision === 'approve' ? (data.message || 'Novo dispositivo autorizado!') : 'Solicitação de substituição recusada.', false);
+    loadDashboard();
+  } catch (err) {
+    notice(err.message);
   }
 }
 

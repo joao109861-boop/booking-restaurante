@@ -178,6 +178,14 @@
   flex-wrap: wrap;
 }
 
+.alert-banner.alert-device-request {
+  background: #fff7ed;
+  border: 1.5px solid var(--copper, #E67E22);
+  color: #9a3412;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 /* Layout Grid */
 .rec-grid {
   display: grid;

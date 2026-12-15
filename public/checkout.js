@@ -73,7 +73,7 @@ async function loadCheckoutSummary() {
       $('btnBackOrigin').href = '/garcom.html';
       $('btnBackOrigin').textContent = '← Voltar ao Terminal do Garçom';
     } else {
-      $('btnBackOrigin').href = `/mesa.html?token=${encodeURIComponent(state.token)}`;
+      $('btnBackOrigin').href = '/mesa.html';
       $('btnBackOrigin').textContent = '← Voltar à Mesa';
     }
 
@@ -332,7 +332,7 @@ function finishAndRedirect() {
   if (state.origin === 'garcom') {
     location.href = '/garcom.html';
   } else {
-    location.href = `/mesa.html?token=${encodeURIComponent(state.token)}`;
+    location.href = '/mesa.html';
   }
 }
 

@@ -1322,11 +1322,217 @@
   50% { opacity: 0.8; }
 }
 
+.bound-restaurant-name {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #F7F3E9;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.bound-table-code {
+  margin: 0;
+  font-family: Montserrat, Arial, sans-serif;
+  font-size: 1.45rem;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+/* Telas Modo Kiosk (Desvinculado / Aguardando Aprovação) */
+.kiosk-unpaired-screen,
+.kiosk-pending-screen {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+}
+
+.kiosk-card {
+  width: min(100%, 520px);
+  background: #12312C;
+  border: 1.5px solid #27544D;
+  border-radius: 20px;
+  padding: 2rem 1.75rem;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.35);
+}
+
+.kiosk-card h2 {
+  margin: 0;
+  font-family: Montserrat, Arial, sans-serif;
+  font-size: 1.45rem;
+  color: #ffffff;
+}
+
+.kiosk-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  background: rgba(230, 126, 34, 0.16);
+  border: 1.5px solid var(--copper, #E67E22);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.9rem;
+}
+
+.kiosk-desc {
+  margin: 0;
+  color: #D6E2DF;
+  font-size: 0.95rem;
+  line-height: 1.55;
+}
+
+.kiosk-sub-hint {
+  margin: 0;
+  color: #A8C0BA;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.kiosk-pulse-dot {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  background: var(--copper, #E67E22);
+  box-shadow: 0 0 0 0 rgba(230, 126, 34, 0.65);
+  animation: kioskPulse 1.6s infinite;
+}
+
+@keyframes kioskPulse {
+  0% { box-shadow: 0 0 0 0 rgba(230, 126, 34, 0.65); }
+  70% { box-shadow: 0 0 0 18px rgba(230, 126, 34, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(230, 126, 34, 0); }
+}
+
+.kiosk-scanner-actions {
+  display: flex;
+  gap: 0.75rem;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.qr-scanner-box {
+  width: 100%;
+  background: #0B1F1C;
+  border: 1.5px solid var(--copper, #E67E22);
+  border-radius: 14px;
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+#qrScannerVideo {
+  width: 100%;
+  max-height: 260px;
+  border-radius: 10px;
+  background: #000;
+  object-fit: cover;
+}
+
+.qr-scanner-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+  color: #F4A261;
+}
+
+.manual-pair-form {
+  width: 100%;
+  padding-top: 1rem;
+  border-top: 1px solid #234E47;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  text-align: left;
+}
+
+.manual-pair-form label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #A8C0BA;
+}
+
+.manual-pair-row {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.manual-pair-row input {
+  flex: 1 1 180px;
+  margin-top: 0;
+  background: #0B1F1C;
+  color: #F7F3E9;
+  border: 1.5px solid #27544D;
+  font-family: ui-monospace, Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+}
+
+.logout-tabs {
+  display: flex;
+  gap: 0.4rem;
+  background: #0B1F1C;
+  border: 1px solid #27544D;
+  border-radius: 10px;
+  padding: 4px;
+  margin: 0.85rem 0 1rem;
+}
+
+.logout-tab {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: #A8C0BA;
+  font-weight: 700;
+  font-size: 0.85rem;
+  padding: 8px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.logout-tab.active {
+  background: var(--copper, #E67E22);
+  color: #ffffff;
+}
+
+.logout-error-msg {
+  margin: 0.75rem 0 0;
+  padding: 0.6rem 0.85rem;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid #ef4444;
+  color: #fecaca;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
 /* Regras finais garantem que nenhum display override sobreponha elementos ocultos */
 [hidden],
 .tablet-modal[hidden],
 #inclusionModal[hidden],
 #switchModal[hidden],
+#logoutModal[hidden],
+#unpairedScreen[hidden],
+#pendingApprovalScreen[hidden],
+#qrScannerBox[hidden],
+#btnTabletLogout[hidden],
+#liveStatusPill[hidden],
 .standby-screen[hidden],
 #standbyScreen[hidden],
 .active-screen[hidden],

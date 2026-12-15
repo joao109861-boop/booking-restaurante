@@ -4,13 +4,17 @@
 
 const $ = id => document.getElementById(id);
 
+const DEVICE_TOKEN_STORAGE_KEY = 'booking_table_device_token';
+
 const urlParams = new URLSearchParams(location.search);
 
 const state = {
-  restaurantSlug: urlParams.get('restaurant') || '',
-  token: urlParams.get('token') || '',
-  publishedRestaurants: [],
-  restaurantTables: [],
+  paired: false,
+  device: null,
+  pairCodeParam: urlParams.get('pair') || '',
+  tokenParam: urlParams.get('token') || '',
+  restaurantSlug: '',
+  token: '',
   table: null,
   reservation: null,
   pendingCheckinToken: null,
@@ -30,11 +34,49 @@ const state = {
   selectedInclusionProduct: null,
   selectedInclusions: new Set(),
   pollTimer: null,
+  pendingApprovalTimer: null,
+  pendingRequest: null,
+  draftSyncTimer: null,
+  qrScanStream: null,
+  qrScanRaf: null,
+  logoutMode: 'pin',
   isLoadingStatus: false,
   waiterCooldownUntil: 0,
   cooldownInterval: null,
   lastAttendedCallId: null
 };
+
+function getStoredDeviceToken() {
+  try {
+    return localStorage.getItem(DEVICE_TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function setStoredDeviceToken(token) {
+  try {
+    if (token) localStorage.setItem(DEVICE_TOKEN_STORAGE_KEY, token);
+    else localStorage.removeItem(DEVICE_TOKEN_STORAGE_KEY);
+  } catch {}
+}
+
+function deviceHeaders(extra = {}) {
+  const headers = { ...extra };
+  const tok = getStoredDeviceToken();
+  if (tok) headers['X-Table-Device-Token'] = tok;
+  return headers;
+}
+
+async function deviceApi(url, opts = {}) {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    ...opts,
+    headers: deviceHeaders({ 'Content-Type': 'application/json', ...(opts.headers || {}) })
+  });
+  const data = await res.json().catch(() => ({}));
+  return { res, data };
+}
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -66,7 +108,7 @@ function resetMenuState(clearCart = false) {
   state.hasUserToggledCategories = false;
   if (clearCart) {
     state.cart = [];
-    updateTabletCartView();
+    updateTabletCartView(true);
   }
 }
 
@@ -80,135 +122,253 @@ function notice(msg, isError = true) {
   n.innerHTML = msg ? `<div class="notice ${isError ? 'error' : 'success'}" style="margin-bottom: 1rem;">${msg}</div>` : '';
 }
 
-// Carrega Restaurantes Publicados para a Caixa de Seleção no Cabeçalho
-async function loadPublishedRestaurants() {
-  const sel = $('selPublishedRestaurants');
-  sel.innerHTML = '<option value="">Carregando restaurantes...</option>';
-
-  try {
-    const res = await fetch('/api/public/restaurants');
-    const data = await res.json();
-    state.publishedRestaurants = data.restaurants || [];
-
-    sel.innerHTML = '';
-    if (!state.publishedRestaurants.length) {
-      sel.innerHTML = '<option value="">Nenhum restaurante publicado</option>';
-      return;
-    }
-
-    state.publishedRestaurants.forEach(r => {
-      const opt = document.createElement('option');
-      opt.value = r.slug;
-      opt.textContent = `${r.name} (${r.neighborhood || r.city || 'Assunção'})`;
-      sel.appendChild(opt);
-    });
-
-    // Se temos restaurantSlug na URL, seleciona
-    if (state.restaurantSlug && state.publishedRestaurants.some(r => r.slug === state.restaurantSlug)) {
-      sel.value = state.restaurantSlug;
-    } else if (state.table?.restaurant_slug) {
-      sel.value = state.table.restaurant_slug;
-      state.restaurantSlug = state.table.restaurant_slug;
-    } else {
-      sel.value = state.publishedRestaurants[0].slug;
-      state.restaurantSlug = sel.value;
-    }
-
-    sel.onchange = () => {
-      const selectedSlug = sel.value;
-      if (!selectedSlug) return;
-      state.restaurantSlug = selectedSlug;
-      state.token = ''; // Limpa token atual para carregar Mesa 01 do novo restaurante
-      state.restaurantTables = [];
-      resetMenuState(true);
-      history.pushState(null, '', `?restaurant=${encodeURIComponent(selectedSlug)}`);
-      loadRestaurantAndTable(selectedSlug);
-    };
-  } catch (e) {
-    console.warn('Erro ao carregar restaurantes publicados:', e);
-  }
-}
-
-// Carrega Mesa 01 ou primeira mesa do restaurante selecionado
-async function loadRestaurantAndTable(slug) {
-  notice('');
-  try {
-    const res = await fetch(`/api/public/restaurants/${encodeURIComponent(slug)}`);
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Erro ao carregar restaurante.');
-
-    state.restaurantSlug = data.slug;
-    const tables = data.tables || [];
-    state.restaurantTables = tables;
-    resetMenuState(false);
-
-    if (!tables.length) {
-      // Aviso amigável caso restaurante não tenha mesas cadastradas
-      notice(`O restaurante ${data.name} está publicado, mas ainda não possui mesas ativas cadastradas. Configure as mesas no painel administrativo.`, true);
-      state.table = null;
-      state.token = '';
-      updateTableSelector([], '');
-      $('tableAreaSub').textContent = `${data.name} — Nenhuma mesa configurada`;
-      $('standbyScreen').hidden = false;
-      $('activeScreen').hidden = true;
-      $('standbyHeadline').textContent = 'Nenhuma Mesa Cadastrada';
-      $('standbySubhead').textContent = `O restaurante ${data.name} não possui mesas cadastradas no momento.`;
-      $('standbyQrImg').src = '';
-      return;
-    }
-
-    // Busca preferencialmente "Mesa 01", ou primeira mesa disponível
-    const mesa01 = tables.find(t => {
-      const code = (t.table_code || '').toLowerCase().replace(/\s+/g, '');
-      return code === 'mesa01' || code === 'mesa1' || code === '01' || code === '1';
-    }) || tables[0];
-
-    state.token = mesa01.qr_code_token;
-    updateTableSelector(tables, state.token);
-    await loadTableStatus();
-  } catch (err) {
-    notice(err.message);
-  }
-}
-
-// Atualiza o seletor de mesa no cabeçalho
-function updateTableSelector(tables, currentToken) {
-  const sel = $('selCurrentTable');
-  if (!sel) return;
-  sel.innerHTML = '';
-  if (!tables || !tables.length) {
-    sel.innerHTML = '<option value="">Sem Mesas</option>';
+function restoreDraftCart(serverItems) {
+  if (!Array.isArray(serverItems) || !serverItems.length) {
+    state.cart = [];
+    updateTabletCartView(true);
     return;
   }
-  tables.forEach(t => {
-    const opt = document.createElement('option');
-    opt.value = t.qr_code_token;
-    opt.textContent = `${t.table_code} (${t.area_name || 'Salão'})`;
-    sel.appendChild(opt);
-  });
-  if (currentToken) sel.value = currentToken;
+  const currency = state.table?.currency_code || state.table?.restaurant_currency_code || 'PYG';
+  state.cart = serverItems.map(item => ({
+    product: {
+      id: item.product_id,
+      name: item.name,
+      price: Number(item.price || 0),
+      currency_code: currency
+    },
+    quantity: Number(item.quantity || 1),
+    notes: item.notes || '',
+    options_summary: item.options_summary || '',
+    unit_price: Number(item.price || 0)
+  }));
+  updateTabletCartView(true);
+}
 
-  sel.onchange = () => {
-    const newToken = sel.value;
-    if (!newToken) return;
-    state.token = newToken;
-    history.replaceState(null, '', `?token=${encodeURIComponent(newToken)}`);
-    loadTableStatus();
-  };
+function syncDraftCart() {
+  if (!state.paired) return;
+  clearTimeout(state.draftSyncTimer);
+  state.draftSyncTimer = setTimeout(async () => {
+    try {
+      const items = (state.cart || []).map(c => ({
+        product_id: c.product?.id || '',
+        name: c.product?.name || '',
+        price: c.unit_price != null ? c.unit_price : (c.product?.price || 0),
+        quantity: c.quantity || 1,
+        notes: c.notes || '',
+        options_summary: c.options_summary || ''
+      }));
+      await deviceApi('/api/public/table-device/draft-cart', {
+        method: 'PUT',
+        body: JSON.stringify({ items })
+      });
+    } catch {}
+  }, 350);
+}
+
+function hideAllKioskViews() {
+  ['unpairedScreen', 'pendingApprovalScreen', 'standbyScreen', 'activeScreen'].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.hidden = true;
+    el.style.setProperty('display', 'none', 'important');
+  });
+}
+
+function enterUnpairedMode(message = '', isError = false) {
+  clearInterval(state.pollTimer);
+  state.pollTimer = null;
+  clearInterval(state.pendingApprovalTimer);
+  state.pendingApprovalTimer = null;
+  state.pendingRequest = null;
+  state.paired = false;
+  state.device = null;
+  state.table = null;
+  state.token = '';
+  state.restaurantSlug = '';
+  state.orders = [];
+  state.reservation = null;
+  resetMenuState(true);
+
+  if ($('boundRestaurantName')) $('boundRestaurantName').textContent = 'Aguardando vínculo...';
+  if ($('boundTableCode')) $('boundTableCode').textContent = '—';
+  if ($('tableAreaSub')) $('tableAreaSub').textContent = 'Aponte para o QR Code da mesa para vincular';
+  if ($('liveStatusPill')) $('liveStatusPill').hidden = true;
+  if ($('btnTabletLogout')) $('btnTabletLogout').hidden = true;
+
+  hideAllKioskViews();
+  const unpaired = $('unpairedScreen');
+  if (unpaired) {
+    unpaired.hidden = false;
+    unpaired.style.setProperty('display', 'flex', 'important');
+  }
+  notice(message, isError);
+}
+
+function showPendingApprovalMode(info) {
+  clearInterval(state.pollTimer);
+  state.pollTimer = null;
+  state.paired = false;
+  state.pendingRequest = info;
+
+  if ($('boundRestaurantName')) $('boundRestaurantName').textContent = info.table?.restaurant_name || 'Restaurante';
+  if ($('boundTableCode')) $('boundTableCode').textContent = info.table?.table_code || 'Mesa';
+  if ($('tableAreaSub')) $('tableAreaSub').textContent = `${info.table?.area_name || 'Salão'} · Aguardando autorização`;
+  if ($('liveStatusPill')) $('liveStatusPill').hidden = true;
+  if ($('btnTabletLogout')) $('btnTabletLogout').hidden = true;
+
+  const detailsEl = $('pendingApprovalDetails');
+  if (detailsEl) {
+    const existingName = info.existing_device?.device_label ? ` (${escapeHtml(info.existing_device.device_label)})` : '';
+    detailsEl.innerHTML = `A <strong>${escapeHtml(info.table?.table_code || 'mesa')}</strong> de <strong>${escapeHtml(info.table?.restaurant_name || 'restaurante')}</strong> já possui um equipamento ativo${existingName}. Solicite à Recepção ou ao Gestor que clique em <strong>Autorizar e substituir</strong>.`;
+  }
+
+  hideAllKioskViews();
+  const pendingEl = $('pendingApprovalScreen');
+  if (pendingEl) {
+    pendingEl.hidden = false;
+    pendingEl.style.setProperty('display', 'flex', 'important');
+  }
+  notice('');
+
+  clearInterval(state.pendingApprovalTimer);
+  state.pendingApprovalTimer = setInterval(pollPendingPairRequest, 2500);
+}
+
+async function pollPendingPairRequest() {
+  if (!state.pendingRequest) return;
+  const { request_id, request_secret } = state.pendingRequest;
+  try {
+    const { res, data } = await deviceApi(
+      `/api/public/table-device/pair-requests/${encodeURIComponent(request_id)}?secret=${encodeURIComponent(request_secret)}`
+    );
+    if (!res.ok) {
+      clearInterval(state.pendingApprovalTimer);
+      state.pendingApprovalTimer = null;
+      enterUnpairedMode(data.error || 'Solicitação expirada ou inválida.', true);
+      return;
+    }
+    if (data.status === 'paired') {
+      clearInterval(state.pendingApprovalTimer);
+      state.pendingApprovalTimer = null;
+      state.pendingRequest = null;
+      if (data.device_token) setStoredDeviceToken(data.device_token);
+      await enterPairedMode(data, 'Dispositivo autorizado e vinculado com sucesso!');
+    } else if (data.status === 'rejected') {
+      clearInterval(state.pendingApprovalTimer);
+      state.pendingApprovalTimer = null;
+      enterUnpairedMode('A solicitação de substituição foi recusada pela Recepção/Gestor.', true);
+    } else if (data.status === 'expired') {
+      clearInterval(state.pendingApprovalTimer);
+      state.pendingApprovalTimer = null;
+      enterUnpairedMode('O tempo da solicitação de pareamento expirou. Leia o QR Code novamente.', true);
+    }
+  } catch {}
+}
+
+async function enterPairedMode(data, successNotice = '') {
+  clearInterval(state.pendingApprovalTimer);
+  state.pendingApprovalTimer = null;
+  state.pendingRequest = null;
+  stopQrScanner();
+
+  state.paired = true;
+  state.device = data.device || null;
+  state.table = data.table || null;
+  state.token = data.table?.qr_code_token || '';
+  state.restaurantSlug = data.table?.restaurant_slug || '';
+
+  if ($('unpairedScreen')) {
+    $('unpairedScreen').hidden = true;
+    $('unpairedScreen').style.setProperty('display', 'none', 'important');
+  }
+  if ($('pendingApprovalScreen')) {
+    $('pendingApprovalScreen').hidden = true;
+    $('pendingApprovalScreen').style.setProperty('display', 'none', 'important');
+  }
+  if ($('liveStatusPill')) $('liveStatusPill').hidden = false;
+  if ($('btnTabletLogout')) $('btnTabletLogout').hidden = false;
+
+  if ($('boundRestaurantName')) {
+    $('boundRestaurantName').textContent = state.table?.restaurant_name || 'Restaurante';
+  }
+  if ($('boundTableCode')) {
+    $('boundTableCode').textContent = state.table?.table_code || 'Mesa';
+  }
+
+  restoreDraftCart(data.draft_cart || []);
+  if (successNotice) notice(successNotice, false);
+
+  await loadTableStatus();
+  clearInterval(state.pollTimer);
+  state.pollTimer = setInterval(pollBoundTableTick, 4000);
+}
+
+async function pairTableWithCode(rawCode) {
+  const clean = String(rawCode || '').trim();
+  if (!clean) {
+    notice('Informe ou escaneie o código da mesa.', true);
+    return;
+  }
+  try {
+    const { res, data } = await deviceApi('/api/public/table-device/pair', {
+      method: 'POST',
+      body: JSON.stringify({ pairing_code: clean })
+    });
+    if (!res.ok) {
+      throw new Error(data.error || 'Não foi possível vincular este dispositivo à mesa.');
+    }
+    if (data.status === 'paired') {
+      if (data.device_token) setStoredDeviceToken(data.device_token);
+      await enterPairedMode(data, data.already_paired ? '' : `Equipamento vinculado à ${data.table?.table_code || 'mesa'}!`);
+      return;
+    }
+    if (data.status === 'pending_approval') {
+      showPendingApprovalMode(data);
+    }
+  } catch (err) {
+    enterUnpairedMode(err.message, true);
+  }
+}
+
+async function verifyDeviceIntegrity() {
+  if (!state.paired) return false;
+  try {
+    const { res, data } = await deviceApi('/api/public/table-device/me');
+    if (res.ok && !data.paired) {
+      setStoredDeviceToken('');
+      const msg = data.revoke_reason === 'replaced'
+        ? 'Este equipamento foi substituído por outro dispositivo na mesa.'
+        : 'Este equipamento foi desvinculado da mesa.';
+      enterUnpairedMode(msg, true);
+      return false;
+    }
+  } catch {}
+  return true;
+}
+
+async function pollBoundTableTick() {
+  const ok = await verifyDeviceIntegrity();
+  if (ok) {
+    await loadTableStatus();
+    if (typeof pollPendingGuestCheckin === 'function') {
+      pollPendingGuestCheckin();
+    }
+  }
 }
 
 // Carregar Status da Mesa
 async function loadTableStatus() {
-  if (!state.token) {
-    await loadRestaurantAndTable(state.restaurantSlug || 'casa-assuncao');
-    return;
-  }
+  if (!state.paired || !state.token) return;
   if (state.isLoadingStatus) return;
   state.isLoadingStatus = true;
 
   try {
     const res = await fetch(`/api/public/tables/${encodeURIComponent(state.token)}/status`);
     const data = await res.json().catch(() => ({}));
+    if (res.status === 404) {
+      await verifyDeviceIntegrity();
+      return;
+    }
     if (!res.ok) throw new Error(data.error || 'Erro ao carregar status da mesa.');
 
     const prevRestaurantId = state.table?.restaurant_id || null;
@@ -243,30 +403,6 @@ async function loadTableStatus() {
 
     if (state.table?.restaurant_slug) {
       state.restaurantSlug = state.table.restaurant_slug;
-      const sel = $('selPublishedRestaurants');
-      if (sel) {
-        const hasOption = Array.from(sel.options).some(opt => opt.value === state.restaurantSlug);
-        if (!hasOption) {
-          const opt = document.createElement('option');
-          opt.value = state.restaurantSlug;
-          const statusSuffix = state.table.restaurant_status === 'draft' ? ' (Rascunho)' : '';
-          opt.textContent = `${state.table.restaurant_name || state.restaurantSlug}${statusSuffix}`;
-          sel.appendChild(opt);
-        }
-        if (sel.value !== state.restaurantSlug) {
-          sel.value = state.restaurantSlug;
-        }
-      }
-
-      if (Array.isArray(data.restaurant_tables) && data.restaurant_tables.length) {
-        state.restaurantTables = data.restaurant_tables;
-        updateTableSelector(state.restaurantTables, state.token);
-      } else {
-        const tableSel = $('selCurrentTable');
-        if (tableSel && tableSel.value !== state.token) {
-          tableSel.value = state.token;
-        }
-      }
     }
 
     updateUI();
@@ -280,14 +416,11 @@ async function loadTableStatus() {
 // Atualizar Interface conforme Status
 function updateUI() {
   const table = state.table;
-  if (!table) return;
+  if (!table || !state.paired) return;
 
-  const tableSel = $('selCurrentTable');
-  if (tableSel && tableSel.value !== table.qr_code_token) {
-    tableSel.value = table.qr_code_token;
-  }
-
-  $('tableAreaSub').textContent = `${table.area_name || 'Salão'} · Capacidade: ${table.capacity_max} lugares · ${table.restaurant_name || ''}`;
+  if ($('boundRestaurantName')) $('boundRestaurantName').textContent = table.restaurant_name || 'Restaurante';
+  if ($('boundTableCode')) $('boundTableCode').textContent = table.table_code || 'Mesa';
+  $('tableAreaSub').textContent = `${table.area_name || 'Salão'} · Capacidade: ${table.capacity_max} lugares`;
 
   const status = table.current_status; // 'available', 'occupied', 'reserved', 'bill_requested'
   const isCheckedIn = (status === 'occupied' || status === 'bill_requested');
@@ -295,20 +428,23 @@ function updateUI() {
   // Atualiza Pill do Cabeçalho
   const pill = $('liveStatusPill');
   const pillText = $('statusPillText');
-  pill.className = 'live-status-pill';
+  if (pill) {
+    pill.hidden = false;
+    pill.className = 'live-status-pill';
 
-  if (status === 'available') {
-    pill.classList.add('status-green');
-    pillText.textContent = '🟢 Livre';
-  } else if (status === 'reserved') {
-    pill.classList.add('status-blue');
-    pillText.textContent = '🔵 Reservada';
-  } else if (status === 'bill_requested') {
-    pill.classList.add('status-orange');
-    pillText.textContent = '🟠 Conta Solicitada';
-  } else {
-    pill.classList.add('status-red');
-    pillText.textContent = '🔴 Ocupada';
+    if (status === 'available') {
+      pill.classList.add('status-green');
+      pillText.textContent = '🟢 Livre';
+    } else if (status === 'reserved') {
+      pill.classList.add('status-blue');
+      pillText.textContent = '🔵 Reservada';
+    } else if (status === 'bill_requested') {
+      pill.classList.add('status-orange');
+      pillText.textContent = '🟠 Conta Solicitada';
+    } else {
+      pill.classList.add('status-red');
+      pillText.textContent = '🔴 Ocupada';
+    }
   }
 
   // Alterna entre Standby (Pré-Check-in) e Ativo (Pós-Check-in)
@@ -361,7 +497,7 @@ function updateUI() {
     } else {
       standbyScreen.classList.add('status-green');
       $('standbyHeadline').textContent = 'Mesa Livre e Pronta para Receber';
-      $('standbySubhead').textContent = 'Acomode-se confortavelmente. Toque no botão abaixo ou escaneie o QR Code para desbloquear o cardápio digital.';
+      $('standbySubhead').textContent = 'Acomode-se confortavelmente. Toque no botão abaixo para desbloquear o cardápio digital.';
       $('standbyReservationInfo').hidden = true;
       $('standbyReservationInfo').style.setProperty('display', 'none', 'important');
       if ($('guestCheckinSection')) {
@@ -369,9 +505,6 @@ function updateUI() {
         $('guestCheckinSection').style.setProperty('display', 'none', 'important');
       }
     }
-
-    const qrTarget = `${location.origin}/mesa.html?token=${state.token}`;
-    $('standbyQrImg').src = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(qrTarget)}`;
   } else {
     // Mesa Ocupada ou Conta Solicitada (Pós-Check-in)
     if (standbyScreen) {
@@ -936,14 +1069,16 @@ function addToTabletCart(prod, optionsSummary = '', unitPrice = null, notes = ''
   updateTabletCartView();
 }
 
-function updateTabletCartView() {
+function updateTabletCartView(skipSync = false) {
   const list = $('tabletCartItems');
   const footer = $('tabletCartFooter');
+  if (!list || !footer) return;
   list.innerHTML = '';
 
   if (!state.cart.length) {
     list.innerHTML = '<p class="help" style="margin:0.5rem 0;">Selecione itens ao lado para adicionar ao pedido.</p>';
     footer.hidden = true;
+    if (!skipSync) syncDraftCart();
     return;
   }
 
@@ -959,15 +1094,15 @@ function updateTabletCartView() {
     const row = document.createElement('div');
     row.className = 't-cart-row';
 
-    const optHtml = item.options_summary ? `<div style="font-size:0.75rem; color:#38bdf8; margin-top:2px;">🍋 + ${escapeHtml(item.options_summary)}</div>` : '';
-    const notesHtml = item.notes ? `<div style="font-size:0.75rem; color:#94a3b8; font-style:italic; margin-top:2px;">Obs: ${escapeHtml(item.notes)}</div>` : '';
+    const optHtml = item.options_summary ? `<div style="font-size:0.75rem; color:#F4A261; margin-top:2px;">🍋 + ${escapeHtml(item.options_summary)}</div>` : '';
+    const notesHtml = item.notes ? `<div style="font-size:0.75rem; color:#A8C0BA; font-style:italic; margin-top:2px;">Obs: ${escapeHtml(item.notes)}</div>` : '';
 
     row.innerHTML = `
       <div style="flex:1;">
         <strong>${item.quantity}x ${escapeHtml(item.product.name)}</strong>
         ${optHtml}
         ${notesHtml}
-        <div style="font-size:0.78rem; color:#38bdf8; font-weight:600; margin-top:2px;">${formatCurrency(itemTotal, itemCurrency)}</div>
+        <div style="font-size:0.78rem; color:#F4A261; font-weight:600; margin-top:2px;">${formatCurrency(itemTotal, itemCurrency)}</div>
       </div>
       <button type="button" class="btn-remove-dish" data-idx="${index}" style="color:#ef4444; border:none; background:none; cursor:pointer; font-weight:700; font-size:1.15rem; padding:0 4px;" title="Remover item">×</button>
     `;
@@ -981,6 +1116,7 @@ function updateTabletCartView() {
   });
 
   $('tabletCartTotal').textContent = formatCurrency(total, currency);
+  if (!skipSync) syncDraftCart();
 }
 
 // Renderizar Pedidos na Cozinha (Fila, Em preparo com cronômetro após início no KDS, e Prontos)
@@ -1300,13 +1436,134 @@ async function executeSwitch() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Erro na troca de mesa.');
 
-    notice(data.message, false);
-    state.token = data.new_qr_code_token;
-    history.replaceState(null, '', `?token=${encodeURIComponent(state.token)}`);
+    state.cart = [];
+    updateTabletCartView(true);
     closeSwitchModal();
-    loadTableStatus();
+    await loadTableStatus();
+    notice(`Troca concluída! Sua comanda foi transferida para ${data.new_table_code}. Dirija-se ao tablet da nova mesa.`, false);
   } catch (e) {
     notice(e.message);
+  }
+}
+
+async function startQrScanner() {
+  const box = $('qrScannerBox');
+  const video = $('qrScannerVideo');
+  const hint = $('qrScannerHint');
+  if (!box || !video) return;
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    notice('Seu navegador não permite acesso à câmera aqui. Use a câmera nativa do aparelho ou digite o código manual.', true);
+    return;
+  }
+
+  try {
+    stopQrScanner();
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    state.qrScanStream = stream;
+    video.srcObject = stream;
+    await video.play();
+    box.hidden = false;
+
+    if (!('BarcodeDetector' in window)) {
+      if (hint) hint.textContent = 'Leitura automática indisponível neste navegador. Use a câmera nativa ou digite o código abaixo.';
+      return;
+    }
+
+    const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+    if (hint) hint.textContent = 'Aponte a câmera para o QR Code da mesa...';
+
+    const scanFrame = async () => {
+      if (!state.qrScanStream) return;
+      try {
+        const codes = await detector.detect(video);
+        if (codes && codes.length && codes[0].rawValue) {
+          const rawValue = codes[0].rawValue;
+          stopQrScanner();
+          await pairTableWithCode(rawValue);
+          return;
+        }
+      } catch {}
+      state.qrScanRaf = requestAnimationFrame(scanFrame);
+    };
+    state.qrScanRaf = requestAnimationFrame(scanFrame);
+  } catch {
+    notice('Não foi possível acessar a câmera. Verifique as permissões ou digite o código manual.', true);
+  }
+}
+
+function stopQrScanner() {
+  if (state.qrScanRaf) {
+    cancelAnimationFrame(state.qrScanRaf);
+    state.qrScanRaf = null;
+  }
+  if (state.qrScanStream) {
+    state.qrScanStream.getTracks().forEach(t => t.stop());
+    state.qrScanStream = null;
+  }
+  const video = $('qrScannerVideo');
+  if (video) video.srcObject = null;
+  const box = $('qrScannerBox');
+  if (box) box.hidden = true;
+}
+
+function switchLogoutMode(mode) {
+  state.logoutMode = mode === 'creds' ? 'creds' : 'pin';
+  const isPin = state.logoutMode === 'pin';
+  $('logoutPinTab')?.classList.toggle('active', isPin);
+  $('logoutCredsTab')?.classList.toggle('active', !isPin);
+  if ($('logoutPinPanel')) $('logoutPinPanel').hidden = !isPin;
+  if ($('logoutCredsPanel')) $('logoutCredsPanel').hidden = isPin;
+  if ($('logoutErrorMsg')) $('logoutErrorMsg').hidden = true;
+}
+
+function openLogoutModal() {
+  const modal = $('logoutModal');
+  if (!modal) return;
+  if ($('logoutPinInput')) $('logoutPinInput').value = '';
+  if ($('logoutEmailInput')) $('logoutEmailInput').value = '';
+  if ($('logoutPasswordInput')) $('logoutPasswordInput').value = '';
+  if ($('logoutErrorMsg')) $('logoutErrorMsg').hidden = true;
+  switchLogoutMode('pin');
+  modal.hidden = false;
+  requestAnimationFrame(() => $('logoutPinInput')?.focus());
+}
+
+function closeLogoutModal() {
+  const modal = $('logoutModal');
+  if (modal) modal.hidden = true;
+}
+
+async function submitLogout(e) {
+  e.preventDefault();
+  const errEl = $('logoutErrorMsg');
+  const btn = $('btnConfirmLogout');
+  if (errEl) errEl.hidden = true;
+
+  const payload = state.logoutMode === 'pin'
+    ? { pin: ($('logoutPinInput')?.value || '').trim() }
+    : {
+        email: ($('logoutEmailInput')?.value || '').trim(),
+        password: $('logoutPasswordInput')?.value || ''
+      };
+
+  try {
+    if (btn) btn.disabled = true;
+    const { res, data } = await deviceApi('/api/public/table-device/logout', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error(data.error || 'Não foi possível desvincular o equipamento.');
+    setStoredDeviceToken('');
+    closeLogoutModal();
+    enterUnpairedMode('Equipamento desvinculado com sucesso. Leia o QR Code de uma mesa para vincular novamente.', false);
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+    }
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -1383,20 +1640,52 @@ async function init() {
   $('btnConfirmSwitch').onclick = executeSwitch;
   $('switchModal').onclick = e => { if (e.target === $('switchModal')) closeSwitchModal(); };
 
-  // Garante que o modal esteja 100% oculto ao inicializar
+  // Controles Modo Kiosk: Pareamento, Câmera, Cancelar solicitação e Logout
+  $('btnStartQrScan')?.addEventListener('click', startQrScanner);
+  $('btnStopQrScan')?.addEventListener('click', stopQrScanner);
+  $('manualPairForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const code = $('manualPairCodeInput')?.value || '';
+    await pairTableWithCode(code);
+  });
+  $('btnCancelPendingPair')?.addEventListener('click', () => {
+    enterUnpairedMode('Solicitação cancelada.', false);
+  });
+
+  $('btnTabletLogout')?.addEventListener('click', openLogoutModal);
+  $('btnCloseLogoutModal')?.addEventListener('click', closeLogoutModal);
+  $('btnCancelLogout')?.addEventListener('click', closeLogoutModal);
+  $('logoutModal')?.addEventListener('click', e => { if (e.target === $('logoutModal')) closeLogoutModal(); });
+  $('logoutPinTab')?.addEventListener('click', () => switchLogoutMode('pin'));
+  $('logoutCredsTab')?.addEventListener('click', () => switchLogoutMode('creds'));
+  $('logoutForm')?.addEventListener('submit', submitLogout);
+
+  // Garante que os modais estejam ocultos ao inicializar
   $('switchModal').hidden = true;
+  if ($('logoutModal')) $('logoutModal').hidden = true;
 
-  // Carrega lista de restaurantes publicados no seletor
-  await loadPublishedRestaurants();
+  // Fluxo de inicialização Kiosk: ?pair= / ?token= ou sessão persistente do equipamento
+  const initialPairInput = state.pairCodeParam || state.tokenParam;
+  if (initialPairInput) {
+    try { history.replaceState({}, '', '/mesa.html'); } catch {}
+    await pairTableWithCode(initialPairInput);
+    return;
+  }
 
-  // Carrega status da mesa
-  await loadTableStatus();
-
-  // Polling a cada 4 segundos
-  state.pollTimer = setInterval(() => {
-    loadTableStatus();
-    pollPendingGuestCheckin();
-  }, 4000);
+  try {
+    const { res, data } = await deviceApi('/api/public/table-device/me');
+    if (res.ok && data.paired) {
+      await enterPairedMode(data);
+    } else {
+      if (data.revoked) setStoredDeviceToken('');
+      const msg = data.revoked
+        ? 'Este equipamento foi desvinculado ou substituído. Leia o QR Code da mesa para vincular novamente.'
+        : '';
+      enterUnpairedMode(msg, Boolean(data.revoked));
+    }
+  } catch {
+    enterUnpairedMode('Não foi possível verificar o vínculo deste equipamento.', true);
+  }
 }
 
 init();
