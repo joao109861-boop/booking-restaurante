@@ -499,6 +499,22 @@
 
 
 /* --- BOOKING BI SUPPLEMENT STYLES --- */
+.bi-toolbar-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.bi-toolbar-actions .button.ghost {
+  color: var(--forest);
+  border: 1.5px solid var(--forest);
+  background: #fffdf9;
+}
+.bi-toolbar-actions .button.ghost:hover {
+  background: rgba(15, 42, 38, 0.08);
+}
 .bi-export-group { display: inline-flex; gap: 4px; }
 .bi-tabs-bar {
   display: flex;

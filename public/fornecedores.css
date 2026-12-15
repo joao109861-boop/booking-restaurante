@@ -36,6 +36,13 @@
   min-width: 280px;
 }
 
+.hero-actions {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .restaurant-select-label {
   display: flex;
   flex-direction: column;

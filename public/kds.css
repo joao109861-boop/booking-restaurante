@@ -170,6 +170,18 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kds-filters-right .button.ghost {
+  color: #F7F3E9;
+  border-color: rgba(255, 255, 255, 0.28);
+  background: transparent;
+}
+
+.kds-filters-right .button.ghost:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
 }
 
 .kds-sync-pill {

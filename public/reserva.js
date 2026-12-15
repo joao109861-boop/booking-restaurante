@@ -1618,7 +1618,7 @@ async function init() {
     }
     $('restaurantName').textContent = data.name;
     $('restaurantAddress').textContent = `${data.address || 'Endereço'}, ${data.neighborhood || ''} — ${data.city || 'Assunção'}`;
-    $('btnBackToDetail').href = `/detalhe.html?slug=${encodeURIComponent(state.slug)}`;
+    if ($('btnBackToDetail')) $('btnBackToDetail').href = `/detalhe.html?slug=${encodeURIComponent(state.slug)}`;
     if (data.amenities && data.amenities.length) {
       renderAmenitiesBadges(data.amenities);
     }

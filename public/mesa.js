@@ -1376,7 +1376,7 @@ async function init() {
   if ($('inclusionModal')) $('inclusionModal').onclick = e => { if (e.target === $('inclusionModal')) closeInclusionModal(); };
 
   // Botões para abrir e fechar o modal de troca de mesa
-  $('btnHeaderSwitchTable').onclick = openSwitchModal;
+  if ($('btnHeaderSwitchTable')) $('btnHeaderSwitchTable').onclick = openSwitchModal;
   $('btnOpenSwitchModal').onclick = openSwitchModal;
   $('btnCloseSwitchModal').onclick = closeSwitchModal;
   $('btnCancelSwitch').onclick = closeSwitchModal;

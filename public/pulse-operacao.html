@@ -22,10 +22,13 @@
         <select id="restaurantSelect"></select>
       </div>
     </div>
-    <div class="pulse-topbar-right">
-      <a href="/recepcao.html" class="button ghost small" target="_blank">Recepção / Salão ↗</a>
-      <a href="/kds.html" class="button ghost small" target="_blank">Cozinha KDS ↗</a>
-      <a href="/index.html" class="button ghost small" target="_blank">Painel Admin ↗</a>
+    <div class="pulse-topbar-right"></div>
+  </header>
+
+  <main class="pulse-main">
+    <div id="notice" role="status" aria-live="polite"></div>
+
+    <div class="bi-toolbar-actions">
       <div class="bi-export-group" id="biExportGroup">
         <button type="button" class="button ghost small" data-export="csv" title="Exportar CSV">CSV</button>
         <button type="button" class="button ghost small" data-export="xlsx" title="Exportar Excel">XLSX</button>
@@ -33,10 +36,6 @@
       </div>
       <button type="button" id="biAuthBtn" class="button secondary small">Entrar no BI</button>
     </div>
-  </header>
-
-  <main class="pulse-main">
-    <div id="notice" role="status" aria-live="polite"></div>
 
     <!-- Navegação de Abas do Booking BI -->
     <nav class="bi-tabs-bar" id="biTabsBar" role="tablist" aria-label="Módulos Booking Business Intelligence">

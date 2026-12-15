@@ -6,24 +6,26 @@
   <title>Checkout & Pagamento da Mesa — Booking Restaurantes</title>
   <meta name="description" content="Fechamento de comanda, divisão de conta entre pagantes e seleção de formas de pagamento.">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/customer-auth.css">
   <link rel="stylesheet" href="/checkout.css">
+  <link rel="stylesheet" href="/components/site-footer.css">
 </head>
 <body class="checkout-app">
   <header class="checkout-header">
     <div class="checkout-header-left">
-      <a id="btnBackOrigin" href="/mesa.html" class="button ghost small">← Voltar</a>
       <div>
         <h1 id="checkoutTitle">Checkout & Pagamento</h1>
         <p id="checkoutTableSubtitle" class="checkout-sub">Carregando comanda da mesa...</p>
       </div>
     </div>
-    <div class="checkout-header-right">
-      <div id="checkoutStatusBadge" class="checkout-badge">Aguardando Pagamento</div>
-      <a href="/index.html" class="button ghost small">Cadastro</a>
-    </div>
+    <div class="checkout-header-right"></div>
   </header>
 
   <main class="checkout-container">
+    <div class="checkout-top-strip">
+      <a id="btnBackOrigin" href="/mesa.html" class="button ghost small">← Voltar</a>
+      <div id="checkoutStatusBadge" class="checkout-badge">Aguardando Pagamento</div>
+    </div>
     <div id="notice" role="status" aria-live="polite"></div>
 
     <!-- TELA 1: FLUXO DE PAGAMENTO -->
@@ -164,6 +166,10 @@
     </div>
   </main>
 
+  <footer id="siteFooter" class="site-footer" aria-label="Rodapé institucional"></footer>
+
+  <script src="/customer-auth.js"></script>
+  <script src="/components/site-footer.js" defer></script>
   <script src="/checkout.js" type="module"></script>
   <script src="/analytics-tracker.js" defer></script>
 </body>

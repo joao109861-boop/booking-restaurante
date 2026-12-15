@@ -10,6 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/customer-auth.css">
   <link rel="stylesheet" href="/mesa.css">
 </head>
 <body class="table-tablet-app">
@@ -33,17 +34,13 @@
           <option value="">Carregando mesa...</option>
         </select>
         <span id="tableAreaSub" class="table-area-sub">Carregando...</span>
+        <div id="liveStatusPill" class="live-status-pill status-green">
+          <span class="status-dot"></span>
+          <span id="statusPillText">🟢 Livre</span>
+        </div>
       </div>
     </div>
-    <div class="tablet-header-right">
-      <div id="liveStatusPill" class="live-status-pill status-green">
-        <span class="status-dot"></span>
-        <span id="statusPillText">🟢 Livre</span>
-      </div>
-      <button type="button" class="button ghost small" id="btnHeaderSwitchTable" title="Trocar para outra mesa livre">⇄ Trocar Mesa</button>
-      <a href="/recepcao.html" target="_blank" class="button ghost small" title="Painel da Recepção">Recepção ↗</a>
-      <a href="/index.html" class="button ghost small" title="Cadastro do Restaurante">Cadastro</a>
-    </div>
+    <div class="tablet-header-right"></div>
   </header>
 
   <main class="tablet-main">
@@ -266,6 +263,7 @@
     </div>
   </div>
 
+  <script src="/customer-auth.js"></script>
   <script src="/mesa.js"></script>
   <script src="/analytics-tracker.js" defer></script>
 </body>

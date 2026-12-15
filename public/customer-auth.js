@@ -104,7 +104,7 @@
 
   // ---------------------------------------------------------------- UI Topbar
   function ensureSlot() {
-    const topbar = document.querySelector('.topbar');
+    const topbar = document.querySelector('.topbar, .pulse-topbar, .rec-topbar, .waiter-header, .kds-header, .tablet-header, .checkout-header');
     if (!topbar) return null;
     let slot = topbar.querySelector('#custAuthSlot');
     if (slot) return slot;
@@ -113,7 +113,7 @@
     slot.id = 'custAuthSlot';
     slot.className = 'cust-auth-slot';
 
-    const container = topbar.querySelector('.topbar-meta, .topbar-actions, .topbar-nav')
+    const container = topbar.querySelector('.topbar-meta, .topbar-actions, .topbar-nav, .pulse-topbar-right, .rec-topbar-right, .kds-header-right, .tablet-header-right, .checkout-header-right')
       || topbar.querySelector('div:last-child');
     if (container && container !== topbar) {
       container.appendChild(slot);

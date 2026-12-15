@@ -22,20 +22,7 @@
       </a>
       <h1 id="restaurantTitle">Casa Assunção</h1>
     </div>
-    <div class="rec-topbar-right">
-      <div class="rec-legend">
-        <span class="l-item"><span class="dot green"></span> Livre</span>
-        <span class="l-item"><span class="dot blue"></span> Reservada</span>
-        <span class="l-item"><span class="dot red"></span> Ocupada</span>
-        <span class="l-item"><span class="dot orange"></span> Conta</span>
-      </div>
-      <a href="/pulse-operacao.html" target="_blank" class="button small" style="background:var(--copper);border:0;color:#fff;text-decoration:none;font-weight:750">📊 Pulse Operação ↗</a>
-      <button type="button" class="button ghost small" id="btnNoShowSettings">⚙️ Regras No-Show</button>
-      <button type="button" class="button ghost small" id="btnCleanupPast">🧹 Limpar antigos</button>
-      <a href="/kds.html" target="_blank" class="button ghost small">Cozinha KDS ↗</a>
-      <a href="/garcom.html" target="_blank" class="button ghost small">Terminal Garçom ↗</a>
-      <a href="/index.html" class="button ghost small">Cadastro</a>
-    </div>
+    <div class="rec-topbar-right"></div>
   </header>
 
   <main class="rec-main">
@@ -43,6 +30,19 @@
 
     <!-- Barra de Alertas Operacionais (Agrupamento e Conta Solicitada) -->
     <div id="alertsContainer" class="alerts-container"></div>
+
+    <div class="rec-ops-bar">
+      <div class="rec-legend">
+        <span class="l-item"><span class="dot green"></span> Livre</span>
+        <span class="l-item"><span class="dot blue"></span> Reservada</span>
+        <span class="l-item"><span class="dot red"></span> Ocupada</span>
+        <span class="l-item"><span class="dot orange"></span> Conta</span>
+      </div>
+      <div class="rec-ops-actions">
+        <button type="button" class="button ghost small" id="btnNoShowSettings">⚙️ Regras No-Show</button>
+        <button type="button" class="button ghost small" id="btnCleanupPast">🧹 Limpar antigos</button>
+      </div>
+    </div>
 
     <div class="rec-grid">
       <!-- Coluna Principal: Mapa do Salão e Mesas -->
