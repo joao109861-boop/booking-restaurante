@@ -31,9 +31,9 @@
 }
 
 .table-tablet-app {
-  background: #0f172a;
-  color: #f8fafc;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background: #091815;
+  color: #F7F3E9;
+  font-family: Inter, Arial, sans-serif;
   min-height: 100vh;
   width: 100%;
   overflow-x: clip;
@@ -47,9 +47,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: #1e293b;
+  background: var(--forest, #0F2A26);
   padding: 1rem 1.5rem;
-  border-bottom: 2px solid #334155;
+  border-bottom: 2px solid rgba(230, 126, 34, 0.55);
   gap: 1rem;
   flex-wrap: wrap;
   width: 100%;
@@ -63,13 +63,13 @@
 }
 
 .table-tablet-app .button.ghost {
-  color: #e2e8f0;
-  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #F7F3E9;
+  border: 1px solid rgba(255, 255, 255, 0.28);
   background: transparent;
 }
 
 .table-tablet-app .button.ghost:hover {
-  background: rgba(148, 163, 184, 0.14);
+  background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
 }
 
@@ -77,7 +77,7 @@
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  margin-bottom: 0.35rem;
+  margin-bottom: 0.45rem;
   flex-wrap: wrap;
 }
 
@@ -92,11 +92,11 @@
   max-width: 100%;
   margin-top: 0;
   min-height: 38px;
-  background: #0f172a;
-  color: #f8fafc;
-  border: 1.5px solid #38bdf8;
-  border-radius: 8px;
-  padding: 5px 12px;
+  background: #0B1F1C;
+  color: #F7F3E9;
+  border: 1.5px solid var(--copper, #E67E22);
+  border-radius: 999px;
+  padding: 5px 14px;
   font-size: 0.85rem;
   font-weight: 700;
   cursor: pointer;
@@ -106,8 +106,8 @@
 
 .tablet-restaurant-select:hover,
 .tablet-restaurant-select:focus {
-  border-color: #7dd3fc;
-  box-shadow: 0 0 8px rgba(56, 189, 248, 0.3);
+  border-color: #F4A261;
+  box-shadow: 0 0 8px rgba(230, 126, 34, 0.32);
 }
 
 .table-title-row {
@@ -124,9 +124,9 @@
   font-size: 1.25rem;
   font-weight: 800;
   color: #ffffff;
-  background: #0f172a;
-  border: 1.5px solid #475569;
-  border-radius: 8px;
+  background: #0B1F1C;
+  border: 1.5px solid #27544D;
+  border-radius: 10px;
   padding: 4px 10px;
   cursor: pointer;
   outline: none;
@@ -136,22 +136,24 @@
 
 .tablet-table-select:hover,
 .tablet-table-select:focus {
-  border-color: #38bdf8;
-  box-shadow: 0 0 10px rgba(56, 189, 248, 0.25);
+  border-color: var(--copper, #E67E22);
+  box-shadow: 0 0 10px rgba(230, 126, 34, 0.28);
 }
 
 .tablet-badge {
   display: inline-block;
-  background: #0284c7;
+  background: var(--copper, #E67E22);
   color: #ffffff;
+  font-family: Montserrat, Arial, sans-serif;
   font-size: 0.68rem;
   font-weight: 800;
   letter-spacing: 0.05em;
-  padding: 2px 6px;
-  border-radius: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
 }
 
 .tablet-header h1 {
+  font-family: Montserrat, Arial, sans-serif;
   font-size: 1.5rem;
   margin: 0;
   color: #ffffff;
@@ -160,7 +162,7 @@
 
 .table-area-sub {
   font-size: 0.85rem;
-  color: #94a3b8;
+  color: #A8C0BA;
 }
 
 .tablet-header-right {
@@ -247,7 +249,7 @@
   border-radius: 20px;
   border: 4px solid #22c55e;
   padding: 2.5rem;
-  background: radial-gradient(circle at center, #1e293b 0%, #0f172a 100%);
+  background: radial-gradient(circle at center, #12312C 0%, #0B1F1C 100%);
   box-shadow: 0 0 25px rgba(34, 197, 94, 0.2);
   transition: all 0.3s ease;
 }
@@ -291,6 +293,7 @@
 }
 
 .standby-status-indicator h2 {
+  font-family: Montserrat, Arial, sans-serif;
   font-size: 1.8rem;
   margin: 0 0 0.5rem;
   font-weight: 800;
@@ -298,14 +301,14 @@
 }
 
 .standby-status-indicator p {
-  color: #94a3b8;
+  color: #A8C0BA;
   font-size: 1rem;
   margin: 0 0 1.5rem;
   line-height: 1.5;
 }
 
 .standby-res-info {
-  background: #1e293b;
+  background: #12312C;
   border: 1px solid #38bdf8;
   border-radius: 12px;
   padding: 1rem 1.5rem;
@@ -323,6 +326,7 @@
 }
 
 .standby-res-info h3 {
+  font-family: Montserrat, Arial, sans-serif;
   margin: 0.25rem 0;
   font-size: 1.2rem;
   color: #ffffff;
@@ -330,14 +334,14 @@
 
 .standby-res-info p {
   margin: 0;
-  color: #94a3b8;
+  color: #A8C0BA;
   font-size: 0.9rem;
 }
 
 .on-the-way-badge {
   margin-top: 0.75rem;
   padding: 0.5rem 0.75rem;
-  background: #0284c7;
+  background: var(--copper, #E67E22);
   color: #ffffff;
   border-radius: 6px;
   font-weight: 700;
@@ -345,11 +349,11 @@
 }
 
 .standby-qr-box {
-  background: #ffffff;
-  color: #0f172a;
+  background: #fffdf9;
+  color: var(--forest, #0F2A26);
   padding: 1.5rem;
   border-radius: 16px;
-  box-shadow: 0 10px 25px rgba(0,0,0,0.3);
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -366,7 +370,7 @@
 
 .qr-help {
   font-size: 0.88rem;
-  color: #475569;
+  color: var(--muted, #746f67);
   margin: 0 0 1rem;
 }
 
@@ -406,6 +410,7 @@
 }
 
 .col-head h2 {
+  font-family: Montserrat, Arial, sans-serif;
   font-size: 1.3rem;
   margin: 0 0 0.25rem;
   color: #ffffff;
@@ -417,10 +422,10 @@
   gap: 0.5rem;
   margin-top: 0.75rem;
   margin-bottom: 0.75rem;
-  background: #0f172a;
+  background: #0B1F1C;
   padding: 5px;
   border-radius: 12px;
-  border: 1px solid #334155;
+  border: 1px solid #234E47;
 }
 
 .menu-tab-btn {
@@ -430,7 +435,7 @@
   justify-content: center;
   gap: 0.5rem;
   background: transparent;
-  color: #94a3b8;
+  color: #A8C0BA;
   border: none;
   padding: 9px 14px;
   border-radius: 8px;
@@ -442,14 +447,14 @@
 }
 
 .menu-tab-btn:hover {
-  color: #f8fafc;
+  color: #F7F3E9;
   background: rgba(255, 255, 255, 0.05);
 }
 
 .menu-tab-btn.active {
-  background: #0284c7;
+  background: var(--copper, #E67E22);
   color: #ffffff;
-  box-shadow: 0 2px 10px rgba(2, 132, 199, 0.4);
+  box-shadow: 0 2px 10px rgba(230, 126, 34, 0.4);
 }
 
 .tab-count-badge {
@@ -480,7 +485,7 @@
   left: 0.75rem;
   top: 50%;
   transform: translateY(-50%);
-  color: #94a3b8;
+  color: #A8C0BA;
   pointer-events: none;
 }
 
@@ -490,20 +495,20 @@
   min-height: 40px;
   padding: 0.45rem 2.15rem 0.45rem 2.2rem;
   border-radius: 10px;
-  border: 1px solid #334155;
-  background: #1e293b;
-  color: #f8fafc;
+  border: 1px solid #234E47;
+  background: #12312C;
+  color: #F7F3E9;
   font-size: 0.9rem;
 }
 
 .menu-search-input::placeholder {
-  color: #94a3b8;
+  color: #A8C0BA;
 }
 
 .menu-search-input:focus {
   outline: none;
-  border-color: #38bdf8;
-  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
+  border-color: var(--copper, #E67E22);
+  box-shadow: 0 0 0 3px rgba(230, 126, 34, 0.22);
 }
 
 .menu-search-input::-webkit-search-cancel-button {
@@ -520,8 +525,8 @@
   height: 24px;
   border: none;
   border-radius: 50%;
-  background: #334155;
-  color: #f8fafc;
+  background: #234E47;
+  color: #F7F3E9;
   font-size: 1rem;
   line-height: 1;
   cursor: pointer;
@@ -531,7 +536,7 @@
 }
 
 .menu-search-clear:hover {
-  background: #475569;
+  background: #32665E;
 }
 
 .menu-toggle-all-btn {
@@ -556,9 +561,9 @@
   flex: 0 0 auto;
   padding: 0.4rem 0.8rem;
   border-radius: 999px;
-  border: 1px solid #334155;
-  background: #1e293b;
-  color: #cbd5e1;
+  border: 1px solid #234E47;
+  background: #12312C;
+  color: #D6E2DF;
   font-size: 0.82rem;
   font-weight: 700;
   cursor: pointer;
@@ -567,13 +572,13 @@
 }
 
 .category-pill-btn:hover {
-  border-color: #475569;
+  border-color: #32665E;
   color: #ffffff;
 }
 
 .category-pill-btn.active {
-  background: #0284c7;
-  border-color: #38bdf8;
+  background: var(--copper, #E67E22);
+  border-color: #F4A261;
   color: #ffffff;
 }
 
@@ -581,15 +586,15 @@
   font-size: 0.72rem;
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.45);
+  background: rgba(11, 31, 28, 0.55);
 }
 
 .menu-empty-search {
   padding: 2rem 1rem;
   text-align: center;
-  color: #cbd5e1;
-  background: rgba(30, 41, 59, 0.55);
-  border: 1px dashed #475569;
+  color: #D6E2DF;
+  background: rgba(18, 49, 44, 0.65);
+  border: 1px dashed #32665E;
   border-radius: 12px;
 }
 
@@ -608,8 +613,8 @@
 .menu-category-section {
   flex: 0 0 auto;
   flex-shrink: 0;
-  background: rgba(30, 41, 59, 0.5);
-  border: 1px solid #334155;
+  background: rgba(15, 42, 38, 0.75);
+  border: 1px solid #234E47;
   border-radius: 12px;
   overflow: hidden;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
@@ -617,14 +622,14 @@
 }
 
 .menu-category-section:hover {
-  border-color: #475569;
+  border-color: #32665E;
 }
 
 .category-header-btn {
   width: 100%;
   min-height: 52px;
   text-align: left;
-  background: #1e293b;
+  background: #12312C;
   border: none;
   border-bottom: 1px solid transparent;
   padding: 0.85rem 1.25rem;
@@ -633,18 +638,18 @@
   justify-content: space-between;
   gap: 0.75rem;
   cursor: pointer;
-  color: #f8fafc;
+  color: #F7F3E9;
   font-family: inherit;
   transition: all 0.2s ease;
   user-select: none;
 }
 
 .category-header-btn:hover {
-  background: #273549;
+  background: #173D37;
 }
 
 .category-header-btn[aria-expanded="true"] {
-  border-bottom-color: #334155;
+  border-bottom-color: #234E47;
 }
 
 .category-header-title {
@@ -658,9 +663,9 @@
 }
 
 .category-count-badge {
-  background: rgba(56, 189, 248, 0.15);
-  color: #38bdf8;
-  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(230, 126, 34, 0.18);
+  color: #F4A261;
+  border: 1px solid rgba(230, 126, 34, 0.4);
   font-size: 0.75rem;
   font-weight: 700;
   padding: 2px 8px;
@@ -669,7 +674,7 @@
 
 .category-toggle-arrow {
   font-size: 0.85rem;
-  color: #94a3b8;
+  color: #A8C0BA;
   flex-shrink: 0;
   transition: transform 0.25s ease;
 }
@@ -691,8 +696,8 @@
 
 /* Card do Prato: Lado Esquerdo (Nome + Foto) e Lado Direito (Descrição + Preço + Botão) */
 .tablet-dish-card {
-  background: #1e293b;
-  border: 1.5px solid #334155;
+  background: #12312C;
+  border: 1.5px solid #234E47;
   border-radius: 12px;
   padding: 1rem;
   display: grid;
@@ -703,8 +708,8 @@
 }
 
 .tablet-dish-card:hover {
-  border-color: #38bdf8;
-  box-shadow: 0 4px 14px rgba(56, 189, 248, 0.15);
+  border-color: var(--copper, #E67E22);
+  box-shadow: 0 4px 14px rgba(230, 126, 34, 0.18);
   transform: translateY(-2px);
 }
 
@@ -728,8 +733,8 @@
   height: 120px;
   border-radius: 8px;
   overflow: hidden;
-  background: #0f172a;
-  border: 1px solid #334155;
+  background: #0B1F1C;
+  border: 1px solid #234E47;
   position: relative;
 }
 
@@ -753,8 +758,8 @@
   align-items: center;
   justify-content: center;
   gap: 0.35rem;
-  background: radial-gradient(circle at center, #1e293b 0%, #0f172a 100%);
-  color: #64748b;
+  background: radial-gradient(circle at center, #12312C 0%, #0B1F1C 100%);
+  color: #7C9A93;
 }
 
 .dish-media-placeholder .placeholder-icon {
@@ -764,7 +769,7 @@
 .dish-media-placeholder .placeholder-text {
   font-size: 0.72rem;
   font-weight: 600;
-  color: #94a3b8;
+  color: #A8C0BA;
   letter-spacing: 0.03em;
 }
 
@@ -781,7 +786,7 @@
 
 .tablet-dish-desc {
   font-size: 0.84rem;
-  color: #cbd5e1;
+  color: #D6E2DF;
   margin: 0 0 0.75rem;
   line-height: 1.4;
   display: -webkit-box;
@@ -796,14 +801,14 @@
   justify-content: space-between;
   margin-top: auto;
   padding-top: 0.65rem;
-  border-top: 1px solid #334155;
+  border-top: 1px solid #234E47;
   gap: 0.5rem;
 }
 
 .tablet-dish-price {
   font-size: 1.1rem;
   font-weight: 800;
-  color: #38bdf8;
+  color: #F4A261;
 }
 
 .tablet-dish-actions {
@@ -814,9 +819,9 @@
 
 .beverage-type-badge {
   display: inline-block;
-  background: rgba(56, 189, 248, 0.12);
-  color: #7dd3fc;
-  border: 1px solid rgba(56, 189, 248, 0.25);
+  background: rgba(230, 126, 34, 0.14);
+  color: #F4A261;
+  border: 1px solid rgba(230, 126, 34, 0.3);
   font-size: 0.72rem;
   font-weight: 700;
   padding: 2px 6px;
@@ -827,9 +832,9 @@
 }
 
 .tablet-dish-bottom .btn-include {
-  background: #0d9488;
+  background: #1B4D45;
   color: #ffffff;
-  border: none;
+  border: 1px solid #2E7367;
   font-weight: 700;
   padding: 6px 12px;
   font-size: 0.85rem;
@@ -842,12 +847,12 @@
 }
 
 .tablet-dish-bottom .btn-include:hover {
-  background: #14b8a6;
-  box-shadow: 0 0 10px rgba(20, 184, 166, 0.4);
+  background: #246359;
+  box-shadow: 0 0 10px rgba(46, 115, 103, 0.4);
 }
 
 .tablet-dish-bottom .btn-add {
-  background: #ea580c;
+  background: var(--copper, #E67E22);
   color: #ffffff;
   border: none;
   font-weight: 700;
@@ -859,20 +864,20 @@
 }
 
 .tablet-dish-bottom .btn-add:hover {
-  background: #f97316;
-  box-shadow: 0 0 10px rgba(249, 115, 22, 0.4);
+  background: #cf6d17;
+  box-shadow: 0 0 10px rgba(230, 126, 34, 0.4);
 }
 
 /* Modal de Inclusões */
 .inclusion-modal-dialog {
   max-width: 480px;
   width: 92%;
-  background: #1e293b;
-  border: 1.5px solid #38bdf8;
+  background: #12312C;
+  border: 1.5px solid var(--copper, #E67E22);
   border-radius: 14px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
   padding: 1.25rem;
-  color: #f8fafc;
+  color: #F7F3E9;
 }
 
 .inclusion-options-grid {
@@ -889,8 +894,8 @@
   align-items: center;
   justify-content: space-between;
   padding: 0.6rem 0.85rem;
-  background: #0f172a;
-  border: 1.5px solid #334155;
+  background: #0B1F1C;
+  border: 1.5px solid #234E47;
   border-radius: 8px;
   cursor: pointer;
   transition: all 0.2s ease;
@@ -898,13 +903,13 @@
 }
 
 .inclusion-option-item:hover {
-  border-color: #38bdf8;
-  background: #131e33;
+  border-color: var(--copper, #E67E22);
+  background: #0F2A26;
 }
 
 .inclusion-option-item.selected {
-  border-color: #0d9488;
-  background: rgba(13, 148, 136, 0.15);
+  border-color: var(--copper, #E67E22);
+  background: rgba(230, 126, 34, 0.16);
 }
 
 .inclusion-option-label {
@@ -913,20 +918,20 @@
   gap: 0.65rem;
   font-size: 0.92rem;
   font-weight: 600;
-  color: #f1f5f9;
+  color: #F7F3E9;
 }
 
 .inclusion-option-label input[type="checkbox"] {
   width: 17px;
   height: 17px;
   cursor: pointer;
-  accent-color: #0d9488;
+  accent-color: var(--copper, #E67E22);
 }
 
 .inclusion-option-price {
   font-size: 0.85rem;
   font-weight: 700;
-  color: #38bdf8;
+  color: #F4A261;
 }
 
 .inclusion-option-price.free {
@@ -953,8 +958,8 @@
 }
 
 .comanda-card {
-  background: #1e293b;
-  border: 1px solid #334155;
+  background: #12312C;
+  border: 1px solid #234E47;
   border-radius: 14px;
   padding: 1.25rem;
   display: flex;
@@ -967,20 +972,21 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid #334155;
+  border-bottom: 1px solid #234E47;
   padding-bottom: 0.75rem;
 }
 
 .comanda-head h3 {
   margin: 0;
+  font-family: Montserrat, Arial, sans-serif;
   font-size: 1.15rem;
   color: #ffffff;
 }
 
 /* Pedidos na Cozinha com Contagem Regressiva */
 .kitchen-orders-box {
-  background: #0f172a;
-  border: 1px solid #334155;
+  background: #0B1F1C;
+  border: 1px solid #234E47;
   border-radius: 10px;
   padding: 1rem;
 }
@@ -988,7 +994,7 @@
 .kitchen-orders-box h4 {
   margin: 0 0 0.5rem;
   font-size: 0.9rem;
-  color: #38bdf8;
+  color: #F4A261;
 }
 
 .kitchen-orders-list {
@@ -998,8 +1004,8 @@
 }
 
 .k-order-item {
-  background: #1e293b;
-  border-left: 3px solid #38bdf8;
+  background: #12312C;
+  border-left: 3px solid var(--copper, #E67E22);
   padding: 0.65rem 0.8rem;
   border-radius: 6px;
   font-size: 0.88rem;
@@ -1054,7 +1060,7 @@
   justify-content: space-between;
   gap: 0.5rem;
   font-size: 0.82rem;
-  color: #cbd5e1;
+  color: #D6E2DF;
 }
 
 .k-order-item-name {
@@ -1063,7 +1069,7 @@
 }
 
 .k-order-item-extra {
-  color: #94a3b8;
+  color: #A8C0BA;
   font-size: 0.78rem;
 }
 
@@ -1108,14 +1114,14 @@
 
 .empty-orders-text {
   font-size: 0.82rem;
-  color: #64748b;
+  color: #7C9A93;
   font-style: italic;
 }
 
 /* Carrinho do Tablet */
 .tablet-cart-box {
-  background: #0f172a;
-  border: 1px solid #334155;
+  background: #0B1F1C;
+  border: 1px solid #234E47;
   border-radius: 10px;
   padding: 1rem;
 }
@@ -1123,7 +1129,7 @@
 .tablet-cart-box h4 {
   margin: 0 0 0.5rem;
   font-size: 0.9rem;
-  color: #38bdf8;
+  color: #F4A261;
 }
 
 .tablet-cart-items {
@@ -1136,14 +1142,14 @@
   align-items: center;
   justify-content: space-between;
   padding: 0.4rem 0;
-  border-bottom: 1px solid #1e293b;
+  border-bottom: 1px solid #1E443E;
   font-size: 0.88rem;
 }
 
 .tablet-cart-footer {
   margin-top: 0.75rem;
   padding-top: 0.75rem;
-  border-top: 1px dashed #334155;
+  border-top: 1px dashed #234E47;
 }
 
 .cart-total-row {
@@ -1178,8 +1184,8 @@
 }
 
 .tablet-modal-dialog {
-  background: #1e293b;
-  border: 1px solid #475569;
+  background: #12312C;
+  border: 1px solid #27544D;
   border-radius: 16px;
   padding: 1.75rem;
   max-width: 440px;
@@ -1195,6 +1201,7 @@
 
 .tablet-modal-head h3 {
   margin: 0;
+  font-family: Montserrat, Arial, sans-serif;
   font-size: 1.2rem;
   color: #ffffff;
 }
@@ -1202,7 +1209,7 @@
 .modal-close {
   background: none;
   border: none;
-  color: #94a3b8;
+  color: #A8C0BA;
   font-size: 1.5rem;
   cursor: pointer;
 }
@@ -1216,12 +1223,12 @@
 
 /* Banner Compacto do Cliente e Reserva no Topo da Tela Ativa */
 .active-customer-banner {
-  background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
-  border: 1px solid #38bdf8;
+  background: linear-gradient(135deg, #12312C 0%, #0B1F1C 100%);
+  border: 1px solid var(--copper, #E67E22);
   border-radius: 14px;
   padding: 0.85rem 1.25rem;
   margin-bottom: 1.25rem;
-  box-shadow: 0 4px 15px rgba(56, 189, 248, 0.15);
+  box-shadow: 0 4px 15px rgba(230, 126, 34, 0.16);
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -1243,14 +1250,14 @@
 
 .customer-banner-icon {
   font-size: 1.4rem;
-  background: rgba(56, 189, 248, 0.15);
+  background: rgba(230, 126, 34, 0.16);
   width: 36px;
   height: 36px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(56, 189, 248, 0.4);
+  border: 1px solid rgba(230, 126, 34, 0.45);
 }
 
 .customer-banner-info {
@@ -1267,7 +1274,7 @@
 
 .customer-banner-meta {
   font-size: 0.85rem;
-  color: #94a3b8;
+  color: #A8C0BA;
 }
 
 .customer-banner-badge {

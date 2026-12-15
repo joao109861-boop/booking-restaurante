@@ -3,9 +3,9 @@
    ========================================================================== */
 
 .kds-app {
-  background: #090d16;
-  color: #f1f5f9;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: #091815;
+  color: #F7F3E9;
+  font-family: Inter, Arial, sans-serif;
   min-height: 100vh;
   margin: 0;
   display: flex;
@@ -17,9 +17,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: #111827;
+  background: var(--forest, #0F2A26);
   padding: 0.75rem 1.25rem;
-  border-bottom: 2px solid #1f2937;
+  border-bottom: 2px solid rgba(230, 126, 34, 0.55);
   gap: 1rem;
   flex-wrap: wrap;
 }
@@ -27,26 +27,27 @@
 .kds-header-left {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: 0.75rem;
   flex-wrap: wrap;
 }
 
 .kds-badge {
-  background: #dc2626;
+  background: var(--copper, #E67E22);
   color: #ffffff;
+  font-family: Montserrat, Arial, sans-serif;
   font-size: 0.72rem;
   font-weight: 800;
-  padding: 3px 8px;
-  border-radius: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
   letter-spacing: 0.5px;
 }
 
 .kds-select {
-  background: #0f172a;
-  color: #f1f5f9;
-  border: 1.5px solid #38bdf8;
-  border-radius: 6px;
-  padding: 6px 10px;
+  background: #0B1F1C;
+  color: #F7F3E9;
+  border: 1.5px solid var(--copper, #E67E22);
+  border-radius: 999px;
+  padding: 6px 12px;
   font-weight: 700;
   font-size: 0.88rem;
   cursor: pointer;
@@ -56,8 +57,8 @@
 
 .kds-select:hover,
 .kds-select:focus {
-  border-color: #0284c7;
-  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25);
+  border-color: #F4A261;
+  box-shadow: 0 0 0 2px rgba(230, 126, 34, 0.28);
 }
 
 .kds-header-center {
@@ -67,19 +68,19 @@
 
 .kds-view-toggles {
   display: flex;
-  background: #0f172a;
-  border: 1px solid #334155;
-  border-radius: 8px;
+  background: #0B1F1C;
+  border: 1px solid #27544D;
+  border-radius: 10px;
   padding: 3px;
   gap: 4px;
 }
 
 .kds-toggle-btn {
   background: transparent;
-  color: #94a3b8;
+  color: #A8C0BA;
   border: none;
   padding: 6px 14px;
-  border-radius: 6px;
+  border-radius: 7px;
   font-size: 0.85rem;
   font-weight: 700;
   cursor: pointer;
@@ -87,13 +88,13 @@
 }
 
 .kds-toggle-btn:hover {
-  color: #f8fafc;
+  color: #F7F3E9;
 }
 
 .kds-toggle-btn.active {
-  background: #0284c7;
+  background: var(--copper, #E67E22);
   color: #ffffff;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.25);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
 }
 
 .kds-header-right {
@@ -103,17 +104,28 @@
   flex-wrap: wrap;
 }
 
+.kds-header-right .button.ghost {
+  color: #F7F3E9;
+  border-color: rgba(255, 255, 255, 0.28);
+  background: transparent;
+}
+
+.kds-header-right .button.ghost:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
 .kds-clock {
-  font-family: monospace;
+  font-family: Montserrat, monospace;
   font-size: 1.25rem;
   font-weight: 700;
-  color: #f59e0b;
+  color: #F4A261;
 }
 
 /* Filter Bar */
 .kds-filter-bar {
-  background: #1e293b;
-  border-bottom: 1px solid #334151;
+  background: #12312C;
+  border-bottom: 1px solid #1E443E;
   padding: 0.5rem 1.25rem;
   display: flex;
   justify-content: space-between;
@@ -131,7 +143,7 @@
 
 .kds-filter-label {
   font-size: 0.82rem;
-  color: #94a3b8;
+  color: #A8C0BA;
   font-weight: 600;
   display: flex;
   align-items: center;
@@ -139,10 +151,10 @@
 }
 
 .kds-filter-select {
-  background: #0f172a;
-  color: #e2e8f0;
-  border: 1px solid #475569;
-  border-radius: 4px;
+  background: #0B1F1C;
+  color: #F7F3E9;
+  border: 1px solid #32665E;
+  border-radius: 6px;
   padding: 4px 8px;
   font-size: 0.82rem;
   outline: none;
@@ -150,7 +162,7 @@
 
 .kds-station-summary {
   font-size: 0.82rem;
-  color: #38bdf8;
+  color: #F4A261;
   font-weight: 700;
 }
 
@@ -170,7 +182,7 @@
 }
 
 .kds-refresh-btn {
-  background: #334155;
+  background: #27544D;
   color: #fff;
   border: none;
   width: 28px;
@@ -209,7 +221,7 @@
   align-items: center;
   gap: 6px;
   font-size: 0.82rem;
-  color: #cbd5e1;
+  color: #D6E2DF;
   font-weight: 600;
   cursor: pointer;
   user-select: none;
@@ -237,25 +249,25 @@
   flex: 0 0 350px;
   min-width: 330px;
   max-width: 380px;
-  background: #111827;
-  border: 1.5px solid #1f2937;
-  border-top: 4px solid #334155;
-  border-radius: 12px;
+  background: #0F2A26;
+  border: 1.5px solid #1E443E;
+  border-top: 4px solid #27544D;
+  border-radius: 14px;
   display: flex;
   flex-direction: column;
   max-height: calc(100vh - 148px);
   overflow: hidden;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
 }
 
 .kds-station-col.is-expo-col {
-  border-top-color: #0284c7;
+  border-top-color: var(--copper, #E67E22);
 }
 
 .kds-col-header {
   padding: 0.75rem 0.9rem;
-  background: #0f172a;
-  border-bottom: 1px solid #1f2937;
+  background: #0B1F1C;
+  border-bottom: 1px solid #1E443E;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -272,29 +284,30 @@
 
 .kds-col-title {
   margin: 0;
+  font-family: Montserrat, Arial, sans-serif;
   font-size: 0.98rem;
   font-weight: 800;
-  color: #f8fafc;
+  color: #F7F3E9;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .kds-col-expo-tag {
-  background: #0284c7;
+  background: var(--copper, #E67E22);
   color: #fff;
   font-size: 0.65rem;
   font-weight: 800;
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: 999px;
   text-transform: uppercase;
   flex-shrink: 0;
 }
 
 .kds-col-count {
-  background: #1e293b;
-  color: #38bdf8;
-  border: 1px solid #334155;
+  background: #12312C;
+  color: #F4A261;
+  border: 1px solid #27544D;
   font-size: 0.78rem;
   font-weight: 800;
   padding: 2px 9px;
@@ -307,15 +320,15 @@
   flex-wrap: wrap;
   gap: 5px;
   padding: 0.55rem 0.75rem;
-  background: #0b1120;
-  border-bottom: 1px solid #1f2937;
+  background: #091815;
+  border-bottom: 1px solid #1E443E;
   flex-shrink: 0;
 }
 
 .kds-col-status-btn {
-  background: #1e293b;
-  color: #94a3b8;
-  border: 1px solid #334155;
+  background: #12312C;
+  color: #A8C0BA;
+  border: 1px solid #27544D;
   border-radius: 6px;
   padding: 4px 8px;
   font-size: 0.73rem;
@@ -328,14 +341,14 @@
 }
 
 .kds-col-status-btn:hover {
-  color: #f8fafc;
-  border-color: #64748b;
+  color: #F7F3E9;
+  border-color: #32665E;
 }
 
 .kds-col-status-btn.active {
-  background: #0284c7;
+  background: var(--copper, #E67E22);
   color: #ffffff;
-  border-color: #38bdf8;
+  border-color: #F4A261;
 }
 
 .kds-col-status-btn.status-incoming.active {
@@ -389,9 +402,9 @@
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.4px;
-  border-left: 4px solid #475569;
-  background: #1e293b;
-  color: #cbd5e1;
+  border-left: 4px solid #32665E;
+  background: #12312C;
+  color: #D6E2DF;
 }
 
 .kds-status-section-head.status-incoming {
@@ -420,11 +433,11 @@
 
 .kds-col-empty {
   padding: 2rem 1rem;
-  color: #64748b;
+  color: #7C9A93;
   font-style: italic;
   text-align: center;
-  background: #0f172a;
-  border: 1px dashed #334155;
+  background: #0B1F1C;
+  border: 1px dashed #27544D;
   border-radius: 10px;
   font-size: 0.85rem;
 }
@@ -438,18 +451,18 @@
 
 /* Cartão de Comanda KDS */
 .kds-ticket-card {
-  background: #1e293b;
-  border: 2px solid #334155;
-  border-radius: 10px;
+  background: #12312C;
+  border: 2px solid #27544D;
+  border-radius: 12px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
   transition: transform 0.15s, border-color 0.2s;
 }
 
 .kds-ticket-card:hover {
-  border-color: #475569;
+  border-color: #32665E;
 }
 
 /* SLA Status Classes */
@@ -478,15 +491,15 @@
 }
 
 .kds-ticket-card.is-advance {
-  background: #0f2038;
-  border-left: 5px solid #38bdf8;
+  background: #102B26;
+  border-left: 5px solid #F4A261;
 }
 
 /* Ticket Header */
 .kds-ticket-head {
   padding: 0.75rem 0.9rem;
-  background: #0f172a;
-  border-bottom: 1px solid #334155;
+  background: #0B1F1C;
+  border-bottom: 1px solid #27544D;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
@@ -501,13 +514,14 @@
 }
 
 .kds-table-badge {
+  font-family: Montserrat, Arial, sans-serif;
   font-size: 1.15rem;
   font-weight: 800;
   color: #ffffff;
 }
 
 .kds-meta-sub {
-  color: #94a3b8;
+  color: #A8C0BA;
   font-size: 0.8rem;
   margin-top: 2px;
 }
@@ -562,8 +576,8 @@
   font-size: 0.74rem;
   font-weight: 800;
   text-transform: uppercase;
-  color: #94a3b8;
-  border-bottom: 1px dashed #334155;
+  color: #A8C0BA;
+  border-bottom: 1px dashed #27544D;
   padding-bottom: 2px;
   margin-top: 4px;
 }
@@ -603,8 +617,8 @@
 
 /* Item Card inside Ticket */
 .kds-item-card {
-  background: #111827;
-  border: 1px solid #374151;
+  background: #0F2A26;
+  border: 1px solid #1E443E;
   border-radius: 8px;
   padding: 0.55rem 0.75rem;
   display: flex;
@@ -620,11 +634,11 @@
 }
 
 .kds-item-card.is-queued {
-  background: #111827;
+  background: #0F2A26;
 }
 
 .kds-item-card.is-preparing {
-  background: #1e293b;
+  background: #173B35;
   border-color: #f59e0b;
 }
 
@@ -641,7 +655,7 @@
 .kds-item-qty {
   font-size: 1.15rem;
   font-weight: 800;
-  color: #38bdf8;
+  color: #F4A261;
   min-width: 26px;
 }
 
@@ -657,7 +671,7 @@
 
 .is-station-ready .kds-item-name {
   text-decoration: line-through;
-  color: #cbd5e1;
+  color: #D6E2DF;
 }
 
 .kds-item-notes {
@@ -668,7 +682,7 @@
 
 .kds-item-options {
   font-size: 0.8rem;
-  color: #94a3b8;
+  color: #A8C0BA;
   margin-top: 1px;
 }
 
@@ -691,9 +705,9 @@
 }
 
 .btn-bump-item {
-  background: #334155;
+  background: #27544D;
   color: #ffffff;
-  border: 1px solid #475569;
+  border: 1px solid #32665E;
   border-radius: 6px;
   padding: 8px 12px;
   font-weight: 700;
@@ -704,16 +718,16 @@
 }
 
 .btn-bump-item:hover {
-  background: #475569;
+  background: #32665E;
 }
 
 .btn-bump-item.btn-start {
-  background: #0284c7;
-  border-color: #0369a1;
+  background: var(--copper, #E67E22);
+  border-color: #cf6d17;
 }
 
 .btn-bump-item.btn-start:hover {
-  background: #0369a1;
+  background: #cf6d17;
 }
 
 .btn-bump-item.btn-ready {
@@ -726,9 +740,9 @@
 }
 
 .btn-partial-bump {
-  background: #475569;
+  background: #27544D;
   color: #fff;
-  border: 1px solid #64748b;
+  border: 1px solid #32665E;
   border-radius: 6px;
   padding: 6px 8px;
   font-size: 0.8rem;
@@ -737,13 +751,13 @@
 }
 
 .btn-partial-bump:hover {
-  background: #64748b;
+  background: #32665E;
 }
 
 .btn-item-exception {
   background: transparent;
-  color: #94a3b8;
-  border: 1px solid #475569;
+  color: #A8C0BA;
+  border: 1px solid #32665E;
   border-radius: 6px;
   padding: 6px 8px;
   cursor: pointer;
@@ -758,8 +772,8 @@
 /* Ticket Footer Actions */
 .kds-ticket-footer {
   padding: 0.75rem 0.9rem;
-  background: #0f172a;
-  border-top: 1px solid #334155;
+  background: #0B1F1C;
+  border-top: 1px solid #27544D;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -767,15 +781,15 @@
 
 .kds-other-stations-bar {
   font-size: 0.76rem;
-  color: #94a3b8;
+  color: #A8C0BA;
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
 }
 
 .kds-other-station-pill {
-  background: #1e293b;
-  border: 1px solid #334155;
+  background: #12312C;
+  border: 1px solid #27544D;
   padding: 1px 6px;
   border-radius: 4px;
 }
@@ -798,7 +812,7 @@
 }
 
 .btn-expo-deliver {
-  background: #0284c7;
+  background: var(--copper, #E67E22);
   color: #ffffff;
   border: none;
   border-radius: 6px;
@@ -811,7 +825,7 @@
 }
 
 .btn-expo-deliver:hover {
-  background: #0369a1;
+  background: #cf6d17;
 }
 
 /* Modals / Drawers */
@@ -840,15 +854,15 @@
 
 .kds-modal-content {
   position: relative;
-  background: #1e293b;
-  border: 1px solid #475569;
-  border-radius: 12px;
+  background: #12312C;
+  border: 1px solid #27544D;
+  border-radius: 14px;
   padding: 1.5rem;
   width: 100%;
   max-width: 680px;
   max-height: 85vh;
   overflow-y: auto;
-  box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
   z-index: 1001;
 }
 
@@ -856,13 +870,14 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  border-bottom: 1px solid #334155;
+  border-bottom: 1px solid #27544D;
   padding-bottom: 0.75rem;
   margin-bottom: 1rem;
 }
 
 .kds-modal-header h2 {
   margin: 0;
+  font-family: Montserrat, Arial, sans-serif;
   font-size: 1.2rem;
   color: #ffffff;
 }
@@ -870,7 +885,7 @@
 .kds-modal-close {
   background: none;
   border: none;
-  color: #94a3b8;
+  color: #A8C0BA;
   font-size: 1.25rem;
   font-weight: 700;
   cursor: pointer;
@@ -889,8 +904,8 @@
 }
 
 .kds-allday-item {
-  background: #0f172a;
-  border: 1px solid #334155;
+  background: #0B1F1C;
+  border: 1px solid #27544D;
   border-radius: 8px;
   padding: 0.75rem 1rem;
   display: flex;
@@ -901,9 +916,9 @@
 .kds-allday-total-badge {
   font-size: 1.4rem;
   font-weight: 800;
-  color: #38bdf8;
-  background: #0284c726;
-  border: 1px solid #38bdf8;
+  color: #F4A261;
+  background: rgba(230, 126, 34, 0.16);
+  border: 1px solid var(--copper, #E67E22);
   padding: 4px 12px;
   border-radius: 6px;
   min-width: 48px;
@@ -919,8 +934,8 @@
 }
 
 .kds-history-card {
-  background: #0f172a;
-  border: 1px solid #334155;
+  background: #0B1F1C;
+  border: 1px solid #27544D;
   border-radius: 8px;
   padding: 0.75rem 1rem;
   display: flex;
@@ -931,7 +946,7 @@
 
 .btn-recall {
   background: #f59e0b;
-  color: #0f172a;
+  color: #0B1F1C;
   border: none;
   padding: 6px 14px;
   border-radius: 6px;

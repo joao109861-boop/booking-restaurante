@@ -3,28 +3,38 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0F2A26">
   <title>Terminal do Garçom — Booking Restaurantes</title>
   <meta name="description" content="Atendimento móvel, chamados de mesa, pedidos e pedidos de conta.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/customer-auth.css">
   <link rel="stylesheet" href="/recepcao.css">
   <style>
-    .waiter-app { background: #f8fafc; min-height: 100vh; }
-    .waiter-header { background: #1e293b; color: #fff; padding: 1rem 1.25rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+    .waiter-app { background: var(--cream, #F7F3E9); color: var(--graphite, #2F2E2E); font-family: Inter, Arial, sans-serif; min-height: 100vh; }
+    .waiter-header { background: var(--forest, #0F2A26); color: #fff; padding: 0.85rem 1.25rem; border-bottom: 2px solid rgba(230, 126, 34, 0.5); box-shadow: 0 4px 16px rgba(15, 42, 38, 0.16); display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
     .waiter-header h1 { margin: 0; font-size: 1.2rem; }
-    .waiter-main { max-width: 760px; margin: 0 auto; padding: 1rem; }
+    .waiter-header .button.ghost { color: #fff; border-color: rgba(255, 255, 255, 0.35); background: transparent; text-decoration: none; }
+    .waiter-header .button.ghost:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+    .waiter-badge { background: var(--copper, #E67E22); color: #fff; font-family: Montserrat, Arial, sans-serif; font-size: 0.72rem; font-weight: 800; padding: 4px 10px; border-radius: 999px; letter-spacing: 0.5px; }
+    .waiter-restaurant-select { width: auto; min-width: 210px; margin-top: 0; min-height: 38px; background: rgba(255, 255, 255, 0.12); color: #fff; border: 1.5px solid rgba(230, 126, 34, 0.7); border-radius: 999px; padding: 6px 14px; font-weight: 700; font-size: 0.9rem; cursor: pointer; outline: none; }
+    .waiter-restaurant-select option { background: #0F2A26; color: #fff; }
+    .waiter-main { max-width: 780px; margin: 0 auto; padding: 1.25rem 1rem 2.5rem; }
+    .waiter-main h2 { font-family: Montserrat, Arial, sans-serif; color: var(--forest, #0F2A26); }
     .call-cards-list { display: flex; flex-direction: column; gap: 0.75rem; margin-bottom: 1.5rem; }
-    .call-card { background: #fff; border-left: 5px solid #f59e0b; padding: 1rem; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+    .call-card { background: #fffdf9; border: 1px solid var(--line, #ded8cb); border-left: 5px solid #f59e0b; padding: 1rem; border-radius: 14px; box-shadow: var(--shadow, 0 8px 28px rgba(15, 42, 38, 0.08)); display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
     .call-card.waiter-call-card { border-left-color: #f59e0b; background: #fffdf5; border: 1.5px solid #fde68a; border-left-width: 6px; }
     .call-card.order-ready-card { border-left-color: #10b981; background: #f0fdf4; border: 1.5px solid #a7f3d0; border-left-width: 6px; animation: pulseOrderReadyCard 2s infinite ease-in-out; }
     .call-card.bill-card { border-left-color: #ef4444; border-left-width: 6px; }
     .tables-quick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); gap: 0.75rem; }
-    .table-quick-card { background: #fff; border: 2px solid #cbd5e1; border-radius: 10px; padding: 0.75rem; text-align: center; transition: all 0.2s ease; }
+    .table-quick-card { background: #fffdf9; border: 2px solid var(--line, #ded8cb); border-radius: 14px; padding: 0.75rem; text-align: center; box-shadow: 0 4px 14px rgba(15, 42, 38, 0.06); transition: all 0.2s ease; }
     .table-quick-card.status-green { border-color: #16a34a; }
     .table-quick-card.status-blue { border-color: #0284c7; }
     .table-quick-card.status-red { border-color: #dc2626; }
     .table-quick-card.status-orange { border-color: #f59e0b; background: #fffbeb; }
-    .t-code { font-weight: 800; font-size: 1.15rem; }
+    .t-code { font-family: Montserrat, Arial, sans-serif; font-weight: 800; font-size: 1.15rem; color: var(--forest, #0F2A26); }
 
     /* Alerta Visual Pulsante para Chamado de Garçom na Mesa */
     @keyframes pulseWaiterCall {
@@ -93,17 +103,21 @@
 </head>
 <body class="waiter-app" data-required-role="staff">
   <header class="waiter-header">
-    <div style="display:flex; align-items:center; gap:0.75rem; flex-wrap:wrap;">
-      <span class="badge" style="background:#0284c7; font-size:0.75rem; font-weight:800; padding:3px 8px; border-radius:4px;">GARÇOM</span>
-      <select id="selWaiterRestaurant" style="background:#0f172a; color:#fff; border:1.5px solid #38bdf8; border-radius:6px; padding:5px 10px; font-weight:700; outline:none; font-size:0.9rem; cursor:pointer;" title="Selecione o Restaurante">
+    <div style="display:flex; align-items:center; gap:0.85rem; flex-wrap:wrap;">
+      <a class="brand" href="/principal.html">
+        <span class="brand-mark">⌖</span>
+        <span>Booking <small>GARÇOM</small></span>
+      </a>
+      <span class="badge waiter-badge">GARÇOM</span>
+      <select id="selWaiterRestaurant" class="waiter-restaurant-select" title="Selecione o Restaurante">
         <option value="">Carregando restaurantes...</option>
       </select>
     </div>
-    <div style="display:flex; gap:0.5rem; align-items:center;">
-      <a href="/index.html" class="button ghost small" style="color:#fff; border-color:#475569; text-decoration:none;">Cadastro</a>
-      <a href="/kds.html" id="lnkKds" target="_blank" class="button ghost small" style="color:#fff; border-color:#475569; text-decoration:none;">Cozinha KDS ↗</a>
-      <a href="/mesa.html" target="_blank" class="button ghost small" style="color:#fff; border-color:#475569; text-decoration:none;">Tablet da Mesa ↗</a>
-      <a href="/recepcao.html" id="lnkRecepcao" target="_blank" class="button ghost small" style="color:#fff; border-color:#475569; text-decoration:none;">Recepção ↗</a>
+    <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+      <a href="/index.html" class="button ghost small">Cadastro</a>
+      <a href="/kds.html" id="lnkKds" target="_blank" class="button ghost small">Cozinha KDS ↗</a>
+      <a href="/mesa.html" target="_blank" class="button ghost small">Tablet da Mesa ↗</a>
+      <a href="/recepcao.html" id="lnkRecepcao" target="_blank" class="button ghost small">Recepção ↗</a>
     </div>
   </header>
 

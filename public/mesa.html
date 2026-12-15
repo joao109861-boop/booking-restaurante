@@ -3,8 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0F2A26">
   <title>Mesa Interativa — Tablet Autoatendimento</title>
   <meta name="description" content="Aplicativo de mesa fixo para autoatendimento, pedidos e acompanhamento de preparo.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/mesa.css">
 </head>
@@ -12,6 +16,10 @@
   <header class="tablet-header">
     <div class="tablet-header-left">
       <div class="tablet-brand-row">
+        <a class="brand" href="/principal.html">
+          <span class="brand-mark">⌖</span>
+          <span>Booking <small>MESA</small></span>
+        </a>
         <span class="tablet-badge">TABLET DE MESA</span>
         <div class="restaurant-selector-box">
           <label for="selPublishedRestaurants" class="sr-only">Restaurante:</label>
@@ -58,14 +66,14 @@
             🚗 Cliente avisou: "Estou a caminho!" (Preparo antecipado iniciado)
           </div>
 
-          <div id="guestCheckinSection" style="margin-top:1rem; padding-top:1rem; border-top:1px solid rgba(148,163,184,0.28); text-align:left;" hidden>
-            <p style="margin:0 0 0.45rem; font-size:0.88rem; font-weight:700; color:#e2e8f0;">👥 Chegou antes do titular da reserva?</p>
+          <div id="guestCheckinSection" style="margin-top:1rem; padding-top:1rem; border-top:1px solid rgba(168,192,186,0.28); text-align:left;" hidden>
+            <p style="margin:0 0 0.45rem; font-size:0.88rem; font-weight:700; color:#F7F3E9;">👥 Chegou antes do titular da reserva?</p>
             <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
-              <input type="text" id="guestCheckinName" placeholder="Digite seu nome" style="flex:1; min-width:160px; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid #475569; background:#0f172a; color:#f8fafc;">
+              <input type="text" id="guestCheckinName" placeholder="Digite seu nome" style="flex:1; min-width:160px; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid #27544D; background:#0B1F1C; color:#F7F3E9;">
               <button type="button" class="button secondary small" id="btnRequestGuestCheckin">Solicitar Check-in</button>
             </div>
-            <div id="guestCheckinPendingBox" style="margin-top:0.75rem; padding:0.75rem; border-radius:10px; background:rgba(15,23,42,0.75); border:1px solid #38bdf8;" hidden>
-              <p id="guestCheckinStatusText" style="margin:0 0 0.5rem; font-size:0.85rem; color:#bae6fd; font-weight:600;"></p>
+            <div id="guestCheckinPendingBox" style="margin-top:0.75rem; padding:0.75rem; border-radius:10px; background:rgba(11,31,28,0.85); border:1px solid #E67E22;" hidden>
+              <p id="guestCheckinStatusText" style="margin:0 0 0.5rem; font-size:0.85rem; color:#F7DFC5; font-weight:600;"></p>
               <a id="btnGuestShareWhatsapp" href="#" target="_blank" rel="noopener noreferrer" class="button small" style="display:inline-flex; background:#16a34a; color:#fff; text-decoration:none; font-weight:700;">
                 📲 Enviar pedido pelo meu WhatsApp
               </a>
@@ -208,7 +216,7 @@
           <span style="font-size:1.6rem;">🍋🧊</span>
           <div>
             <h3 id="incModalProdName" style="margin:0; font-size:1.15rem; color:#fff;">Personalizar Item</h3>
-            <div id="incModalProdBasePrice" style="font-size:0.85rem; color:#38bdf8; font-weight:700;">0 PYG</div>
+            <div id="incModalProdBasePrice" style="font-size:0.85rem; color:#F4A261; font-weight:700;">0 PYG</div>
           </div>
         </div>
         <button type="button" class="modal-close" id="btnCloseIncModal">&times;</button>
@@ -221,14 +229,14 @@
           <!-- Checkboxes de inclusões -->
         </div>
         <div style="margin-top:1rem;">
-          <label for="incNotesInput" style="display:block; font-size:0.82rem; color:#94a3b8; margin-bottom:0.35rem;">Observação para a cozinha / bar (opcional):</label>
-          <input type="text" id="incNotesInput" placeholder="Ex: bem gelado, sem canudo, pouco açúcar..." style="width:100%; box-sizing:border-box; background:#0f172a; border:1px solid #475569; border-radius:8px; padding:8px 12px; color:#fff; font-size:0.9rem;">
+          <label for="incNotesInput" style="display:block; font-size:0.82rem; color:#A8C0BA; margin-bottom:0.35rem;">Observação para a cozinha / bar (opcional):</label>
+          <input type="text" id="incNotesInput" placeholder="Ex: bem gelado, sem canudo, pouco açúcar..." style="width:100%; box-sizing:border-box; background:#0B1F1C; border:1px solid #27544D; border-radius:8px; padding:8px 12px; color:#fff; font-size:0.9rem;">
         </div>
       </div>
       <div class="modal-actions" style="display:flex; justify-content:space-between; align-items:center; margin-top:1.25rem;">
         <div>
-          <span style="font-size:0.75rem; color:#94a3b8; display:block;">Valor deste item:</span>
-          <strong id="incModalTotalPreview" style="font-size:1.15rem; color:#38bdf8;">0 PYG</strong>
+          <span style="font-size:0.75rem; color:#A8C0BA; display:block;">Valor deste item:</span>
+          <strong id="incModalTotalPreview" style="font-size:1.15rem; color:#F4A261;">0 PYG</strong>
         </div>
         <div style="display:flex; gap:0.5rem;">
           <button type="button" class="button ghost" id="btnCancelInclusion">Cancelar</button>

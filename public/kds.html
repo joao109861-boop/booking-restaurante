@@ -3,8 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0F2A26">
   <title>KDS — Kitchen Display System Profissional (Cozinha & Passe)</title>
   <meta name="description" content="Sistema de Produção para Cozinha, Bar, Expedição (Passe) e Atendimento do Booking Restaurantes.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/customer-auth.css">
   <link rel="stylesheet" href="/kds.css">
@@ -12,6 +16,10 @@
 <body class="kds-app" data-required-role="staff">
   <header class="kds-header">
     <div class="kds-header-left">
+      <a class="brand" href="/principal.html">
+        <span class="brand-mark">⌖</span>
+        <span>Booking <small>KDS COZINHA</small></span>
+      </a>
       <span class="kds-badge" id="kdsBadgeMode">KDS MULTI-ESTAÇÃO</span>
       <select id="selKdsRestaurant" class="kds-select" title="Selecione o Restaurante">
         <option value="">Carregando restaurantes...</option>
@@ -27,11 +35,11 @@
     </div>
 
     <div class="kds-header-right">
-      <button type="button" id="btnToggleSound" class="button ghost small" style="color:#94a3b8; border-color:#334155;" title="Alternar Alertas Sonoros">🔔 Som: ON</button>
+      <button type="button" id="btnToggleSound" class="button ghost small" title="Alternar Alertas Sonoros">🔔 Som: ON</button>
       <span id="kdsClock" class="kds-clock">--:--:--</span>
-      <a href="/garcom.html" target="_blank" class="button ghost small" id="lnkGarcom" style="color:#94a3b8; border-color:#334155; text-decoration:none;">Garçom ↗</a>
-      <a href="/recepcao.html" target="_blank" class="button ghost small" id="lnkRecepcao" style="color:#94a3b8; border-color:#334155; text-decoration:none;">Painel Recepção ↗</a>
-      <a href="/index.html" class="button ghost small" style="color:#94a3b8; border-color:#334155; text-decoration:none;">Cadastro</a>
+      <a href="/garcom.html" target="_blank" class="button ghost small" id="lnkGarcom" style="text-decoration:none;">Garçom ↗</a>
+      <a href="/recepcao.html" target="_blank" class="button ghost small" id="lnkRecepcao" style="text-decoration:none;">Painel Recepção ↗</a>
+      <a href="/index.html" class="button ghost small" style="text-decoration:none;">Cadastro</a>
     </div>
   </header>
 
@@ -118,9 +126,9 @@
           <button type="button" class="kds-modal-close" id="btnCloseException">✕</button>
         </div>
         <div id="exceptionModalBody">
-          <p id="exceptionItemDesc" style="font-weight:700; color:#f8fafc; margin-bottom:1rem;"></p>
+          <p id="exceptionItemDesc" style="font-weight:700; color:#F7F3E9; margin-bottom:1rem;"></p>
           <div style="margin-bottom:1rem;">
-            <label style="display:block; font-size:0.85rem; color:#94a3b8; margin-bottom:4px;">Motivo da Ocorrência:</label>
+            <label style="display:block; font-size:0.85rem; color:#A8C0BA; margin-bottom:4px;">Motivo da Ocorrência:</label>
             <select id="selExceptionReason" class="kds-select" style="width:100%;">
               <option value="Ponto da carne incorreto">Ponto da carne incorreto</option>
               <option value="Item queimado / passado do tempo">Item queimado / passado do tempo</option>
@@ -132,11 +140,11 @@
             </select>
           </div>
           <div style="margin-bottom:1.25rem;">
-            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#f1f5f9; font-size:0.9rem;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#F7F3E9; font-size:0.9rem;">
               <input type="checkbox" id="chkWasteOccurred" checked style="width:18px; height:18px;">
               Houve perda física de insumo (lançar para auditoria da cozinha)
             </label>
-            <small style="display:block; color:#64748b; margin-top:4px;">Nota: Retrabalhos NÃO geram cobrança adicional na comanda do cliente.</small>
+            <small style="display:block; color:#7C9A93; margin-top:4px;">Nota: Retrabalhos NÃO geram cobrança adicional na comanda do cliente.</small>
           </div>
           <div style="display:flex; justify-content:flex-end; gap:8px;">
             <button type="button" id="btnConfirmException" class="button primary small" style="background:#ef4444; border-color:#dc2626;">Confirmar Ocorrência</button>
