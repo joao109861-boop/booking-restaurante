@@ -64,6 +64,18 @@ import {
   handleTableDeviceRequest,
   initTableDevicesSchema
 } from './lib/table-devices.js';
+import {
+  getActiveExperienceTypes,
+  getRestaurantExperienceProfile,
+  handleMireRequest,
+  initMireSchema,
+  normalizeExperienceSlug
+} from './lib/mire.js';
+import {
+  getPendingInquiryAlerts,
+  handleEstablishmentInquiryRequest,
+  initEstablishmentInquiriesSchema
+} from './lib/establishment-inquiries.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 if (existsSync(join(root, '.env.local'))) { dotenv.config({ path: join(root, '.env.local'), override: false }); }
@@ -1025,6 +1037,8 @@ async function publicRestaurants(params) {
   const neighborhood = slugify(params.get('neighborhood') || '');
   const cuisineSlugs = (params.get('cuisines') || '').split(',').map(slugify).filter(Boolean);
   const pulseFilter = params.get('pulse') || '';
+  const experienceSlug = normalizeExperienceSlug(params.get('experience') || '');
+  const minExpScore = Number(params.get('min_experience_score') || '0') || 0;
   const queryDate = params.get('date') || null;
   const queryTime = params.get('time') || null;
   const queryGuests = parseInt(params.get('guests') || '2', 10);
@@ -1070,6 +1084,8 @@ async function publicRestaurants(params) {
 
     const displayedProducts = text && matchedProducts.length > 0 ? matchedProducts : allProducts.slice(0, 8);
     const pulse = await calculateRestaurantPulse(restaurant.id, queryDate, queryTime, queryGuests);
+    const expProfile = await getRestaurantExperienceProfile(db, restaurant.id, pulse);
+    const experience_match = experienceSlug ? (expProfile.find(e => e.slug === experienceSlug) || null) : null;
     const dist = hasOrigin && hasCoords ? calculateDistanceKm(lat, lng, restaurant.lat, restaurant.lng) : null;
 
     return {
@@ -1083,7 +1099,9 @@ async function publicRestaurants(params) {
       matched_dish_count: text ? matchedProducts.length : 0,
       menu_price_visibility: 'table_only',
       has_query_match: !text || nameOrCuisineMatches || matchedProducts.length > 0,
-      pulse
+      pulse,
+      experience_scores: expProfile.slice(0, 4).map(({ slug, name, score, classification, confidence }) => ({ slug, name, score, classification, confidence })),
+      experience_match
     };
   }));
 
@@ -1105,10 +1123,18 @@ async function publicRestaurants(params) {
       if (pulseFilter === 'open_now' && !item.pulse?.is_open) return false;
       if (pulseFilter === 'available_tables' && (!item.pulse || item.pulse.available_tables_count <= 0)) return false;
     }
+    if (experienceSlug) {
+      const requiredScore = minExpScore > 0 ? minExpScore : 50;
+      if (!item.experience_match || Number(item.experience_match.score || 0) < requiredScore) return false;
+    }
     return true;
   });
 
   filtered.sort((a, b) => {
+    if (experienceSlug) {
+      const expDiff = (b.experience_match?.score ?? 0) - (a.experience_match?.score ?? 0);
+      if (expDiff !== 0) return expDiff;
+    }
     if (text) {
       const matchScoreA = (slugify(a.name).includes(text) ? 100 : 0) + a.matched_dish_count;
       const matchScoreB = (slugify(b.name).includes(text) ? 100 : 0) + b.matched_dish_count;
@@ -1127,6 +1153,7 @@ async function publicRestaurants(params) {
       cities,
       neighborhoods,
       cuisines: await db.prepare('SELECT name,slug FROM cuisines ORDER BY name').all(),
+      experiences: await getActiveExperienceTypes(db),
       pulse_options: [
         { key: '', label: 'Todos os movimentos' },
         { key: 'tranquilo', label: 'Tranquilo (0% a 25%)' },
@@ -1226,9 +1253,13 @@ async function publicRestaurantDetail(slug, { menuMode = 'basic' } = {}) {
     ? toPreReservationMenu(fullMenu)
     : (menuMode === 'reservation_guest' ? toReservationGuestMenu(fullMenu) : toBasicMenu(fullMenu));
 
+  const pulse = await calculateRestaurantPulse(id);
+  const experience_profile = await getRestaurantExperienceProfile(db, id, pulse);
+
   return {...publicData,
     id,
-    pulse: await calculateRestaurantPulse(id),
+    pulse,
+    experience_profile,
     cuisines:(await db.prepare('SELECT c.name FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id=? ORDER BY c.name').all(id)).map(item=>item.name),
     open_now:isOpenNow(hours,timezone), hours,
     amenities: await db.prepare("SELECT amenity_key, name, icon_key, description, is_free FROM restaurant_amenities WHERE restaurant_id=? AND active=1 ORDER BY name").all(id),
@@ -1543,6 +1574,8 @@ export async function handleRequest(req, res) { try {
     if (handled) return;
   }
   if (await handleTableDeviceRequest(db, req, res, u, { body, json })) return;
+  if (await handleMireRequest(db, req, res, u, { body, json })) return;
+  if (await handleEstablishmentInquiryRequest(db, req, res, u, { body, json })) return;
   if (u.pathname.startsWith('/api/customer/') || u.pathname.startsWith('/api/partner-accounts/')) {
     const handled = await handleCustomerRequest(req, res, u, { db, body, json });
     if (handled) return;
@@ -4294,6 +4327,9 @@ async function generateUniqueRestaurantSlug(name) {
       });
     }
 
+    const inquiryAlerts = await getPendingInquiryAlerts(db, restId);
+    alerts.push(...inquiryAlerts);
+
     const activeDevices = await db.prepare(`
       SELECT table_id, device_label, paired_at
       FROM table_devices
@@ -5429,6 +5465,8 @@ for (const t of existingTables) {
 }
 
 await initTableDevicesSchema(db);
+await initMireSchema(db);
+await initEstablishmentInquiriesSchema(db);
 
 // --- RESTAURANT PULSE: TABELAS & INICIALIZAÇÃO ---
 await db.exec(`
