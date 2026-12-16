@@ -135,6 +135,23 @@ function renderAlerts() {
       return;
     }
 
+    if (alert.type === 'concierge_inquiry' && alert.inquiry_id) {
+      banner.className = 'alert-banner alert-device-request';
+      banner.innerHTML = `
+        <span>🤖 <strong>${alert.message}</strong></span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="button small" style="background:#16a34a;color:#fff;border:0;" data-inquiry-accept="${alert.inquiry_id}">✓ Aceitar encaixe</button>
+          <button type="button" class="button small" data-inquiry-suggest="${alert.inquiry_id}">🕒 Sugerir horário</button>
+          <button type="button" class="button small ghost" data-inquiry-decline="${alert.inquiry_id}">✕ Recusar</button>
+        </div>
+      `;
+      banner.querySelector('[data-inquiry-accept]').onclick = () => respondConciergeInquiryFromReception(alert.inquiry_id, 'accept');
+      banner.querySelector('[data-inquiry-suggest]').onclick = () => respondConciergeInquiryFromReception(alert.inquiry_id, 'suggest');
+      banner.querySelector('[data-inquiry-decline]').onclick = () => respondConciergeInquiryFromReception(alert.inquiry_id, 'decline');
+      container.appendChild(banner);
+      return;
+    }
+
     banner.className = `alert-banner alert-${alert.type}`;
     const icon = alert.type === 'bill' ? '💳' : (alert.type === 'guest_checkin_request' ? '🙋' : '👥');
 
@@ -174,6 +191,38 @@ async function respondGuestCheckinFromReception(token, decision) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Erro ao responder solicitação.');
     notice(data.message, false);
+    loadDashboard();
+  } catch (err) {
+    notice(err.message);
+  }
+}
+
+async function respondConciergeInquiryFromReception(inquiryId, action) {
+  if (!state.restaurantId) return;
+  let suggestedTime = '';
+  let responseMessage = '';
+  if (action === 'suggest') {
+    suggestedTime = (window.prompt('Informe o horário alternativo sugerido (ex.: 21:00):', '') || '').trim();
+    if (!suggestedTime) return;
+    responseMessage = `Recepção sugeriu horário alternativo às ${suggestedTime}.`;
+  } else if (action === 'accept') {
+    responseMessage = 'Encaixe confirmado pela recepção.';
+  } else {
+    responseMessage = 'Sem disponibilidade de encaixe neste turno.';
+  }
+  try {
+    const res = await fetch(`/api/restaurants/${encodeURIComponent(state.restaurantId)}/availability-inquiries/${encodeURIComponent(inquiryId)}/respond`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action,
+        suggested_time: suggestedTime || null,
+        response_message: responseMessage
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao responder consulta de encaixe.');
+    notice(data.inquiry?.response_message || 'Consulta atualizada.', false);
     loadDashboard();
   } catch (err) {
     notice(err.message);

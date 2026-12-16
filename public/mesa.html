@@ -341,6 +341,33 @@
     </div>
   </div>
 
+  <!-- Modal de Customização do Prato: Exceto / Inclua / Ao invés de -->
+  <div id="dishCustomizeModal" class="tablet-modal" hidden>
+    <div class="tablet-modal-dialog">
+      <div class="tablet-modal-head">
+        <h3 id="dishCustomizeTitle">Personalizar Prato (Exceto / Inclua / Ao invés de)</h3>
+        <button type="button" class="modal-close" id="btnCloseDishCustomizeModal">×</button>
+      </div>
+      <p class="help">Informe o que deseja remover, adicionar à parte ou substituir neste prato:</p>
+      <div class="field" style="margin-bottom:0.7rem;">
+        <label for="dishCustomExcept">Exceto (remover item)</label>
+        <input type="text" id="dishCustomExcept" placeholder="Ex.: amendoim, cebola, coentro">
+      </div>
+      <div class="field" style="margin-bottom:0.7rem;">
+        <label for="dishCustomInclude">Inclua (adicionar)</label>
+        <input type="text" id="dishCustomInclude" placeholder="Ex.: molho à parte, limão">
+      </div>
+      <div class="field">
+        <label for="dishCustomInstead">Ao invés de (substituir)</label>
+        <input type="text" id="dishCustomInstead" placeholder="Ex.: arroz integral ao invés de batata">
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="button ghost" id="btnCancelDishCustomize">Cancelar</button>
+        <button type="button" class="button primary" id="btnConfirmDishCustomize">Adicionar ao Pedido ✓</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/mesa.js"></script>
   <script src="/analytics-tracker.js" defer></script>
 </body>

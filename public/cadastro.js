@@ -35,7 +35,7 @@ const locationCtrl = createRestaurantLocationController({ notice });
 function renderMap(){ locationCtrl.render(); }
 function seedProductCategories(){if(state.categories.length||!state.productCategoryCatalog.length)return;state.categories=state.productCategoryCatalog.map((category,index)=>({id:uid(),name:category.name,sort_order:index+1,active:true}));}
 function updatePublishButton(status){ const btn=$('#publishRestaurantBottom'); const eyebrow=$('#formStatusEyebrow')||$('.editor-head .eyebrow'); const isPublished=(status==='published'); if(btn){ btn.className=isPublished?'button ghost':'button'; } if(eyebrow){ eyebrow.textContent=isPublished?'PUBLICADO':'RASCUNHO'; } }
-function reset(){ productFilter.q=''; productFilter.categoryId=''; expandedProductCategoryId=null; closeProductModal(true); closeIngredientModal(true); setIngredientsCollapsed(true); state.id=null; state.status='draft'; localStorage.removeItem('booking_selected_restaurant_id'); try{ const url=new URL(window.location); url.searchParams.delete('id'); window.history.replaceState({},'',url); }catch(_){} selectedLayoutTableId=null; state.layoutImageUrl='';state.layoutImageData='';ingredientBaseLoaded=false; for(const k of ['cuisines','hours','areas','tables','categories','products','images','locationMedia','ingredientCategories','ingredients','recipes','optionGroups','optionValues','catalogImports']) state[k]=[]; seedProductCategories(); ensureIngredientBase(); $('#restaurantForm').reset(); if($('#tabletPinHint'))$('#tabletPinHint').textContent='Protege a desvinculação dos tablets nas mesas.'; locationCtrl.reset(); $('#formTitle').textContent='Novo restaurante'; $('#editRestaurant').hidden=true; $('#deleteRestaurant').hidden=true; updatePublishButton('draft'); renderAll(); }
+function reset(){ productFilter.q=''; productFilter.categoryId=''; expandedProductCategoryId=null; closeProductModal(true); closeIngredientModal(true); setIngredientsCollapsed(true); resetMirePanel(); state.id=null; state.status='draft'; localStorage.removeItem('booking_selected_restaurant_id'); try{ const url=new URL(window.location); url.searchParams.delete('id'); window.history.replaceState({},'',url); }catch(_){} selectedLayoutTableId=null; state.layoutImageUrl='';state.layoutImageData='';ingredientBaseLoaded=false; for(const k of ['cuisines','hours','areas','tables','categories','products','images','locationMedia','ingredientCategories','ingredients','recipes','optionGroups','optionValues','catalogImports']) state[k]=[]; seedProductCategories(); ensureIngredientBase(); $('#restaurantForm').reset(); if($('#tabletPinHint'))$('#tabletPinHint').textContent='Protege a desvinculação dos tablets nas mesas.'; locationCtrl.reset(); $('#formTitle').textContent='Novo restaurante'; $('#editRestaurant').hidden=true; $('#deleteRestaurant').hidden=true; updatePublishButton('draft'); renderAll(); }
 function renderCuisines(){ $('#cuisineChoices').innerHTML=state.allCuisines.map(c=>`<label class="choice"><input type="checkbox" data-cuisine="${c.id}" ${state.cuisines.some(x=>x.id===c.id)?'checked':''}>${c.name}</label>`).join(''); }
 function row(type, fields, item){ return `<article class="repeat-row ${fields.length===3?'fields-3':fields.length>=5?'fields-5':''}" data-type="${type}" data-id="${item.id}">${fields.join('')}<button type="button" class="remove-row" aria-label="Remover">×</button></article>`; }
 const input=(key,label,value='',type='text')=>`<label>${label}<input data-field="${key}" type="${type}" value="${value??''}"></label>`;
@@ -536,7 +536,7 @@ async function readMediaAsDataUrl(file, maxDimension = 1280, quality = 0.78){
   }catch(_){return readFileRawDataUrl(file);}
 }
 async function save(status, successMessage){ try{const bodyStr=JSON.stringify(payload(status));const response=await fetch(state.id?`/api/restaurants/${state.id}`:'/api/restaurants',{method:state.id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:bodyStr});const rawText=await response.text();let data={};try{data=rawText?JSON.parse(rawText):{};}catch(_){if(response.status===413||/Request Entity Too Large/i.test(rawText))throw new Error('O tamanho total das imagens ultrapassou o limite de 4,5 MB por envio na Vercel. Salve com menos fotos por vez ou adicione em etapas.');throw new Error(rawText||'Resposta inválida do servidor.');}if(!response.ok)throw new Error(data.error||'Não foi possível salvar o cadastro.');state.id=data.restaurant.id;state.status=data.restaurant.status||status;localStorage.setItem('booking_selected_restaurant_id',state.id);try{const url=new URL(window.location);url.searchParams.set('id',state.id);window.history.replaceState({},'',url);}catch(_){}state.layoutImageUrl=data.restaurant.layout_image_url||'';state.layoutImageData='';if(Array.isArray(data.locationMedia))state.locationMedia=data.locationMedia;if(Array.isArray(data.images))state.images=data.images;if(Array.isArray(data.tables)){state.tables=data.tables.map(t=>{const area=state.areas.find(a=>a.id===t.area_id);return {...t,kind:t.kind||area?.kind||'indoor',climate_controlled:Boolean(t.climate_controlled!=null?t.climate_controlled:area?.climate_controlled),heated:Boolean(t.heated!=null?t.heated:area?.heated)};});renderRestaurantLayout();renderTables();}if(Array.isArray(data.products)){state.products=data.products;renderProducts();}const pinInput=$('[name="tablet_logout_pin"]');if(pinInput)pinInput.value='';if($('#tabletPinHint'))$('#tabletPinHint').textContent=data.restaurant.has_tablet_logout_pin?'PIN configurado. Preencha apenas se desejar alterar.':'Nenhum PIN definido ainda (somente login de Gestor/Master poderá fazer Logout).';$('#formTitle').textContent=data.restaurant.name;$('#editRestaurant').hidden=false;$('#deleteRestaurant').hidden=false;updatePublishButton(state.status);renderLocationMedia();await listRestaurants();notice(successMessage|| (state.status==='published'?'Restaurante publicado com sucesso.':'Rascunho salvo com sucesso. Você pode continuar editando quando quiser.'));return true;}catch(e){const message=e instanceof TypeError&&/fetch/i.test(e.message)?'Não foi possível conectar ao servidor local. Verifique se a aplicação está aberta em http://localhost:3000 e tente novamente.':e.message;notice(message,true);return false;} }
-function loadProfile(data){productFilter.q=''; productFilter.categoryId=''; expandedProductCategoryId=null; closeProductModal(true); closeIngredientModal(true); setIngredientsCollapsed(true); state.id=data.restaurant.id;state.status=data.restaurant.status||'draft';localStorage.setItem('booking_selected_restaurant_id',state.id);try{const url=new URL(window.location);url.searchParams.set('id',state.id);window.history.replaceState({},'',url);}catch(_){}selectedLayoutTableId=null;state.layoutImageUrl=data.restaurant.layout_image_url||'';state.layoutImageData='';ingredientBaseLoaded=false; for(const key of ['cuisines','hours','areas','tables','categories','products','images','locationMedia','ingredientCategories','ingredients','recipes','optionGroups','optionValues','catalogImports'])state[key]=data[key]||[]; state.tables=state.tables.map(t=>{const area=state.areas.find(a=>a.id===t.area_id);return {...t,kind:t.kind||area?.kind||'indoor',climate_controlled:Boolean(t.climate_controlled!=null?t.climate_controlled:area?.climate_controlled),heated:Boolean(t.heated!=null?t.heated:area?.heated)};}); ensureIngredientBase(); for(const [key,value] of Object.entries(data.restaurant)){const field=$(`[name="${key}"]`);if(field)field.value=value??'';} const pinInput=$('[name="tablet_logout_pin"]');if(pinInput)pinInput.value='';if($('#tabletPinHint'))$('#tabletPinHint').textContent=data.restaurant.has_tablet_logout_pin?'PIN configurado. Preencha apenas se desejar alterar.':'Nenhum PIN definido ainda (somente login de Gestor/Master poderá fazer Logout).'; $('#formTitle').textContent=data.restaurant.name; $('#editRestaurant').hidden=false; $('#deleteRestaurant').hidden=false;updatePublishButton(state.status);renderAll();locationCtrl.loadFromRestaurant(data.restaurant);}
+function loadProfile(data){productFilter.q=''; productFilter.categoryId=''; expandedProductCategoryId=null; closeProductModal(true); closeIngredientModal(true); setIngredientsCollapsed(true); state.id=data.restaurant.id;state.status=data.restaurant.status||'draft';localStorage.setItem('booking_selected_restaurant_id',state.id);try{const url=new URL(window.location);url.searchParams.set('id',state.id);window.history.replaceState({},'',url);}catch(_){}selectedLayoutTableId=null;state.layoutImageUrl=data.restaurant.layout_image_url||'';state.layoutImageData='';ingredientBaseLoaded=false; for(const key of ['cuisines','hours','areas','tables','categories','products','images','locationMedia','ingredientCategories','ingredients','recipes','optionGroups','optionValues','catalogImports'])state[key]=data[key]||[]; state.tables=state.tables.map(t=>{const area=state.areas.find(a=>a.id===t.area_id);return {...t,kind:t.kind||area?.kind||'indoor',climate_controlled:Boolean(t.climate_controlled!=null?t.climate_controlled:area?.climate_controlled),heated:Boolean(t.heated!=null?t.heated:area?.heated)};}); ensureIngredientBase(); for(const [key,value] of Object.entries(data.restaurant)){const field=$(`[name="${key}"]`);if(field)field.value=value??'';} const pinInput=$('[name="tablet_logout_pin"]');if(pinInput)pinInput.value='';if($('#tabletPinHint'))$('#tabletPinHint').textContent=data.restaurant.has_tablet_logout_pin?'PIN configurado. Preencha apenas se desejar alterar.':'Nenhum PIN definido ainda (somente login de Gestor/Master poderá fazer Logout).'; $('#formTitle').textContent=data.restaurant.name; $('#editRestaurant').hidden=false; $('#deleteRestaurant').hidden=false;updatePublishButton(state.status);renderAll();locationCtrl.loadFromRestaurant(data.restaurant);loadMireProfile(data.restaurant.id);}
 async function fetchManagedRestaurants(){
   const res = await fetch('/api/restaurants?scope=manage', { credentials: 'same-origin' });
   if (!res.ok) return [];
@@ -818,3 +818,182 @@ if (existingAcc && (existingAcc.is_master || existingAcc.is_restaurant_manager))
   handleMasterAccountSync(existingAcc);
   init();
 }
+
+// --- CONTROLADOR ADITIVO: MIRE (Perfil de Ambiente e Experiência) ---
+const mireState = { collapsed: true, catalog: null, attributes: [], scores: [] };
+const MIRE_OPTION_LABELS = {
+  natural: 'Natural', intensa: 'Intensa', moderada: 'Moderada', intimista: 'Intimista', luz_de_velas: 'À luz de velas',
+  silencioso: 'Silencioso', baixo: 'Baixo', moderado: 'Moderado', elevado: 'Elevado',
+  baixa: 'Baixa', media: 'Média', alta: 'Alta',
+  classica: 'Clássica', moderna: 'Moderna', rustica: 'Rústica', sofisticada: 'Sofisticada', tematica: 'Temática',
+  reduzido: 'Reduzido', amplo: 'Amplo',
+  nenhuma: 'Nenhuma', varanda: 'Varanda', jardim: 'Jardim', terraco: 'Terraço', rooftop: 'Rooftop',
+  sem_musica: 'Sem música', ambiente: 'Ambiente', instrumental: 'Instrumental', ao_vivo: 'Ao vivo', dj: 'DJ',
+  informal: 'Informal', tradicional: 'Tradicional', sofisticado: 'Sofisticado',
+  'true': 'Sim', 'false': 'Não'
+};
+const MIRE_GROUP_LABELS = {
+  ambiente: 'Ambiente & Acústica',
+  gastronomia: 'Gastronomia',
+  servicos: 'Serviços & Estrutura'
+};
+
+function setMireCollapsed(collapsed) {
+  mireState.collapsed = Boolean(collapsed);
+  const section = $('#mireSection');
+  const content = $('#mireContent');
+  const btn = $('#toggleMireSection');
+  if (content) content.hidden = mireState.collapsed;
+  if (section) section.classList.toggle('is-collapsed', mireState.collapsed);
+  if (btn) {
+    const label = mireState.collapsed ? 'Expandir Perfil MIRE' : 'Minimizar Perfil MIRE';
+    btn.setAttribute('aria-expanded', String(!mireState.collapsed));
+    btn.setAttribute('title', label);
+    btn.setAttribute('aria-label', label);
+    const iconEl = btn.querySelector('.section-toggle-icon');
+    const textEl = btn.querySelector('.section-toggle-text');
+    if (iconEl) iconEl.textContent = mireState.collapsed ? '+' : '−';
+    if (textEl) textEl.textContent = mireState.collapsed ? 'Expandir' : 'Minimizar';
+  }
+}
+
+function resetMirePanel() {
+  mireState.attributes = [];
+  mireState.scores = [];
+  setMireCollapsed(true);
+  renderMirePanel();
+}
+
+function renderMirePanel() {
+  const scoresEl = $('#mireScoresPreview');
+  const attrsEl = $('#mireAttributesGrid');
+  if (!scoresEl || !attrsEl) return;
+
+  if (!state.id) {
+    scoresEl.innerHTML = '<p class="help">Salve o rascunho do restaurante primeiro para auto-preencher ou editar o Perfil MIRE.</p>';
+    attrsEl.innerHTML = '';
+    return;
+  }
+
+  scoresEl.innerHTML = (mireState.scores || []).map(sc => {
+    const cls = sc.score >= 75 ? 'high' : (sc.score < 45 ? 'low' : '');
+    const confPct = Math.round(Number(sc.confidence || 0) * 100);
+    const vetoHtml = sc.vetoes?.length ? `<div class="mire-veto-note">⚠ ${escHtml(sc.vetoes[0].label)}</div>` : '';
+    return `<article class="mire-score-card">
+      <div class="mire-score-head">
+        <strong>${escHtml(sc.name)}</strong>
+        <span class="mire-score-badge ${cls}">${Number(sc.score || 0)}/100</span>
+      </div>
+      <div class="mire-score-meta">${escHtml(sc.classification)} · Confiança ${confPct}%</div>
+      <div class="mire-score-meta">${escHtml(sc.why_matched || '')}</div>
+      ${vetoHtml}
+    </article>`;
+  }).join('') || '<p class="help">Nenhum índice calculado ainda.</p>';
+
+  const catalogAttrs = mireState.catalog?.attributes || [];
+  const attrMap = new Map((mireState.attributes || []).map(a => [a.attribute_key, a]));
+  const groups = ['ambiente', 'gastronomia', 'servicos'];
+
+  attrsEl.innerHTML = groups.map(groupKey => {
+    const groupAttrs = catalogAttrs.filter(a => a.group_key === groupKey);
+    if (!groupAttrs.length) return '';
+    const fieldsHtml = groupAttrs.map(def => {
+      const current = attrMap.get(def.attribute_key);
+      const currentVal = current?.value_text ?? '';
+      const srcBadge = current
+        ? (current.source === 'owner' ? 'Confirmado pelo proprietário' : 'Sugerido automaticamente')
+        : 'Não informado';
+      const optsHtml = (def.options || []).map(opt =>
+        `<option value="${escHtml(opt)}" ${currentVal === opt ? 'selected' : ''}>${escHtml(MIRE_OPTION_LABELS[opt] || opt)}</option>`
+      ).join('');
+      return `<label class="mire-attr-item">
+        <span>${escHtml(def.label)}</span>
+        <select data-mire-attr="${escHtml(def.attribute_key)}">
+          <option value="">Não informado</option>
+          ${optsHtml}
+        </select>
+        <span class="mire-attr-src">${escHtml(srcBadge)}</span>
+      </label>`;
+    }).join('');
+    return `<section class="mire-group"><h4>${escHtml(MIRE_GROUP_LABELS[groupKey] || groupKey)}</h4><div class="mire-attr-grid">${fieldsHtml}</div></section>`;
+  }).join('');
+}
+
+async function loadMireProfile(restaurantId) {
+  if (!restaurantId) {
+    resetMirePanel();
+    return;
+  }
+  try {
+    const res = await fetch(`/api/restaurants/${encodeURIComponent(restaurantId)}/mire`, { credentials: 'same-origin' });
+    if (!res.ok) return;
+    const data = await res.json();
+    mireState.catalog = data.catalog || null;
+    mireState.attributes = data.attributes || [];
+    mireState.scores = data.scores || [];
+    renderMirePanel();
+  } catch (err) {
+    console.warn('[MIRE] Falha ao carregar perfil:', err);
+  }
+}
+
+document.addEventListener('click', async e => {
+  if (e.target.closest('#toggleMireSection')) {
+    setMireCollapsed(!mireState.collapsed);
+    if (!mireState.collapsed && state.id && !mireState.catalog) {
+      await loadMireProfile(state.id);
+    } else {
+      renderMirePanel();
+    }
+    return;
+  }
+
+  if (e.target.closest('#mireInferBtn')) {
+    if (!state.id) return notice('Salve o restaurante antes de auto-preencher o Perfil MIRE.', true);
+    setMireCollapsed(false);
+    try {
+      const res = await fetch(`/api/restaurants/${encodeURIComponent(state.id)}/mire/infer`, {
+        method: 'POST',
+        credentials: 'same-origin'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Falha ao auto-preencher MIRE.');
+      mireState.catalog = data.catalog || mireState.catalog;
+      mireState.attributes = data.attributes || [];
+      mireState.scores = data.scores || [];
+      renderMirePanel();
+      notice(`MIRE atualizado: ${data.inferred_count || 0} atributo(s) sugerido(s) a partir do cadastro.`);
+    } catch (err) {
+      notice(err.message, true);
+    }
+    return;
+  }
+
+  if (e.target.closest('#mireSaveBtn')) {
+    if (!state.id) return notice('Salve o restaurante antes de salvar o Perfil MIRE.', true);
+    setMireCollapsed(false);
+    const attributesPayload = {};
+    document.querySelectorAll('[data-mire-attr]').forEach(el => {
+      attributesPayload[el.dataset.mireAttr] = el.value;
+    });
+    try {
+      const res = await fetch(`/api/restaurants/${encodeURIComponent(state.id)}/mire`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ attributes: attributesPayload })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Falha ao salvar Perfil MIRE.');
+      mireState.catalog = data.catalog || mireState.catalog;
+      mireState.attributes = data.attributes || [];
+      mireState.scores = data.scores || [];
+      renderMirePanel();
+      notice('Perfil de Ambiente e Experiência (MIRE) salvo e pontuações recalculadas.');
+    } catch (err) {
+      notice(err.message, true);
+    }
+  }
+});
+
+setMireCollapsed(true);

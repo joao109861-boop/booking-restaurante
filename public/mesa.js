@@ -913,6 +913,7 @@ function renderTabletMenu() {
           <div class="tablet-dish-bottom">
             <span class="tablet-dish-price">${priceLabel}</span>
             <div class="tablet-dish-actions">
+              <button type="button" class="button ghost small btn-customize-dish" data-id="${escapeHtml(prod.id)}" title="Exceto / Inclua / Ao invés de">✏️ Exceto/Inclua</button>
               ${allowsInclusions ? `<button type="button" class="button secondary small btn-include" data-id="${escapeHtml(prod.id)}">+ Incluir</button>` : ''}
               <button type="button" class="button primary small btn-add" data-id="${escapeHtml(prod.id)}">+ Pedir</button>
             </div>
@@ -938,6 +939,10 @@ function renderTabletMenu() {
           openInclusionModal(prod);
         });
       }
+
+      card.querySelector('.btn-customize-dish')?.addEventListener('click', () => {
+        openDishCustomizeModal(prod);
+      });
 
       card.querySelector('.btn-add').addEventListener('click', () => {
         addToTabletCart(prod);
@@ -1041,6 +1046,37 @@ function confirmInclusion() {
 
   addToTabletCart(prod, optionsSummary, unitPrice, notes);
   closeInclusionModal();
+}
+
+let dishCustomizeProd = null;
+function openDishCustomizeModal(prod) {
+  dishCustomizeProd = prod;
+  if ($('dishCustomizeTitle')) $('dishCustomizeTitle').textContent = `Personalizar: ${prod.name}`;
+  if ($('dishCustomExcept')) $('dishCustomExcept').value = '';
+  if ($('dishCustomInclude')) $('dishCustomInclude').value = '';
+  if ($('dishCustomInstead')) $('dishCustomInstead').value = '';
+  const modal = $('dishCustomizeModal');
+  if (modal) modal.hidden = false;
+  $('dishCustomExcept')?.focus();
+}
+
+function closeDishCustomizeModal() {
+  dishCustomizeProd = null;
+  const modal = $('dishCustomizeModal');
+  if (modal) modal.hidden = true;
+}
+
+function confirmDishCustomize() {
+  if (!dishCustomizeProd) return;
+  const ex = ($('dishCustomExcept')?.value || '').trim();
+  const inc = ($('dishCustomInclude')?.value || '').trim();
+  const ins = ($('dishCustomInstead')?.value || '').trim();
+  const parts = [];
+  if (ex) parts.push(`Exceto: ${ex}`);
+  if (inc) parts.push(`Inclua: ${inc}`);
+  if (ins) parts.push(`Ao invés de: ${ins}`);
+  addToTabletCart(dishCustomizeProd, parts.join(' | '));
+  closeDishCustomizeModal();
 }
 
 function addToTabletCart(prod, optionsSummary = '', unitPrice = null, notes = '') {
@@ -1660,9 +1696,15 @@ async function init() {
   $('logoutCredsTab')?.addEventListener('click', () => switchLogoutMode('creds'));
   $('logoutForm')?.addEventListener('submit', submitLogout);
 
+  $('btnCloseDishCustomizeModal')?.addEventListener('click', closeDishCustomizeModal);
+  $('btnCancelDishCustomize')?.addEventListener('click', closeDishCustomizeModal);
+  $('btnConfirmDishCustomize')?.addEventListener('click', confirmDishCustomize);
+  $('dishCustomizeModal')?.addEventListener('click', e => { if (e.target === $('dishCustomizeModal')) closeDishCustomizeModal(); });
+
   // Garante que os modais estejam ocultos ao inicializar
   $('switchModal').hidden = true;
   if ($('logoutModal')) $('logoutModal').hidden = true;
+  if ($('dishCustomizeModal')) $('dishCustomizeModal').hidden = true;
 
   // Fluxo de inicialização Kiosk: ?pair= / ?token= ou sessão persistente do equipamento
   const initialPairInput = state.pairCodeParam || state.tokenParam;
