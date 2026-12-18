@@ -5,35 +5,184 @@
 const $ = id => document.getElementById(id);
 
 const state = {
-  restaurantId: new URLSearchParams(location.search).get('restaurant_id') || '',
+  restaurantId:
+    new URLSearchParams(location.search).get('restaurant_id') ||
+    new URLSearchParams(location.search).get('id') ||
+    '',
+  restaurants: [],
   restaurant: null,
   tables: [],
   reservations: [],
   alerts: [],
   noShowPolicy: null,
   selectedTable: null,
+  mapZoom: 100,
+  isLoading: false,
   pollTimer: null
 };
 
-function notice(msg, isError = true) {
+let noticeTimer = null;
+
+function esc(val) {
+  return String(val ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[ch]));
+}
+
+function notice(msg, isError = true, autoClearMs = 0) {
   const n = $('notice');
   if (!n) return;
-  n.innerHTML = msg ? `<div class="notice ${isError ? 'error' : 'success'}" style="margin-bottom: 1rem;">${msg}</div>` : '';
+  if (noticeTimer) {
+    clearTimeout(noticeTimer);
+    noticeTimer = null;
+  }
+  n.innerHTML = msg ? `<div class="notice ${isError ? 'error' : 'success'}" style="margin-bottom: 1rem;">${esc(msg)}</div>` : '';
+  if (msg && autoClearMs > 0) {
+    noticeTimer = setTimeout(() => {
+      if (n) n.innerHTML = '';
+      noticeTimer = null;
+    }, autoClearMs);
+  }
+}
+
+function applyMapZoom() {
+  const canvas = $('recMapCanvas');
+  const levelEl = $('recMapZoomLevel');
+  if (levelEl) levelEl.textContent = `${state.mapZoom}%`;
+  if (!canvas) return;
+  if (state.restaurant?.layout_image_url) {
+    canvas.style.width = state.mapZoom === 100 ? '100%' : `${state.mapZoom}%`;
+  } else {
+    canvas.style.width = '100%';
+  }
+}
+
+function populateRestaurantSelect() {
+  const sel = $('recRestaurantSelect');
+  if (!sel) return;
+  sel.innerHTML = '';
+
+  if (!state.restaurants.length) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'Nenhum restaurante disponível';
+    sel.appendChild(opt);
+    return;
+  }
+
+  state.restaurants.forEach(r => {
+    const opt = document.createElement('option');
+    opt.value = r.id;
+    opt.textContent = `${r.name || 'Restaurante'}${r.city ? ` (${r.city})` : ''}`;
+    sel.appendChild(opt);
+  });
+
+  if (state.restaurantId && state.restaurants.some(r => r.id === state.restaurantId)) {
+    sel.value = state.restaurantId;
+  }
+}
+
+async function loadRestaurants() {
+  let list = [];
+  try {
+    const res = await fetch('/api/restaurants', { credentials: 'same-origin', cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      list = Array.isArray(data) ? data : (data.restaurants || []);
+    }
+  } catch (e) {
+    console.warn('Erro ao listar /api/restaurants:', e);
+  }
+
+  if (!list.length) {
+    try {
+      const resPub = await fetch('/api/public/restaurants', { credentials: 'same-origin', cache: 'no-store' });
+      if (resPub.ok) {
+        const dataPub = await resPub.json();
+        list = Array.isArray(dataPub) ? dataPub : (dataPub.restaurants || []);
+      }
+    } catch (e) {
+      console.warn('Erro ao listar /api/public/restaurants:', e);
+    }
+  }
+
+  state.restaurants = list;
+  populateRestaurantSelect();
+
+  if (!state.restaurantId) {
+    let savedId = '';
+    try {
+      savedId = localStorage.getItem('booking_selected_restaurant_id') || '';
+    } catch (_) {}
+    if (savedId && state.restaurants.some(r => r.id === savedId)) {
+      state.restaurantId = savedId;
+    } else if (state.restaurants.length) {
+      state.restaurantId = state.restaurants[0].id;
+    }
+  }
+
+  const sel = $('recRestaurantSelect');
+  if (sel && state.restaurantId) {
+    if (!state.restaurants.some(r => r.id === state.restaurantId)) {
+      const fallbackOpt = document.createElement('option');
+      fallbackOpt.value = state.restaurantId;
+      fallbackOpt.textContent = 'Restaurante selecionado';
+      sel.appendChild(fallbackOpt);
+    }
+    sel.value = state.restaurantId;
+    try {
+      localStorage.setItem('booking_selected_restaurant_id', state.restaurantId);
+    } catch (_) {}
+  }
+}
+
+async function switchRestaurant(nextId) {
+  const targetId = String(nextId || '').trim();
+  if (!targetId) {
+    notice('Selecione um restaurante.', true);
+    return;
+  }
+  state.restaurantId = targetId;
+  state.selectedTable = null;
+  state.mapZoom = 100;
+  if ($('recSelectedTableCard')) $('recSelectedTableCard').hidden = true;
+  if ($('recRestaurantSelect')) $('recRestaurantSelect').value = targetId;
+  try {
+    localStorage.setItem('booking_selected_restaurant_id', targetId);
+  } catch (_) {}
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('restaurant_id', targetId);
+    window.history.replaceState({}, '', url);
+  } catch (_) {}
+  await loadDashboard(true);
 }
 
 // Inicializa e descobre Restaurante
 async function init() {
-  if (!state.restaurantId) {
-    try {
-      const res = await fetch('/api/public/restaurants/casa-assuncao');
-      const data = await res.json();
-      state.restaurantId = data.id;
-    } catch (e) {
-      console.warn('Erro ao obter id do restaurante:', e);
-    }
-  }
+  await loadRestaurants();
 
-  $('btnRefresh').onclick = loadDashboard;
+  $('recRestaurantSelect')?.addEventListener('change', e => switchRestaurant(e.target.value));
+  $('btnSelectRestaurant')?.addEventListener('click', () => switchRestaurant($('recRestaurantSelect')?.value));
+  $('btnRefresh')?.addEventListener('click', () => loadDashboard(true));
+
+  $('btnMapZoomOut')?.addEventListener('click', () => {
+    state.mapZoom = Math.max(100, state.mapZoom - 25);
+    applyMapZoom();
+  });
+  $('btnMapZoomIn')?.addEventListener('click', () => {
+    state.mapZoom = Math.min(225, state.mapZoom + 25);
+    applyMapZoom();
+  });
+  $('btnMapZoomReset')?.addEventListener('click', () => {
+    state.mapZoom = 100;
+    applyMapZoom();
+  });
+
   $('btnCloseWalkInModal').onclick = () => { $('walkInModal').hidden = true; };
   $('btnCancelWalkIn').onclick = () => { $('walkInModal').hidden = true; };
   $('walkInForm').onsubmit = handleWalkInSubmit;
@@ -44,15 +193,37 @@ async function init() {
   $('noShowSettingsForm')?.addEventListener('submit', saveNoShowSettings);
   $('btnCleanupPast')?.addEventListener('click', cleanupPastReservations);
 
-  loadDashboard();
-  state.pollTimer = setInterval(loadDashboard, 4000);
+  await loadDashboard(false);
+  state.pollTimer = setInterval(() => loadDashboard(false), 4000);
 }
 
 // Carrega o Dashboard Operacional
-async function loadDashboard() {
-  if (!state.restaurantId) return;
+async function loadDashboard(manual = false) {
+  if (state.isLoading && !manual) return;
+  if (!state.restaurantId) {
+    await loadRestaurants();
+    if (!state.restaurantId) {
+      renderMap();
+      renderTablesQrGrid();
+      renderReservations();
+      notice('Nenhum restaurante cadastrado encontrado.', true);
+      return;
+    }
+  }
+
+  state.isLoading = true;
+  const refreshBtn = $('btnRefresh');
+  const prevLabel = refreshBtn ? refreshBtn.textContent : '';
+  if (manual && refreshBtn) {
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = 'Atualizando...';
+  }
+
   try {
-    const res = await fetch(`/api/restaurants/${state.restaurantId}/operational/dashboard`);
+    const res = await fetch(
+      `/api/restaurants/${encodeURIComponent(state.restaurantId)}/operational/dashboard`,
+      { credentials: 'same-origin', cache: 'no-store' }
+    );
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Erro ao carregar dados operacionais.');
 
@@ -62,23 +233,63 @@ async function loadDashboard() {
     state.alerts = data.alerts || [];
     state.noShowPolicy = data.no_show_policy || state.noShowPolicy;
 
-    $('restaurantTitle').textContent = `${data.restaurant?.name || 'Restaurante'} — Painel Recepção`;
+    const restName = data.restaurant?.name || 'Restaurante';
+    if ($('restaurantTitle')) {
+      $('restaurantTitle').textContent = `${restName} — Painel Recepção`;
+    }
+    const activeBadge = $('restaurantActiveBadge');
+    if (activeBadge) {
+      activeBadge.textContent = restName;
+      activeBadge.hidden = !data.restaurant?.name;
+    }
+    document.title = `${restName} — Painel da Recepção`;
+
+    const sel = $('recRestaurantSelect');
+    if (sel) {
+      if (!Array.from(sel.options).some(opt => opt.value === state.restaurantId)) {
+        const opt = document.createElement('option');
+        opt.value = state.restaurantId;
+        opt.textContent = restName;
+        sel.appendChild(opt);
+      }
+      sel.value = state.restaurantId;
+    }
+
     const kdsLnk = document.querySelector('a[href*="kds.html"]');
     if (kdsLnk && state.restaurantId) kdsLnk.href = `/kds.html?restaurant_id=${encodeURIComponent(state.restaurantId)}`;
     const pulseLnk = document.querySelector('a[href*="pulse-operacao.html"]');
     if (pulseLnk && state.restaurantId) pulseLnk.href = `/pulse-operacao.html?restaurant_id=${encodeURIComponent(state.restaurantId)}`;
     const garcomLnk = document.querySelector('a[href*="garcom.html"]');
     if (garcomLnk && (data.restaurant?.slug || state.restaurantId)) garcomLnk.href = `/garcom.html?restaurant=${encodeURIComponent(data.restaurant?.slug || state.restaurantId)}`;
+
     renderAlerts();
     renderMap();
+    renderTablesQrGrid();
     renderReservations();
 
     if (state.selectedTable) {
       const refreshed = state.tables.find(t => t.id === state.selectedTable.id);
-      if (refreshed) selectTable(refreshed);
+      if (refreshed) {
+        selectTable(refreshed, false);
+      } else {
+        state.selectedTable = null;
+        if ($('recSelectedTableCard')) $('recSelectedTableCard').hidden = true;
+      }
+    }
+
+    if (manual) {
+      notice('Painel atualizado com sucesso.', false, 2500);
+    } else if ($('notice')?.querySelector('.notice.error')) {
+      notice('');
     }
   } catch (err) {
     notice(err.message);
+  } finally {
+    state.isLoading = false;
+    if (manual && refreshBtn) {
+      refreshBtn.disabled = false;
+      refreshBtn.textContent = prevLabel || 'Atualizar Agora ⟳';
+    }
   }
 }
 
@@ -229,52 +440,170 @@ async function respondConciergeInquiryFromReception(inquiryId, action) {
   }
 }
 
-// Renderiza Mapa de Mesas com Contornos Coloridos
+function getTableStatusMeta(status) {
+  if (status === 'occupied') return { colorClass: 'status-red', label: 'Ocupada' };
+  if (status === 'bill_requested') return { colorClass: 'status-orange', label: 'Conta' };
+  if (status === 'reserved') return { colorClass: 'status-blue', label: 'Reservada' };
+  return { colorClass: 'status-green', label: 'Livre' };
+}
+
+function openTableQr(table) {
+  if (!table || !state.restaurantId) return;
+  window.TableQrModal?.open({
+    restaurantId: state.restaurantId,
+    tableId: table.id,
+    restaurantName: state.restaurant?.name || '',
+    tableCode: table.table_code,
+    onChanged: () => loadDashboard(false)
+  });
+}
+
+// Renderiza Mapa de Mesas sobre a planta cadastrada com Contornos Coloridos e atalho QR
 function renderMap() {
   const canvas = $('recMapCanvas');
+  if (!canvas) return;
   canvas.innerHTML = '';
+
+  const layoutUrl = state.restaurant?.layout_image_url || '';
+  const toolbar = $('recMapToolbar');
+  if (toolbar) toolbar.hidden = !layoutUrl;
+
+  if (layoutUrl) {
+    canvas.classList.add('has-layout-image');
+    const floorImg = document.createElement('img');
+    floorImg.className = 'rec-map-floor-img';
+    floorImg.src = layoutUrl;
+    floorImg.alt = `Planta do salão — ${state.restaurant?.name || 'Restaurante'}`;
+    floorImg.draggable = false;
+    floorImg.addEventListener('error', () => {
+      canvas.classList.remove('has-layout-image');
+      floorImg.remove();
+      if (toolbar) toolbar.hidden = true;
+      canvas.style.width = '100%';
+    });
+    canvas.appendChild(floorImg);
+  } else {
+    canvas.classList.remove('has-layout-image');
+  }
+
+  applyMapZoom();
+
+  if (!state.tables.length) {
+    const empty = document.createElement('div');
+    empty.className = 'rec-map-empty';
+    empty.textContent = 'Nenhuma mesa ativa cadastrada para este restaurante.';
+    canvas.appendChild(empty);
+    return;
+  }
 
   state.tables.forEach((t, index) => {
     const x = t.layout_x != null ? Number(t.layout_x) : ((index % 5) * 18 + 12);
     const y = t.layout_y != null ? Number(t.layout_y) : (Math.floor(index / 5) * 28 + 20);
+    const { colorClass, label: statusLabel } = getTableStatusMeta(t.current_status);
 
-    const btn = document.createElement('button');
-    btn.type = 'button';
+    const node = document.createElement('div');
+    node.setAttribute('role', 'button');
+    node.setAttribute('tabindex', '0');
+    node.className = `rec-table-btn ${colorClass}`;
+    if (state.selectedTable?.id === t.id) node.classList.add('is-active');
 
-    let colorClass = 'status-green';
-    let statusLabel = 'Livre';
-    if (t.current_status === 'occupied') {
-      colorClass = 'status-red';
-      statusLabel = 'Ocupada';
-    } else if (t.current_status === 'bill_requested') {
-      colorClass = 'status-orange';
-      statusLabel = 'Conta';
-    } else if (t.current_status === 'reserved') {
-      colorClass = 'status-blue';
-      statusLabel = 'Reservada';
-    }
+    node.style.left = `${x}%`;
+    node.style.top = `${y}%`;
+    node.title = `${t.table_code} (${statusLabel}) — clique para ações ou QR`;
 
-    btn.className = `rec-table-btn ${colorClass}`;
-    if (state.selectedTable?.id === t.id) btn.classList.add('is-active');
-
-    btn.style.left = `${x}%`;
-    btn.style.top = `${y}%`;
-    btn.title = `${t.table_code} (${statusLabel})`;
-
-    btn.innerHTML = `
-      <span class="tbl-code">${t.table_code}</span>
+    node.innerHTML = `
+      <span class="tbl-device-dot ${t.device_paired ? 'linked' : 'unlinked'}" title="${esc(t.device_paired ? `Tablet vinculado (${t.device_label || 'ativo'})` : 'Sem tablet vinculado')}"></span>
+      <button type="button" class="rec-table-qr-mini" title="Abrir QR Code do tablet desta mesa" aria-label="Abrir QR Code da ${esc(t.table_code)}">QR</button>
+      <span class="tbl-code">${esc(t.table_code)}</span>
       <span class="tbl-info">${statusLabel}</span>
     `;
 
-    btn.addEventListener('click', () => selectTable(t));
-    canvas.appendChild(btn);
+    node.querySelector('.rec-table-qr-mini')?.addEventListener('click', e => {
+      e.stopPropagation();
+      openTableQr(t);
+    });
+    node.addEventListener('click', () => selectTable(t));
+    node.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectTable(t);
+      }
+    });
+    canvas.appendChild(node);
+  });
+}
+
+// Renderiza grade de Mesas com QR Code visível para pareamento do tablet
+function renderTablesQrGrid() {
+  const grid = $('recTablesQrGrid');
+  const badge = $('recTablesCountBadge');
+  if (badge) {
+    const n = state.tables.length;
+    badge.textContent = `${n} ${n === 1 ? 'mesa' : 'mesas'}`;
+  }
+  if (!grid) return;
+  grid.innerHTML = '';
+
+  if (!state.tables.length) {
+    grid.innerHTML = '<div class="empty-text">Nenhuma mesa ativa cadastrada para este restaurante.</div>';
+    return;
+  }
+
+  state.tables.forEach(t => {
+    const { colorClass, label: statusLabel } = getTableStatusMeta(t.current_status);
+    const pairingCode = t.pairing_code || '';
+    const pairUrl = pairingCode
+      ? `${location.origin}/mesa.html?pair=${encodeURIComponent(pairingCode)}`
+      : '';
+    const qrImgUrl = pairUrl
+      ? `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(pairUrl)}`
+      : '';
+
+    const card = document.createElement('div');
+    card.className = 'rec-table-qr-card';
+    if (state.selectedTable?.id === t.id) card.classList.add('is-active');
+
+    card.innerHTML = `
+      <div class="rec-table-qr-card-head">
+        <div>
+          <strong>${esc(t.table_code)}</strong>
+          <small>${esc(t.area_name || 'Salão')} · ${esc(t.capacity_max || 4)} lug.</small>
+        </div>
+        <span class="table-status-pill ${colorClass}">${esc(statusLabel)}</span>
+      </div>
+      <div class="rec-table-qr-img-wrap">
+        ${qrImgUrl
+          ? `<img src="${esc(qrImgUrl)}" alt="QR Code ${esc(t.table_code)}" loading="lazy" width="132" height="132">`
+          : `<div class="rec-table-qr-missing">Sem código</div>`}
+      </div>
+      <code class="rec-table-qr-code">${esc(pairingCode || 'Gerar QR')}</code>
+      <div class="rec-device-pill ${t.device_paired ? 'linked' : 'unlinked'}">
+        ${t.device_paired
+          ? `● Tablet vinculado (${esc(t.device_label || 'ativo')})`
+          : '○ Sem tablet vinculado'}
+      </div>
+      <div class="rec-table-qr-actions">
+        <button type="button" class="button secondary small" data-card-qr>📱 Ampliar / Imprimir</button>
+        <button type="button" class="button ghost small" data-card-actions>Ações</button>
+      </div>
+    `;
+
+    card.querySelector('[data-card-qr]')?.addEventListener('click', () => openTableQr(t));
+    card.querySelector('[data-card-actions]')?.addEventListener('click', () => {
+      selectTable(t);
+      $('recSelectedTableCard')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    grid.appendChild(card);
   });
 }
 
 // Seleciona Mesa e Configura Ações Contextuais
-function selectTable(table) {
+function selectTable(table, rerender = true) {
   state.selectedTable = table;
-  renderMap();
+  if (rerender) {
+    renderMap();
+    renderTablesQrGrid();
+  }
 
   const card = $('recSelectedTableCard');
   card.hidden = false;
@@ -331,13 +660,7 @@ function selectTable(table) {
   btnShowQr.type = 'button';
   btnShowQr.className = 'button secondary small';
   btnShowQr.textContent = '📱 Mostrar QR';
-  btnShowQr.onclick = () => window.TableQrModal?.open({
-    restaurantId: state.restaurantId,
-    tableId: table.id,
-    restaurantName: state.restaurant?.name || '',
-    tableCode: table.table_code,
-    onChanged: loadDashboard
-  });
+  btnShowQr.onclick = () => openTableQr(table);
   actions.appendChild(btnShowQr);
 }
 

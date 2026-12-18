@@ -21,7 +21,6 @@
         <span class="brand-mark">⌖</span>
         <span>Booking <small>RECEPÇÃO</small></span>
       </a>
-      <h1 id="restaurantTitle">Casa Assunção</h1>
     </div>
     <div class="rec-topbar-right"></div>
   </header>
@@ -33,6 +32,15 @@
     <div id="alertsContainer" class="alerts-container"></div>
 
     <div class="rec-ops-bar">
+      <div class="rec-restaurant-picker">
+        <label for="recRestaurantSelect" class="rec-picker-label">Restaurante</label>
+        <div class="rec-picker-controls">
+          <select id="recRestaurantSelect" aria-label="Selecionar restaurante">
+            <option value="">Carregando restaurantes...</option>
+          </select>
+          <button type="button" class="button secondary small" id="btnSelectRestaurant">Selecionar</button>
+        </div>
+      </div>
       <div class="rec-legend">
         <span class="l-item"><span class="dot green"></span> Livre</span>
         <span class="l-item"><span class="dot blue"></span> Reservada</span>
@@ -50,10 +58,23 @@
       <section class="rec-map-panel">
         <div class="panel-header">
           <div>
-            <h2>Salão & Mesas em Tempo Real</h2>
-            <p class="help">Contornos indicam o status ao vivo. Clique em uma mesa para ações rápidas (ocupar walk-in ou liberar):</p>
+            <div class="rec-panel-title-row">
+              <h2>Salão & Mesas em Tempo Real</h2>
+              <span id="restaurantActiveBadge" class="rec-active-rest-badge" hidden></span>
+            </div>
+            <p class="help">Contornos indicam o status ao vivo. Clique em uma mesa para ações rápidas ou no ícone QR para vincular o tablet:</p>
           </div>
           <button type="button" class="button primary small" id="btnRefresh">Atualizar Agora ⟳</button>
+        </div>
+
+        <div class="rec-map-toolbar" id="recMapToolbar" hidden>
+          <span class="rec-map-toolbar-hint">🗺️ Planta cadastrada do salão</span>
+          <div class="rec-zoom-controls">
+            <button type="button" class="rec-zoom-btn" id="btnMapZoomOut" title="Diminuir zoom">−</button>
+            <span class="rec-zoom-level" id="recMapZoomLevel">100%</span>
+            <button type="button" class="rec-zoom-btn" id="btnMapZoomIn" title="Aumentar zoom">+</button>
+            <button type="button" class="rec-zoom-btn" id="btnMapZoomReset" title="Redefinir zoom">↺</button>
+          </div>
         </div>
 
         <div class="rec-map-canvas-container">
@@ -74,6 +95,19 @@
 
           <div class="sel-table-actions" id="recSelTableActions">
             <!-- Ações contextuais: Ocupar Walk-in se verde, Liberar se vermelha/laranja -->
+          </div>
+        </div>
+
+        <div class="rec-tables-qr-section" id="recTablesQrSection">
+          <div class="rec-tables-qr-head">
+            <div>
+              <h3>Mesas & QR Code dos Tablets</h3>
+              <p class="help">Aponte a câmera do tablet para o QR Code da mesa ou clique em ampliar/imprimir para vincular o equipamento.</p>
+            </div>
+            <span id="recTablesCountBadge" class="badge">0 mesas</span>
+          </div>
+          <div class="rec-tables-qr-grid" id="recTablesQrGrid">
+            <div class="empty-text">Selecione um restaurante para carregar as mesas e os QR Codes.</div>
           </div>
         </div>
       </section>
