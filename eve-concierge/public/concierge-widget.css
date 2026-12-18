@@ -150,8 +150,15 @@
   gap: 4px;
 }
 
-.bc-icon-btn:hover {
-  background: rgba(255, 255, 255, 0.18);
+.bc-icon-btn:hover,
+.bc-icon-btn.active {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.bc-messages[hidden],
+.bc-composer[hidden] {
+  display: none !important;
 }
 
 .bc-messages {
@@ -218,14 +225,185 @@
   color: var(--bc-muted);
 }
 
+.bc-report-standalone {
+  align-self: flex-start;
+  max-width: 88%;
+  background: var(--bc-surface);
+  border: 1px solid var(--bc-border);
+  border-radius: 12px;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--bc-muted);
+}
+
 .bc-report-link {
   display: inline-block;
-  padding: 3px 8px;
+  border: 0;
+  font: inherit;
+  padding: 4px 9px;
   border-radius: 6px;
   background: #eef5f2;
   color: var(--bc-forest) !important;
   text-decoration: none !important;
   font-weight: 700;
+  cursor: pointer;
+}
+
+.bc-report-link:hover {
+  background: #dcebe5;
+}
+
+.bc-status-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.bc-status-badge.ok {
+  background: #0f766e;
+}
+
+.bc-status-badge.alerta {
+  background: #b45309;
+}
+
+.bc-status-badge.critico {
+  background: #b91c1c;
+}
+
+.bc-reports-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bc-cream);
+}
+
+.bc-reports-panel[hidden] {
+  display: none !important;
+}
+
+.bc-reports-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 14px;
+  background: var(--bc-surface);
+  border-bottom: 1px solid var(--bc-border);
+}
+
+.bc-reports-toolbar-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--bc-forest);
+}
+
+.bc-reports-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bc-report-toolbar-btn {
+  border: 1px solid var(--bc-border);
+  background: #fbfaf6;
+  color: var(--bc-forest);
+  border-radius: 7px;
+  padding: 4px 9px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.bc-report-toolbar-btn:hover:not(:disabled) {
+  background: #eef5f2;
+}
+
+.bc-report-toolbar-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.bc-report-toolbar-btn.primary {
+  background: var(--bc-forest);
+  border-color: var(--bc-forest);
+  color: #fff;
+}
+
+.bc-report-toolbar-btn.primary:hover {
+  background: var(--bc-forest-soft);
+}
+
+.bc-reports-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bc-report-card {
+  background: var(--bc-surface);
+  border: 1px solid var(--bc-border);
+  border-radius: 11px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bc-report-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bc-report-id {
+  font-size: 11px;
+  color: var(--bc-forest);
+  background: #f1f5f3;
+  padding: 2px 6px;
+  border-radius: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bc-report-card-meta {
+  font-size: 11.5px;
+  color: var(--bc-muted);
+}
+
+.bc-report-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.bc-reports-empty {
+  background: var(--bc-surface);
+  border: 1px dashed var(--bc-border);
+  border-radius: 11px;
+  padding: 18px 14px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--bc-muted);
+  line-height: 1.45;
 }
 
 .bc-activity {
@@ -283,6 +461,7 @@
 
 .bc-input {
   flex: 1;
+  margin-top: 0;
   min-height: 38px;
   max-height: 110px;
   resize: none;
