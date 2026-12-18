@@ -11,8 +11,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/customer-auth.css">
-  <link rel="stylesheet" href="/components/table-qr-modal.css">
-  <link rel="stylesheet" href="/recepcao.css">
+  <link rel="stylesheet" href="/components/table-qr-modal.css?v=20261218">
+  <link rel="stylesheet" href="/recepcao.css?v=20261218">
 </head>
 <body class="reception-dashboard" data-required-role="staff">
   <header class="rec-topbar">
@@ -102,7 +102,7 @@
           <div class="rec-tables-qr-head">
             <div>
               <h3>Mesas & QR Code dos Tablets</h3>
-              <p class="help">Aponte a câmera do tablet para o QR Code da mesa ou clique em ampliar/imprimir para vincular o equipamento.</p>
+              <p class="help">Aponte a câmera do tablet para o QR Code da mesa ou use os botões Ampliar, Imprimir ou Ações.</p>
             </div>
             <span id="recTablesCountBadge" class="badge">0 mesas</span>
           </div>
@@ -188,10 +188,27 @@
     </div>
   </div>
 
+  <!-- Modal Dedicado de Ações da Mesa -->
+  <div id="tableActionsModal" class="rec-modal" hidden role="dialog" aria-modal="true" aria-labelledby="tableActionsTitle">
+    <div class="rec-modal-dialog rec-actions-modal-dialog">
+      <div class="rec-modal-head rec-actions-modal-head">
+        <div>
+          <h3 id="tableActionsTitle">Ações da Mesa</h3>
+          <p id="tableActionsSub" class="help" style="margin:2px 0 0;"></p>
+        </div>
+        <div class="rec-actions-head-right">
+          <span id="tableActionsStatusPill" class="table-status-pill status-green">Livre</span>
+          <button type="button" class="modal-close" id="btnCloseTableActionsModal" aria-label="Fechar">×</button>
+        </div>
+      </div>
+      <div id="tableActionsModalBody" class="rec-actions-modal-body"></div>
+    </div>
+  </div>
+
   <script src="/customer-auth.js"></script>
   <script src="/components/role-guard.js"></script>
-  <script src="/components/table-qr-modal.js"></script>
-  <script src="/recepcao.js"></script>
+  <script src="/components/table-qr-modal.js?v=20261218"></script>
+  <script src="/recepcao.js?v=20261218"></script>
 </body>
 </html>
 
