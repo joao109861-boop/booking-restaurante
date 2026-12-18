@@ -124,19 +124,17 @@ export async function resolveReportsDir(): Promise<string> {
     ? path.isAbsolute(configured)
       ? configured
       : path.resolve(process.cwd(), configured)
-    : path.resolve(process.cwd(), "reports");
+    : process.env.VERCEL
+      ? path.join(os.tmpdir(), "eve-concierge-reports")
+      : path.resolve(process.cwd(), "reports");
 
   try {
     await fs.mkdir(preferred, { recursive: true });
     return preferred;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === "EROFS" || code === "EACCES" || code === "EPERM") {
-      const fallback = path.join(os.tmpdir(), "eve-concierge-reports");
-      await fs.mkdir(fallback, { recursive: true });
-      return fallback;
-    }
-    throw err;
+  } catch {
+    const fallback = path.join(os.tmpdir(), "eve-concierge-reports");
+    await fs.mkdir(fallback, { recursive: true });
+    return fallback;
   }
 }
 

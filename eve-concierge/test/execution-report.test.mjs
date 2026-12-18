@@ -11,6 +11,7 @@ import {
   readExecutionReport,
   readLatestExecutionReport,
   redactSensitive,
+  resolveReportsDir,
   saveExecutionReport,
 } from "../agent/lib/execution-report.ts";
 
@@ -265,5 +266,21 @@ describe("execution-report engine & storage", () => {
     assert.ok(
       report.recommendations.some((r) => r.area === "Segurança / Guardrails"),
     );
+  });
+
+  it("resolveReportsDir usa os.tmpdir() automaticamente em ambiente VERCEL sem AGENT_REPORTS_DIR", async () => {
+    const prevVercel = process.env.VERCEL;
+    const prevDir = process.env.AGENT_REPORTS_DIR;
+    try {
+      delete process.env.AGENT_REPORTS_DIR;
+      process.env.VERCEL = "1";
+      const resolved = await resolveReportsDir();
+      assert.equal(resolved, path.join(os.tmpdir(), "eve-concierge-reports"));
+    } finally {
+      if (prevDir === undefined) delete process.env.AGENT_REPORTS_DIR;
+      else process.env.AGENT_REPORTS_DIR = prevDir;
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+    }
   });
 });

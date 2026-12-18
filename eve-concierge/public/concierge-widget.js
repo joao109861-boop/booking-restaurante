@@ -23,11 +23,14 @@
     "Consultar status da minha reserva",
   ];
 
+  const fetchCredentials = apiBase ? "omit" : "same-origin";
+
   const state = {
     isOpen: false,
     isSending: false,
     sessionId: null,
     streamAbort: null,
+    nextStartIndex: 0,
     seenLines: new Set(),
     activeTurnBubble: null,
     elements: {},
@@ -129,7 +132,12 @@
   function ensureAssistantBubble() {
     if (state.activeTurnBubble) return state.activeTurnBubble;
     const el = appendMessage("assistant", "");
-    state.activeTurnBubble = { el, buffer: "", reportAttached: false };
+    state.activeTurnBubble = {
+      el,
+      buffer: "",
+      partBuffers: {},
+      reportAttached: false,
+    };
     return state.activeTurnBubble;
   }
 
@@ -153,7 +161,7 @@
 
     if (record.$eve === "stream.lease-ended") {
       if (state.sessionId) {
-        setTimeout(() => openSessionStream(state.sessionId), 150);
+        setTimeout(() => openSessionStream(state.sessionId, state.nextStartIndex), 150);
       }
       return;
     }
@@ -167,8 +175,12 @@
     if (record.progress && typeof record.progress === "object") {
       const p = record.progress;
       if (p.type === "content.delta" && typeof p.data?.delta === "string") {
+        if (p.data?.kind === "reasoning") return;
         const bubble = ensureAssistantBubble();
-        bubble.buffer += p.data.delta;
+        const partId = String(p.data?.partId || "default");
+        bubble.partBuffers[partId] =
+          (bubble.partBuffers[partId] || "") + p.data.delta;
+        bubble.buffer = Object.values(bubble.partBuffers).join("");
         bubble.el.innerHTML = renderSafeMarkdown(bubble.buffer);
         scrollMessagesToBottom();
       }
@@ -177,6 +189,7 @@
 
     if (!Array.isArray(record.facts)) return;
 
+    state.nextStartIndex += 1;
     const lineKey = `${record.at || ""}:${JSON.stringify(record.facts.map((f) => f.type))}:${record.facts.length}`;
     if (record.at && state.seenLines.has(lineKey)) {
       return;
@@ -187,7 +200,9 @@
       if (!fact || typeof fact !== "object") continue;
 
       if (fact.type === "call.requested") {
-        const toolName = String(fact.data?.name || "");
+        const toolName = String(
+          fact.data?.capability?.name || fact.data?.name || "",
+        );
         setActivity(
           TOOL_LABELS[toolName] || `Executando ${toolName || "ferramenta"}...`,
         );
@@ -201,6 +216,8 @@
         const value = String(fact.data?.value || "").trim();
         if (value) {
           const bubble = ensureAssistantBubble();
+          const partId = String(fact.data?.partId || "reply");
+          bubble.partBuffers[partId] = value;
           bubble.buffer = value;
           bubble.el.innerHTML = renderSafeMarkdown(value);
           scrollMessagesToBottom();
@@ -210,6 +227,13 @@
         fact.data?.kind === "execution-report"
       ) {
         attachReportShortcut(fact.data.value);
+      } else if (fact.type === "model.settled" && fact.data?.outcome === "failed") {
+        const reason = fact.data?.error?.code || fact.data?.finishReason || "";
+        setActivity(
+          reason
+            ? `Falha temporária no modelo (${reason})...`
+            : "Falha temporária ao consultar o modelo...",
+        );
       } else if (fact.type === "turn.settled") {
         setActivity("");
         setSending(false);
@@ -218,21 +242,38 @@
           fact.data.outcome !== "completed" &&
           !state.activeTurnBubble?.buffer
         ) {
+          const errDetail =
+            fact.data?.error?.message || fact.data?.error?.code || "";
           appendMessage(
             "error",
-            "Não consegui concluir esta resposta agora. Tente novamente em instantes.",
+            errDetail
+              ? `Não consegui concluir esta resposta agora (${errDetail}).`
+              : "Não consegui concluir esta resposta agora. Tente novamente em instantes.",
           );
         }
         state.activeTurnBubble = null;
       } else if (fact.type === "session.ended") {
         setActivity("");
         setSending(false);
+        if (
+          fact.data?.outcome === "failed" &&
+          !state.activeTurnBubble?.buffer
+        ) {
+          const errDetail =
+            fact.data?.error?.message || fact.data?.error?.code || "";
+          appendMessage(
+            "error",
+            errDetail
+              ? `Sessão encerrada com falha (${errDetail}).`
+              : "Sessão encerrada por falha temporária. Envie uma nova mensagem para continuar.",
+          );
+        }
         state.activeTurnBubble = null;
       }
     }
   }
 
-  async function openSessionStream(sessionId) {
+  async function openSessionStream(sessionId, startIndex = 0) {
     if (state.streamAbort) {
       state.streamAbort.abort();
     }
@@ -240,10 +281,12 @@
     state.streamAbort = controller;
 
     try {
+      const qs = startIndex > 0 ? `?startIndex=${encodeURIComponent(String(startIndex))}` : "";
       const response = await fetch(
-        `${apiBase}/eve/v1/session/${encodeURIComponent(sessionId)}/stream`,
+        `${apiBase}/eve/v1/session/${encodeURIComponent(sessionId)}/stream${qs}`,
         {
           headers: { Accept: "application/x-ndjson" },
+          credentials: fetchCredentials,
           signal: controller.signal,
         },
       );
@@ -297,6 +340,7 @@
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: fetchCredentials,
         body: JSON.stringify({ message }),
       });
 
@@ -333,6 +377,7 @@
       state.streamAbort = null;
     }
     state.sessionId = null;
+    state.nextStartIndex = 0;
     state.seenLines.clear();
     state.activeTurnBubble = null;
     setActivity("");
@@ -343,6 +388,7 @@
       fetch(`${apiBase}/eve/v1/session/${encodeURIComponent(oldSessionId)}/end`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: fetchCredentials,
         body: "{}",
       }).catch(() => {});
     }
