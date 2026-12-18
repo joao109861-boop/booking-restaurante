@@ -294,6 +294,170 @@ test('Pareamento de tablets por QR, substituição transparente, Logout protegid
 
     const recepcaoHtml = await readFile(fileURLToPath(new URL('../public/recepcao.html', import.meta.url)), 'utf8');
     assert.equal(recepcaoHtml.includes('/components/table-qr-modal.js'), true);
+    assert.equal(recepcaoHtml.includes('id="tableActionsModal"'), true);
+
+    const recepcaoJs = await readFile(fileURLToPath(new URL('../public/recepcao.js', import.meta.url)), 'utf8');
+    assert.equal(recepcaoJs.includes('data-card-zoom'), true);
+    assert.equal(recepcaoJs.includes('data-card-print'), true);
+    assert.equal(recepcaoJs.includes('data-card-actions'), true);
+
+    const modalJs = await readFile(fileURLToPath(new URL('../public/components/table-qr-modal.js', import.meta.url)), 'utf8');
+    assert.equal(modalJs.includes('printCard'), true);
+    assert.equal(modalJs.includes('window.open('), false);
+  } finally {
+    if (createdRestId) db.prepare('DELETE FROM restaurants WHERE id=?').run(createdRestId);
+    db.prepare('DELETE FROM users WHERE email=?').run(managerEmail);
+    db.close();
+  }
+});
+
+test('Resumo operacional da mesa e transferência de mesa na Recepção', async () => {
+  await callApi('GET', '/api/health');
+
+  const dbPath = fileURLToPath(new URL('../data/booking-restaurantes.sqlite', import.meta.url));
+  const db = new DatabaseSync(dbPath);
+  const uid = randomUUID().slice(0, 8);
+
+  let createdRestId = null;
+  const areaId = randomUUID();
+  const table1Id = randomUUID();
+  const table2Id = randomUUID();
+  const table3Id = randomUUID();
+  const catId = randomUUID();
+  const prodId = randomUUID();
+  const managerEmail = `ops-${uid}@teste.local`;
+  const managerPassword = `SenhaOps!${uid}`;
+
+  try {
+    const regRes = await callApi('POST', '/api/customer/auth/register', {
+      first_name: 'Host',
+      last_name: 'Ops',
+      email: managerEmail,
+      password: managerPassword,
+      lgpd_accepted: true
+    });
+    assert.equal(regRes.status, 201);
+    const mgrHeaders = { Cookie: cookieFrom(regRes) };
+    const managerUserId = regRes.json.account.user_id;
+
+    const createRestRes = await callApi('POST', '/api/restaurants', {
+      restaurant: {
+        name: `Cantina Ops ${uid}`,
+        slug: `cantina-ops-${uid}`,
+        status: 'draft',
+        phone: '+595981333444',
+        city: 'Assunção',
+        currency_code: 'PYG'
+      },
+      cuisines: [],
+      hours: [],
+      areas: [{ id: areaId, name: 'Varanda', kind: 'outdoor', climate_controlled: false, heated: false }],
+      tables: [
+        { id: table1Id, area_id: areaId, table_code: 'Mesa 01', capacity_min: 1, capacity_max: 4 },
+        { id: table2Id, area_id: areaId, table_code: 'Mesa 02', capacity_min: 1, capacity_max: 4 },
+        { id: table3Id, area_id: areaId, table_code: 'Mesa 03', capacity_min: 1, capacity_max: 4 }
+      ],
+      categories: [{ id: catId, name: 'Pratos', sort_order: 1 }],
+      products: [{ id: prodId, category_id: catId, name: 'Massa Artesanal', price: 50000 }],
+      images: [],
+      locationMedia: [],
+      ingredientCategories: [],
+      ingredients: [],
+      recipes: [],
+      optionGroups: [],
+      optionValues: []
+    }, mgrHeaders);
+    assert.equal(createRestRes.status, 201);
+    createdRestId = createRestRes.json.restaurant.id;
+
+    db.prepare("INSERT INTO restaurant_user_roles (id, user_id, restaurant_id, role, active) VALUES (?, ?, ?, 'owner', 1)")
+      .run(randomUUID(), managerUserId, createdRestId);
+
+    const t1 = db.prepare('SELECT id, pairing_code, qr_code_token FROM restaurant_tables WHERE id=?').get(table1Id);
+    const t3 = db.prepare('SELECT id, pairing_code, qr_code_token FROM restaurant_tables WHERE id=?').get(table3Id);
+
+    // Ocupa Mesa 01 sem pedidos -> summary NÃO deve fabricar itens fictícios
+    const walkIn1 = await callApi('POST', `/api/restaurants/${createdRestId}/operational/walk-in`, {
+      table_id: table1Id,
+      adults_count: 2
+    }, mgrHeaders);
+    assert.equal(walkIn1.status, 200);
+
+    const emptySummary = await callApi('GET', `/api/restaurants/${createdRestId}/operational/tables/${table1Id}/summary`, null, mgrHeaders);
+    assert.equal(emptySummary.status, 200, JSON.stringify(emptySummary.json));
+    assert.equal(emptySummary.json.ok, true);
+    assert.equal(emptySummary.json.orders.length, 0, 'Resumo não deve fabricar pedidos fictícios');
+    assert.equal(emptySummary.json.bill.subtotal, 0);
+    assert.equal(emptySummary.json.bill.net_total, 0);
+    assert.equal(emptySummary.json.available_tables.length, 2);
+
+    // Pareia tablet na Mesa 01, faz pedido e abre chamado de garçom
+    const pairT1 = await callApi('POST', '/api/public/table-device/pair', {
+      pairing_code: t1.pairing_code,
+      device_label: 'Android · Chrome'
+    });
+    assert.equal(pairT1.status, 200);
+
+    const orderRes = await callApi('POST', `/api/public/tables/${t1.qr_code_token}/orders`, {
+      items: [{ product_id: prodId, quantity: 2, unit_price: 50000 }],
+      origin: 'tablet'
+    });
+    assert.equal(orderRes.status, 201);
+
+    const callRes = await callApi('POST', `/api/public/tables/${t1.qr_code_token}/orders`, {
+      action: 'call_waiter'
+    });
+    assert.equal(callRes.status, 200);
+
+    // Ocupa Mesa 03 para testar rejeição de transferência para mesa ocupada
+    const walkIn3 = await callApi('POST', `/api/restaurants/${createdRestId}/operational/walk-in`, {
+      table_id: table3Id,
+      adults_count: 2
+    }, mgrHeaders);
+    assert.equal(walkIn3.status, 200);
+    assert.ok(t3.id);
+
+    const fullSummary = await callApi('GET', `/api/restaurants/${createdRestId}/operational/tables/${table1Id}/summary`, null, mgrHeaders);
+    assert.equal(fullSummary.status, 200);
+    assert.equal(fullSummary.json.orders.length, 1);
+    assert.equal(fullSummary.json.bill.subtotal, 100000);
+    assert.equal(fullSummary.json.bill.net_total, 100000);
+    assert.ok(fullSummary.json.pending_waiter_call?.id);
+    assert.equal(fullSummary.json.active_device?.device_label, 'Android · Chrome');
+    assert.equal(fullSummary.json.available_tables.length, 1);
+    assert.equal(fullSummary.json.available_tables[0].id, table2Id);
+
+    // Transfere para Mesa 03 (ocupada) -> 400
+    const badTransfer = await callApi('POST', `/api/restaurants/${createdRestId}/operational/tables/${table1Id}/transfer`, {
+      target_table_id: table3Id
+    }, mgrHeaders);
+    assert.equal(badTransfer.status, 400);
+
+    // Transfere para Mesa 02 (livre) -> 200
+    const okTransfer = await callApi('POST', `/api/restaurants/${createdRestId}/operational/tables/${table1Id}/transfer`, {
+      target_table_id: table2Id
+    }, mgrHeaders);
+    assert.equal(okTransfer.status, 200);
+    assert.equal(okTransfer.json.to_table_id, table2Id);
+    assert.equal(okTransfer.json.to_table_code, 'Mesa 02');
+
+    // Mesa 01 volta a ficar livre; Mesa 02 recebe status, pedido e chamado de garçom
+    const t1After = db.prepare('SELECT current_status FROM restaurant_tables WHERE id=?').get(table1Id);
+    const t2After = db.prepare('SELECT current_status FROM restaurant_tables WHERE id=?').get(table2Id);
+    assert.equal(t1After.current_status, 'available');
+    assert.equal(t2After.current_status, 'occupied');
+
+    const t2Summary = await callApi('GET', `/api/restaurants/${createdRestId}/operational/tables/${table2Id}/summary`, null, mgrHeaders);
+    assert.equal(t2Summary.status, 200);
+    assert.equal(t2Summary.json.orders.length, 1);
+    assert.equal(t2Summary.json.bill.net_total, 100000);
+    assert.ok(t2Summary.json.pending_waiter_call?.id, 'Chamado pendente deve acompanhar a transferência');
+
+    // Tentar transferir Mesa 01 (agora livre) -> 400
+    const emptyTransfer = await callApi('POST', `/api/restaurants/${createdRestId}/operational/tables/${table1Id}/transfer`, {
+      target_table_id: table2Id
+    }, mgrHeaders);
+    assert.equal(emptyTransfer.status, 400);
   } finally {
     if (createdRestId) db.prepare('DELETE FROM restaurants WHERE id=?').run(createdRestId);
     db.prepare('DELETE FROM users WHERE email=?').run(managerEmail);
