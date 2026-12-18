@@ -11,6 +11,7 @@ import {
   MAX_DISHES_PER_VISIT,
   MAX_DRINKS_PER_VISIT,
   classifyMenuItems,
+  decideKdsTaskAction,
   ensureDemoProductUnitCosts,
   runUserBookingJob,
   selectCustomerAccountsForBatch,
@@ -67,6 +68,8 @@ function makeJsonResponse(status, body) {
 }
 
 function createStatefulMockServer({ simulateNoShowRelease = true } = {}) {
+  let mockNow = new Date('2026-12-18T22:30:00Z');
+  const setMockNow = (d) => { mockNow = d; };
   const restaurants = [
     { id: 'r1', slug: 'casa-parrilla', name: 'Casa Parrilla', city: 'Assunção', country_code: 'PY', currency_code: 'PYG' },
     { id: 'r2', slug: 'bistro-lago', name: 'Bistrô do Lago', city: 'Foz do Iguaçu', country_code: 'BR', currency_code: 'BRL' },
@@ -208,7 +211,20 @@ function createStatefulMockServer({ simulateNoShowRelease = true } = {}) {
       let orderId = null;
       if (hasAdvance) {
         orderId = `ord-${seq++}`;
-        orders.set(orderId, { id: orderId, status: 'pending', origin: 'advance', total: subtotal });
+        const taskId = `task-${seq++}`;
+        orders.set(orderId, {
+          id: orderId,
+          restaurant_id: rest.id,
+          status: 'pending',
+          origin: 'advance',
+          estimated_prep_time_min: 25,
+          reservation_id: id,
+          reservation_status: resv.status,
+          reservation_date: body.reservation_date,
+          reservation_time: body.reservation_time,
+          total: subtotal,
+          tasks: [{ id: taskId, order_id: orderId, status: 'queued', started_at: null, quantity: 1 }]
+        });
         tableOrdersTotalByToken.set(chosen.qr_code_token, (tableOrdersTotalByToken.get(chosen.qr_code_token) || 0) + subtotal);
         const shareToken = `pay-${id}`;
         payment = { id: `pm-${id}`, share_token: shareToken, reservation_id: id, status: 'pending', amount: depositAmount };
@@ -249,6 +265,9 @@ function createStatefulMockServer({ simulateNoShowRelease = true } = {}) {
         return makeJsonResponse(402, { error: 'Sinal pendente' });
       }
       r.status = 'on_the_way';
+      for (const ord of orders.values()) {
+        if (ord.reservation_id === r.id) ord.reservation_status = 'on_the_way';
+      }
       // Bug real: não exige auth
       return makeJsonResponse(200, { ok: true, status: 'on_the_way' });
     }
@@ -301,8 +320,24 @@ function createStatefulMockServer({ simulateNoShowRelease = true } = {}) {
       }
       const orderId = `ord-${seq++}`;
       const ordTotal = (body.items || []).reduce((s, it) => s + Number(it.unit_price || 0) * Number(it.quantity || 1), 0);
+      const restIdForTok = restaurants.find(r => r.slug === findTableByToken(tok)?.slug)?.id || null;
+      const tasks = (body.items || []).map(() => ({
+        id: `task-${seq++}`,
+        order_id: orderId,
+        status: 'queued',
+        started_at: null,
+        quantity: 1
+      }));
       tableOrdersTotalByToken.set(tok, (tableOrdersTotalByToken.get(tok) || 0) + ordTotal);
-      orders.set(orderId, { id: orderId, status: 'pending', total: ordTotal });
+      orders.set(orderId, {
+        id: orderId,
+        restaurant_id: restIdForTok,
+        status: 'pending',
+        origin: body.origin || 'tablet',
+        estimated_prep_time_min: 18,
+        total: ordTotal,
+        tasks
+      });
       // Bug real: aceita unit_price manipulado / mesa livre
       return makeJsonResponse(201, { ok: true, order_id: orderId });
     }
@@ -312,6 +347,36 @@ function createStatefulMockServer({ simulateNoShowRelease = true } = {}) {
       const c = waiterCalls.get(attendMatch[2]);
       if (c) c.status = 'attended';
       return makeJsonResponse(200, { ok: true });
+    }
+
+    const kdsBoardMatch = path.match(/^\/api\/restaurants\/([\w-]+)\/kds\/station-tasks$/);
+    if (kdsBoardMatch && method === 'GET') {
+      const restId = kdsBoardMatch[1];
+      const tickets = [...orders.values()]
+        .filter(o => o.restaurant_id === restId && ['pending', 'preparing', 'ready'].includes(o.status))
+        .map(o => ({ ...o }));
+      return makeJsonResponse(200, { tickets, station: { code: 'expo', is_expo: 1 } });
+    }
+
+    const kdsBumpMatch = path.match(/^\/api\/restaurants\/([\w-]+)\/kds\/tasks\/([\w-]+)\/bump$/);
+    if (kdsBumpMatch && method === 'PATCH') {
+      const taskId = kdsBumpMatch[2];
+      for (const ord of orders.values()) {
+        const task = (ord.tasks || []).find(t => t.id === taskId);
+        if (!task) continue;
+        if (body?.next_status === 'preparing') {
+          task.status = 'preparing';
+          task.started_at = task.started_at || mockNow.toISOString();
+          ord.status = 'preparing';
+          return makeJsonResponse(200, { ok: true, task_id: taskId, status: 'preparing' });
+        }
+        task.status = 'station_ready';
+        if ((ord.tasks || []).every(t => t.status === 'station_ready')) {
+          ord.status = 'ready';
+        }
+        return makeJsonResponse(200, { ok: true, task_id: taskId, status: 'station_ready' });
+      }
+      return makeJsonResponse(404, { error: 'Tarefa não encontrada' });
     }
 
     const kdsStatusMatch = path.match(/^\/api\/restaurants\/([\w-]+)\/kds\/orders\/([\w-]+)\/status$/);
@@ -344,7 +409,7 @@ function createStatefulMockServer({ simulateNoShowRelease = true } = {}) {
     return makeJsonResponse(404, { error: `Rota não mockada: ${method} ${path}` });
   };
 
-  return { fetchFn, calls, reservations, waiterCalls, orders };
+  return { fetchFn, calls, reservations, waiterCalls, orders, setMockNow };
 }
 
 test('classifyMenuItems e splitCountAcrossRounds classificam e distribuem corretamente', () => {
@@ -413,6 +478,7 @@ test('ciclo completo de 1h30 (3 reservas simultâneas + rodízio + no-show + son
 
   const mock = createStatefulMockServer({ simulateNoShowRelease: true });
   const t0 = new Date('2026-12-18T22:30:00Z'); // 19:30 America/Asuncion
+  mock.setMockNow(t0);
 
   // Tick 0: T+0 (19:30)
   const start = await runUserBookingJob({
@@ -443,6 +509,7 @@ test('ciclo completo de 1h30 (3 reservas simultâneas + rodízio + no-show + son
   const offsets = [15, 30, 45, 60, 75, 90];
   for (let i = 0; i < offsets.length; i++) {
     const tickTime = new Date(t0.getTime() + offsets[i] * 60 * 1000);
+    mock.setMockNow(tickTime);
     const tickRes = await runUserBookingJob({
       db,
       now: tickTime,
@@ -498,8 +565,59 @@ test('ciclo completo de 1h30 (3 reservas simultâneas + rodízio + no-show + son
     assert.ok(allEvents.some(e => e.event_type === evType), `Evento digital esperado ausente: ${evType}`);
   }
   assert.ok(allEvents.every(e => e.metadata?.is_test !== true), 'Nunca deve marcar eventos com is_test=true');
+  // Verifica que o KDS iniciou tarefas em um tick e concluiu em outro (com tempo entre iniciar e pronto)
+  const kdsBumpCalls = mock.calls.filter(c => c.path.includes('/kds/tasks/') && c.path.endsWith('/bump'));
+  const startBumps = kdsBumpCalls.filter(c => c.body?.next_status === 'preparing');
+  const finishBumps = kdsBumpCalls.filter(c => c.body?.next_status !== 'preparing');
+  assert.ok(startBumps.length >= 3, 'Deve iniciar tarefas no KDS via bump next_status=preparing');
+  assert.ok(finishBumps.length >= 3, 'Deve concluir tarefas no KDS em tick posterior após tempo de preparo');
+
   const resCreateCalls = mock.calls.filter(c => c.path.endsWith('/reservations') && c.method === 'POST' && !String(c.body?.special_notes || '').includes('FAULT-PROBE') && !String(c.body?.special_notes || '').includes('NO-SHOW-TEST'));
   assert.ok(resCreateCalls.every(c => Boolean(c.body?.session_id) && Boolean(c.body?.source)), 'Reservas principais devem carregar session_id e source da sessão digital');
+});
+
+test('decideKdsTaskAction decide quando iniciar prato antecipado e respeita tempo entre iniciar e pronto', () => {
+  const baseNow = new Date('2026-12-18T22:00:00Z'); // 19:00 America/Asuncion
+
+  // Prato antecipado com reserva confirmada às 21:00 (2h depois) e cliente ainda não está a caminho -> WAIT
+  const earlyAdvance = decideKdsTaskAction(
+    { origin: 'advance', reservation_status: 'confirmed', reservation_date: '2026-12-18', reservation_time: '21:00', estimated_prep_time_min: 20 },
+    { id: 't1', status: 'queued' },
+    { now: baseNow }
+  );
+  assert.equal(earlyAdvance.action, 'wait');
+
+  // Cliente avisou que está a caminho -> START
+  const onTheWayAdvance = decideKdsTaskAction(
+    { origin: 'advance', reservation_status: 'on_the_way', reservation_date: '2026-12-18', reservation_time: '21:00', estimated_prep_time_min: 20 },
+    { id: 't1', status: 'queued' },
+    { now: baseNow }
+  );
+  assert.equal(onTheWayAdvance.action, 'start');
+
+  // Janela de preparo (faltam 15 min para reserva de 20 min) -> START
+  const prepWindowAdvance = decideKdsTaskAction(
+    { origin: 'advance', reservation_status: 'confirmed', reservation_date: '2026-12-18', reservation_time: '19:15', estimated_prep_time_min: 20 },
+    { id: 't1', status: 'queued' },
+    { now: baseNow }
+  );
+  assert.equal(prepWindowAdvance.action, 'start');
+
+  // Iniciado há apenas 2 min -> WAIT (não pode pular direto para pronto!)
+  const tooEarlyFinish = decideKdsTaskAction(
+    { origin: 'advance', estimated_prep_time_min: 20 },
+    { id: 't1', status: 'preparing', started_at: new Date(baseNow.getTime() - 2 * 60 * 1000).toISOString() },
+    { now: baseNow }
+  );
+  assert.equal(tooEarlyFinish.action, 'wait');
+
+  // Iniciado há 15 min -> COMPLETE
+  const readyToFinish = decideKdsTaskAction(
+    { origin: 'advance', estimated_prep_time_min: 20 },
+    { id: 't1', status: 'preparing', started_at: new Date(baseNow.getTime() - 15 * 60 * 1000).toISOString() },
+    { now: baseNow }
+  );
+  assert.equal(readyToFinish.action, 'complete');
 });
 
 test('BI: ensureDemoProductUnitCosts, atribuição/turno de garçom, limpeza de mesa e biMetrics sem metas/custos fixos falsos', async () => {

@@ -398,3 +398,89 @@ test('8. Ciclo KDS ↔ Mesa: pedido entra como pending (na fila) e só vira prep
     db.prepare('DELETE FROM restaurants WHERE id=?').run(restId);
   }
 });
+
+test('9. Correção KDS: iniciar tarefa nunca pula para pronto mesmo se pedido legado estiver desincronizado como ready', async () => {
+  await callApi('GET', '/api/health');
+
+  const restId = '00000000-0000-4000-9000-000000000091';
+  const areaId = '00000000-0000-4000-9000-000000000092';
+  const tableId = '00000000-0000-4000-9000-000000000093';
+  const qrToken = 'mesa-kds-sync-0093';
+  const catId = '00000000-0000-4000-9000-000000000094';
+  const prodId = '00000000-0000-4000-9000-000000000095';
+  const resId = '00000000-0000-4000-9000-000000000096';
+  const orderId = '00000000-0000-4000-9000-000000000097';
+  const itemId = '00000000-0000-4000-9000-000000000098';
+
+  db.prepare('DELETE FROM restaurants WHERE id=?').run(restId);
+  try {
+    db.prepare("INSERT INTO restaurants (id,slug,name,status,timezone,currency_code) VALUES (?,?,?,?,?,?)")
+      .run(restId, 'teste-kds-sync', 'Teste KDS Sync', 'published', 'America/Asuncion', 'PYG');
+    db.prepare("INSERT INTO dining_areas (id,restaurant_id,name,kind) VALUES (?,?,?,?)").run(areaId, restId, 'Salão', 'indoor');
+    db.prepare("INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,capacity_min,capacity_max,qr_code_token,current_status,active) VALUES (?,?,?,?,?,?,?,?,1)")
+      .run(tableId, restId, areaId, 'M09', 2, 4, qrToken, 'reserved');
+    db.prepare("INSERT INTO product_categories (id,restaurant_id,name) VALUES (?,?,?)").run(catId, restId, 'Pratos');
+    db.prepare("INSERT INTO products (id,restaurant_id,category_id,name,price,preparation_time_target_min) VALUES (?,?,?,?,?,?)")
+      .run(prodId, restId, catId, 'Risoto Trufado', 88000, 20);
+    db.prepare("INSERT INTO kds_stations (id, restaurant_id, code, name, is_expo) VALUES (?,?,?,?,0)")
+      .run('00000000-0000-4000-9000-000000000099', restId, 'hot_kitchen', 'Cozinha Quente');
+    db.prepare(`
+      INSERT INTO reservations (id, restaurant_id, customer_name, customer_phone, reservation_date, reservation_time, adults_count, status, deposit_status, deposit_amount)
+      VALUES (?, ?, 'Cliente KDS', '+595981999999', '2026-12-18', '20:30', 2, 'confirmed', 'paid', 26400)
+    `).run(resId, restId);
+    // Simula estado desincronizado do bug: table_orders='ready', mas item/task ainda 'queued'
+    db.prepare("INSERT INTO table_orders (id, restaurant_id, table_id, reservation_id, origin, status, kitchen_ready_at) VALUES (?,?,?,?, 'advance', 'ready', CURRENT_TIMESTAMP)")
+      .run(orderId, restId, tableId, resId);
+    db.prepare("INSERT INTO table_order_items (id, order_id, product_id, quantity, status) VALUES (?,?,?,1,'queued')")
+      .run(itemId, orderId, prodId);
+    const taskId = randomUUID();
+    db.prepare("INSERT INTO kds_station_tasks (id, restaurant_id, order_id, order_item_id, station_id, task_name, quantity, status) VALUES (?,?,?,?,?,?,1,'queued')")
+      .run(taskId, restId, orderId, itemId, '00000000-0000-4000-9000-000000000099', 'Risoto Trufado');
+
+    // 1. Quadro KDS deve corrigir exibição para 'pending' (não 'ready') e expor reservation_date/time
+    const boardBefore = await callApi('GET', `/api/restaurants/${restId}/kds/station-tasks`);
+    assert.equal(boardBefore.status, 200);
+    const ticketBefore = boardBefore.json.tickets.find(t => t.id === orderId);
+    assert.ok(ticketBefore);
+    assert.equal(ticketBefore.status, 'pending');
+    assert.equal(ticketBefore.reservation_date, '2026-12-18');
+    assert.equal(ticketBefore.reservation_time, '20:30');
+
+    // 2. Clicar "Iniciar" (next_status='preparing') deve mudar task, item e order para 'preparing' (NUNCA 'ready')
+    const startRes = await callApi('PATCH', `/api/restaurants/${restId}/kds/tasks/${taskId}/bump`, {
+      next_status: 'preparing'
+    });
+    assert.equal(startRes.status, 200);
+    assert.equal(startRes.json.status, 'preparing');
+
+    const dbOrderAfterStart = db.prepare('SELECT status, kitchen_started_at, kitchen_ready_at FROM table_orders WHERE id=?').get(orderId);
+    assert.equal(dbOrderAfterStart.status, 'preparing');
+    assert.ok(dbOrderAfterStart.kitchen_started_at);
+    assert.equal(dbOrderAfterStart.kitchen_ready_at, null);
+
+    const boardAfterStart = await callApi('GET', `/api/restaurants/${restId}/kds/station-tasks`);
+    const ticketAfterStart = boardAfterStart.json.tickets.find(t => t.id === orderId);
+    assert.equal(ticketAfterStart.status, 'preparing');
+    assert.equal(ticketAfterStart.tasks[0].status, 'preparing');
+
+    // 3. Apenas um novo bump (concluir) marca 'station_ready' e 'ready'
+    const finishRes = await callApi('PATCH', `/api/restaurants/${restId}/kds/tasks/${taskId}/bump`, {});
+    assert.equal(finishRes.status, 200);
+    assert.equal(finishRes.json.status, 'station_ready');
+
+    const boardAfterFinish = await callApi('GET', `/api/restaurants/${restId}/kds/station-tasks`);
+    const ticketAfterFinish = boardAfterFinish.json.tickets.find(t => t.id === orderId);
+    assert.equal(ticketAfterFinish.status, 'ready');
+
+    // 4. PATCH legado /orders/:id/status também sincroniza tasks
+    db.prepare("UPDATE kds_station_tasks SET status='queued', quantity_completed=0, started_at=NULL, ready_at=NULL WHERE id=?").run(taskId);
+    db.prepare("UPDATE table_order_items SET status='queued', quantity_ready=0 WHERE id=?").run(itemId);
+    const legacyPrep = await callApi('PATCH', `/api/restaurants/${restId}/kds/orders/${orderId}/status`, { status: 'preparing' });
+    assert.equal(legacyPrep.status, 200);
+    const syncedTask = db.prepare('SELECT status, started_at FROM kds_station_tasks WHERE id=?').get(taskId);
+    assert.equal(syncedTask.status, 'preparing');
+    assert.ok(syncedTask.started_at);
+  } finally {
+    db.prepare('DELETE FROM restaurants WHERE id=?').run(restId);
+  }
+});
