@@ -29,16 +29,106 @@
     "Consultar status da minha reserva",
   ];
 
+  const REPORTS_STORAGE_KEY = "bc_eve_reports_v1";
+  const MAX_STORED_REPORTS = 30;
+
   const state = {
     isOpen: false,
     isSending: false,
+    reportsOpen: false,
     sessionId: null,
     streamAbort: null,
     nextStartIndex: 0,
     seenLines: new Set(),
     activeTurnBubble: null,
+    lastTurnBubbleEl: null,
+    savedUiBeforeReports: null,
     elements: {},
   };
+
+  function loadStoredReports() {
+    try {
+      const raw = window.localStorage.getItem(REPORTS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveStoredReport(reportData) {
+    if (!reportData || typeof reportData !== "object") return;
+    const reportId = String(reportData.reportId || "").trim();
+    if (!reportId) return;
+    const entry = {
+      reportId,
+      filename: String(reportData.filename || `diagnostico-${reportId}.md`),
+      status: String(reportData.status || "OK"),
+      outcome: String(reportData.outcome || ""),
+      createdAt: String(reportData.createdAt || new Date().toISOString()),
+      findingsCount: Number(reportData.findingsCount ?? 0),
+      recommendationsCount: Number(reportData.recommendationsCount ?? 0),
+      downloadMarkdownUrl: String(reportData.downloadMarkdownUrl || ""),
+      markdown:
+        typeof reportData.markdown === "string" ? reportData.markdown : "",
+    };
+    try {
+      const next = [
+        entry,
+        ...loadStoredReports().filter((item) => item?.reportId !== reportId),
+      ].slice(0, MAX_STORED_REPORTS);
+      window.localStorage.setItem(REPORTS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignora quota/indisponibilidade do localStorage
+    }
+  }
+
+  function clearStoredReports() {
+    try {
+      window.localStorage.removeItem(REPORTS_STORAGE_KEY);
+    } catch {
+      // Ignora indisponibilidade do localStorage
+    }
+  }
+
+  function downloadMarkdownBlob(filename, markdown) {
+    const safeName = String(filename || "diagnostico.md").replace(
+      /[^a-zA-Z0-9._-]/g,
+      "_",
+    );
+    const blob = new Blob([String(markdown || "")], {
+      type: "text/markdown;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = safeName;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  function statusBadgeClass(status) {
+    const s = String(status || "").toUpperCase();
+    if (s === "CRITICO") return "critico";
+    if (s === "ALERTA") return "alerta";
+    return "ok";
+  }
+
+  function formatReportDate(iso) {
+    if (!iso) return "";
+    try {
+      return new Intl.DateTimeFormat("pt-BR", {
+        dateStyle: "short",
+        timeStyle: "medium",
+      }).format(new Date(iso));
+    } catch {
+      return String(iso);
+    }
+  }
 
   function escapeHtml(text) {
     return String(text ?? "")
@@ -100,6 +190,9 @@
       el.innerHTML = renderSafeMarkdown(text);
     } else {
       el.textContent = text;
+      if (role === "error") {
+        state.lastTurnBubbleEl = el;
+      }
     }
     state.elements.messages.appendChild(el);
     scrollMessagesToBottom();
@@ -136,6 +229,7 @@
   function ensureAssistantBubble() {
     if (state.activeTurnBubble) return state.activeTurnBubble;
     const el = appendMessage("assistant", "");
+    state.lastTurnBubbleEl = el;
     state.activeTurnBubble = {
       el,
       buffer: "",
@@ -145,18 +239,158 @@
     return state.activeTurnBubble;
   }
 
+  function renderReportsPanel() {
+    const panel = state.elements.reportsPanel;
+    if (!panel) return;
+    const reports = loadStoredReports();
+    const serverUrl = `${apiBase}/eve/v1/reports?format=html`;
+
+    const bodyHtml = reports.length
+      ? reports
+          .map((r, idx) => {
+            const badgeClass = statusBadgeClass(r.status);
+            const hasMd = typeof r.markdown === "string" && r.markdown.trim().length > 0;
+            const dlUrl = r.downloadMarkdownUrl
+              ? `${apiBase}${r.downloadMarkdownUrl}`
+              : serverUrl;
+            const dateLabel = formatReportDate(r.createdAt);
+            const metaParts = [];
+            if (dateLabel) metaParts.push(escapeHtml(dateLabel));
+            if (r.outcome) metaParts.push(escapeHtml(r.outcome));
+            metaParts.push(
+              `${escapeHtml(r.findingsCount ?? 0)} achados / ${escapeHtml(r.recommendationsCount ?? 0)} rec.`,
+            );
+            const actionHtml = hasMd
+              ? `<button type="button" class="bc-report-link" data-bc-dl-idx="${idx}">⬇ Baixar (.md)</button>`
+              : `<a class="bc-report-link" href="${escapeHtml(dlUrl)}" target="_blank" rel="noopener noreferrer">⬇ Baixar (.md)</a>`;
+            return `
+              <div class="bc-report-card">
+                <div class="bc-report-card-top">
+                  <span class="bc-status-badge ${badgeClass}">${escapeHtml(r.status || "OK")}</span>
+                  <code class="bc-report-id">${escapeHtml(r.reportId || "")}</code>
+                </div>
+                <div class="bc-report-card-meta">${metaParts.join(" · ")}</div>
+                <div class="bc-report-card-actions">${actionHtml}</div>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="bc-reports-empty">Nenhum relatório salvo neste navegador ainda. Envie uma mensagem ao Concierge para gerar um diagnóstico automático.</div>`;
+
+    panel.innerHTML = `
+      <div class="bc-reports-toolbar">
+        <div class="bc-reports-toolbar-title">Relatórios de Diagnóstico</div>
+        <div class="bc-reports-toolbar-actions">
+          <a class="bc-report-toolbar-btn" href="${escapeHtml(serverUrl)}" target="_blank" rel="noopener noreferrer">Servidor ↗</a>
+          <button type="button" class="bc-report-toolbar-btn" data-bc-reports-clear="true"${reports.length ? "" : " disabled"}>Limpar</button>
+          <button type="button" class="bc-report-toolbar-btn primary" data-bc-reports-back="true">Voltar ao chat</button>
+        </div>
+      </div>
+      <div class="bc-reports-list">${bodyHtml}</div>
+    `;
+
+    panel.querySelector("[data-bc-reports-back]")?.addEventListener("click", () => {
+      setReportsOpen(false);
+    });
+    panel.querySelector("[data-bc-reports-clear]")?.addEventListener("click", () => {
+      clearStoredReports();
+      renderReportsPanel();
+    });
+    panel.querySelectorAll("[data-bc-dl-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-bc-dl-idx"));
+        const item = reports[idx];
+        if (!item || !item.markdown) return;
+        downloadMarkdownBlob(
+          item.filename || `diagnostico-${item.reportId || "exec"}.md`,
+          item.markdown,
+        );
+      });
+    });
+  }
+
+  function setReportsOpen(nextOpen) {
+    const open = Boolean(nextOpen);
+    if (open === state.reportsOpen) return;
+    state.reportsOpen = open;
+
+    const { reportsPanel, reportsBtn, messages, activity, chips, form } =
+      state.elements;
+    if (!reportsPanel) return;
+
+    if (open) {
+      state.savedUiBeforeReports = {
+        activityHidden: activity ? activity.hidden : true,
+        chipsHidden: chips ? chips.hidden : true,
+      };
+      if (messages) messages.hidden = true;
+      if (activity) activity.hidden = true;
+      if (chips) chips.hidden = true;
+      if (form) form.hidden = true;
+      renderReportsPanel();
+      reportsPanel.hidden = false;
+      reportsBtn?.classList.add("active");
+    } else {
+      reportsPanel.hidden = true;
+      reportsBtn?.classList.remove("active");
+      if (messages) messages.hidden = false;
+      if (form) form.hidden = false;
+      if (activity && state.savedUiBeforeReports) {
+        activity.hidden = state.savedUiBeforeReports.activityHidden;
+      }
+      if (chips && state.savedUiBeforeReports) {
+        chips.hidden = state.savedUiBeforeReports.chipsHidden;
+      }
+      state.savedUiBeforeReports = null;
+      scrollMessagesToBottom();
+    }
+  }
+
   function attachReportShortcut(reportData) {
-    if (!reportData || !reportData.downloadMarkdownUrl) return;
-    const bubble = ensureAssistantBubble();
-    if (bubble.reportAttached) return;
-    bubble.reportAttached = true;
+    if (!reportData || (!reportData.markdown && !reportData.downloadMarkdownUrl)) {
+      return;
+    }
+    saveStoredReport(reportData);
+    if (state.reportsOpen) {
+      renderReportsPanel();
+    }
+
+    const statusLabel = escapeHtml(reportData.status || "OK");
+    const badgeClass = statusBadgeClass(reportData.status);
+    const hasMd =
+      typeof reportData.markdown === "string" &&
+      reportData.markdown.trim().length > 0;
+    const dlUrl = reportData.downloadMarkdownUrl
+      ? `${apiBase}${reportData.downloadMarkdownUrl}`
+      : `${apiBase}/eve/v1/reports?format=html`;
+    const filename =
+      reportData.filename || `diagnostico-${reportData.reportId || "exec"}.md`;
 
     const chip = document.createElement("div");
-    chip.className = "bc-report-chip";
-    const statusLabel = escapeHtml(reportData.status || "OK");
-    const dlUrl = `${apiBase}${reportData.downloadMarkdownUrl}`;
-    chip.innerHTML = `<span>Diagnóstico: <strong>${statusLabel}</strong></span><a class="bc-report-link" href="${escapeHtml(dlUrl)}" target="_blank" rel="noopener noreferrer">⬇ Baixar relatório</a>`;
-    bubble.el.appendChild(chip);
+    const targetEl = state.lastTurnBubbleEl;
+    if (targetEl && !targetEl.querySelector(".bc-report-chip")) {
+      chip.className = "bc-report-chip";
+      chip.innerHTML = `<span>Diagnóstico: <span class="bc-status-badge ${badgeClass}">${statusLabel}</span></span>${
+        hasMd
+          ? `<button type="button" class="bc-report-link">⬇ Baixar relatório</button>`
+          : `<a class="bc-report-link" href="${escapeHtml(dlUrl)}" target="_blank" rel="noopener noreferrer">⬇ Baixar relatório</a>`
+      }`;
+      targetEl.appendChild(chip);
+    } else {
+      chip.className = "bc-report-standalone";
+      chip.innerHTML = `<span>Diagnóstico: <span class="bc-status-badge ${badgeClass}">${statusLabel}</span></span>${
+        hasMd
+          ? `<button type="button" class="bc-report-link">⬇ Baixar relatório</button>`
+          : `<a class="bc-report-link" href="${escapeHtml(dlUrl)}" target="_blank" rel="noopener noreferrer">⬇ Baixar relatório</a>`
+      }`;
+      state.elements.messages.appendChild(chip);
+    }
+
+    if (hasMd) {
+      chip.querySelector("button.bc-report-link")?.addEventListener("click", () => {
+        downloadMarkdownBlob(filename, reportData.markdown);
+      });
+    }
     scrollMessagesToBottom();
   }
 
@@ -335,6 +569,7 @@
     setSending(true);
     setActivity("Conectando ao Concierge...");
     state.activeTurnBubble = null;
+    state.lastTurnBubbleEl = null;
 
     try {
       const endpoint = state.sessionId
@@ -384,6 +619,8 @@
     state.nextStartIndex = 0;
     state.seenLines.clear();
     state.activeTurnBubble = null;
+    state.lastTurnBubbleEl = null;
+    if (state.reportsOpen) setReportsOpen(false);
     setActivity("");
     setSending(false);
     addWelcomeMessage();
@@ -435,11 +672,12 @@
           </div>
         </div>
         <div class="bc-head-actions">
-          <a class="bc-icon-btn" href="${escapeHtml(apiBase)}/eve/v1/reports?format=html" target="_blank" rel="noopener noreferrer" title="Abrir painel de diagnósticos">Relatórios</a>
+          <button type="button" class="bc-icon-btn" id="bcReportsBtn" title="Ver e baixar relatórios de diagnóstico">Relatórios</button>
           <button type="button" class="bc-icon-btn" id="bcResetBtn" title="Nova conversa">↻</button>
           <button type="button" class="bc-icon-btn" id="bcCloseBtn" title="Minimizar chat" aria-label="Minimizar chat">✕</button>
         </div>
       </header>
+      <div class="bc-reports-panel" id="bcReportsPanel" hidden></div>
       <div class="bc-messages" id="bcMessages" aria-live="polite"></div>
       <div class="bc-activity" id="bcActivity" hidden>
         <span aria-hidden="true">⏳</span>
@@ -469,11 +707,16 @@
       sendBtn: win.querySelector("#bcSendBtn"),
       closeBtn: win.querySelector("#bcCloseBtn"),
       resetBtn: win.querySelector("#bcResetBtn"),
+      reportsBtn: win.querySelector("#bcReportsBtn"),
+      reportsPanel: win.querySelector("#bcReportsPanel"),
     };
 
     launcher.addEventListener("click", () => setOpen(true));
     state.elements.closeBtn.addEventListener("click", () => setOpen(false));
     state.elements.resetBtn.addEventListener("click", resetConversation);
+    state.elements.reportsBtn.addEventListener("click", () =>
+      setReportsOpen(!state.reportsOpen),
+    );
 
     state.elements.chips.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-bc-prompt]");
