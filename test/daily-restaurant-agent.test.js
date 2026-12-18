@@ -3,13 +3,19 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  DEFAULT_WAITERS_PER_RESTAURANT,
+  DEFAULT_WAITER_COMMISSION_PCT,
   MAX_DEMO_RESTAURANTS,
   RESTAURANT_SLOTS,
+  WAITER_NAME_POOLS,
+  generateRandomFictionalWaiters,
   getCatalogSummary,
   getRestaurantSlot
 } from '../lib/agents/restaurant-catalog.js';
 import {
   ensureAutomationRunsTable,
+  ensureWaitersTable,
+  repairLegacyDemoWaiters,
   runDailyRestaurantJob
 } from '../lib/agents/daily-restaurant-job.js';
 import { POST as schedulePostHandler } from '../api/schedules/daily-restaurant.js';
@@ -323,9 +329,15 @@ test('dryRun retorna prévia sem alterar o banco de dados', async () => {
   assert.equal(res.slotIndex, 0);
   assert.equal(res.regionGroup, 'asuncion');
   assert.equal(res.currencyCode, 'PYG');
+  assert.equal(res.waitersCount, DEFAULT_WAITERS_PER_RESTAURANT);
+  assert.equal(res.waitersPreview.length, 5);
+  assert.deepEqual(res.waitersPreview.map(w => w.code), ['G01', 'G02', 'G03', 'G04', 'G05']);
+  assert.ok(res.waitersPreview.every(w => w.defaultCommissionPct === DEFAULT_WAITER_COMMISSION_PCT));
 
   const count = await db.prepare('SELECT COUNT(*) AS c FROM restaurants').get();
   assert.equal(count.c, 0);
+  const waitersTable = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='waiters'").get();
+  assert.equal(waitersTable, undefined);
 });
 
 test('execução sequencial cria Dia 1 Assunção (PYG), Dia 2 Paraguai (PYG) e Dia 3 Brasil (BRL) com estrutura completa', async () => {
@@ -391,6 +403,31 @@ test('execução sequencial cria Dia 1 Assunção (PYG), Dia 2 Paraguai (PYG) e 
     assert.ok(tableRows.every(t => t.layout_x >= 12 && t.layout_x <= 88 && t.layout_y >= 18 && t.layout_y <= 86));
     assert.ok(tableRows.every(t => typeof t.qr_code_token === 'string' && t.qr_code_token.length > 0));
     assert.ok(tableRows.every(t => t.current_status === 'available'));
+
+    assert.equal(r.waitersCount, 5);
+    assert.equal(r.waiters.length, 5);
+    const waiterRows = await db.prepare('SELECT * FROM waiters WHERE restaurant_id=? ORDER BY code').all(r.restaurantId);
+    assert.equal(waiterRows.length, 5);
+    assert.deepEqual(waiterRows.map(w => w.code), ['G01', 'G02', 'G03', 'G04', 'G05']);
+    assert.ok(waiterRows.every(w => w.active === 1));
+    assert.ok(waiterRows.every(w => w.default_commission_pct === 2));
+    assert.ok(waiterRows.every(w => w.email === null));
+    assert.ok(waiterRows.every(w => w.phone === null));
+
+    const fullNames = new Set(waiterRows.map(w => w.name.toLowerCase()));
+    const firstNames = new Set(waiterRows.map(w => w.name.split(' ')[0].toLowerCase()));
+    assert.equal(fullNames.size, 5, 'Nomes completos dos garçons devem ser únicos');
+    assert.equal(firstNames.size, 5, 'Primeiros nomes dos garçons devem ser únicos');
+
+    const poolKey = r.country === 'BR' ? 'BR' : 'PY';
+    const allowedFirst = new Set(WAITER_NAME_POOLS[poolKey].firstNames);
+    const allowedLast = new Set(WAITER_NAME_POOLS[poolKey].lastNames);
+    for (const w of waiterRows) {
+      const [first, ...restParts] = w.name.split(' ');
+      const last = restParts.join(' ');
+      assert.ok(allowedFirst.has(first), `Primeiro nome fora do pool ${poolKey}: ${first}`);
+      assert.ok(allowedLast.has(last), `Sobrenome fora do pool ${poolKey}: ${last}`);
+    }
   }
 });
 
@@ -568,11 +605,17 @@ test('repairLegacyDemoTableLayouts corrige restaurante legado (0..1) automaticam
   assert.equal(firstRun.repairedDemoRestaurants.length, 1);
   assert.equal(firstRun.repairedDemoRestaurants[0].mode, 'rebuilt');
   assert.equal(firstRun.repairedDemoRestaurants[0].tablesCount, 4);
+  assert.equal(firstRun.repairedDemoWaiters.length, 1);
+  assert.equal(firstRun.repairedDemoWaiters[0].waitersCount, 5);
 
   const repairedTables = await db.prepare('SELECT * FROM restaurant_tables WHERE restaurant_id=? ORDER BY table_code').all(restId);
   assert.equal(repairedTables.length, 4);
   assert.ok(repairedTables.every(t => t.layout_x >= 12 && t.layout_x <= 88 && t.layout_y >= 18 && t.layout_y <= 86));
   assert.ok(repairedTables.some(t => t.accessible === 1));
+
+  const repairedWaiters = await db.prepare('SELECT * FROM waiters WHERE restaurant_id=? ORDER BY code').all(restId);
+  assert.equal(repairedWaiters.length, 5);
+  assert.deepEqual(repairedWaiters.map(w => w.code), ['G01', 'G02', 'G03', 'G04', 'G05']);
 
   // Idempotente na chamada seguinte
   const secondRun = await runDailyRestaurantJob({
@@ -582,4 +625,96 @@ test('repairLegacyDemoTableLayouts corrige restaurante legado (0..1) automaticam
     mediaResolver: mockMediaResolver
   });
   assert.equal(secondRun.repairedDemoRestaurants.length, 0);
+  assert.equal(secondRun.repairedDemoWaiters.length, 0);
+});
+
+test('generateRandomFictionalWaiters gera nomes únicos adaptados ao país e com aleatoriedade', () => {
+  for (const country of ['PY', 'BR']) {
+    const allowedFirst = new Set(WAITER_NAME_POOLS[country].firstNames);
+    const allowedLast = new Set(WAITER_NAME_POOLS[country].lastNames);
+    const signatures = new Set();
+
+    for (let run = 0; run < 10; run++) {
+      const waiters = generateRandomFictionalWaiters(country, 5);
+      assert.equal(waiters.length, 5);
+      assert.deepEqual(waiters.map(w => w.code), ['G01', 'G02', 'G03', 'G04', 'G05']);
+      assert.ok(waiters.every(w => w.defaultCommissionPct === 2));
+      assert.ok(waiters.every(w => w.email === null));
+      assert.ok(waiters.every(w => w.phone === null));
+
+      const fullNames = new Set(waiters.map(w => w.name.toLowerCase()));
+      const firstNames = new Set(waiters.map(w => w.name.split(' ')[0].toLowerCase()));
+      assert.equal(fullNames.size, 5);
+      assert.equal(firstNames.size, 5);
+
+      for (const w of waiters) {
+        const [first, ...restParts] = w.name.split(' ');
+        const last = restParts.join(' ');
+        assert.ok(allowedFirst.has(first), `Primeiro nome fora do pool ${country}: ${first}`);
+        assert.ok(allowedLast.has(last), `Sobrenome fora do pool ${country}: ${last}`);
+      }
+
+      signatures.add(waiters.map(w => w.name).join('|'));
+    }
+
+    assert.ok(signatures.size > 1, `Esperada variação aleatória para ${country}`);
+  }
+});
+
+test('repairLegacyDemoWaiters preenche apenas restaurantes demo sem garçons e é idempotente', async () => {
+  const db = createAsyncSqliteAdapter();
+  await ensureWaitersTable(db);
+
+  const demoPyId = randomUUID();
+  const demoBrId = randomUUID();
+  const demoWithWaiterId = randomUUID();
+  const nonDemoId = randomUUID();
+
+  await db.prepare(`
+    INSERT INTO restaurants (id, slug, name, country_code, currency_code, status)
+    VALUES (?, 'parrilla-legada-demo-01', 'Parrilla Legada', 'PY', 'PYG', 'published')
+  `).run(demoPyId);
+  await db.prepare(`
+    INSERT INTO restaurants (id, slug, name, country_code, currency_code, status)
+    VALUES (?, 'cantina-legada-demo-02', 'Cantina Legada', 'BR', 'BRL', 'published')
+  `).run(demoBrId);
+  await db.prepare(`
+    INSERT INTO restaurants (id, slug, name, country_code, currency_code, status)
+    VALUES (?, 'bistro-com-garcom-demo-03', 'Bistro com Garçom', 'PY', 'PYG', 'published')
+  `).run(demoWithWaiterId);
+  await db.prepare(`
+    INSERT INTO restaurants (id, slug, name, country_code, currency_code, status)
+    VALUES (?, 'restaurante-real-cliente', 'Restaurante Real', 'BR', 'BRL', 'published')
+  `).run(nonDemoId);
+
+  await db.prepare(`
+    INSERT INTO waiters (id, restaurant_id, name, code, active, default_commission_pct)
+    VALUES (?, ?, 'Garçom Manual', 'G99', 1, 5)
+  `).run(randomUUID(), demoWithWaiterId);
+
+  const repaired = await repairLegacyDemoWaiters(db);
+  assert.equal(repaired.length, 2);
+  assert.deepEqual(
+    repaired.map(r => r.restaurantId).sort(),
+    [demoPyId, demoBrId].sort()
+  );
+
+  const pyWaiters = await db.prepare('SELECT * FROM waiters WHERE restaurant_id=? ORDER BY code').all(demoPyId);
+  const brWaiters = await db.prepare('SELECT * FROM waiters WHERE restaurant_id=? ORDER BY code').all(demoBrId);
+  const existingWaiters = await db.prepare('SELECT * FROM waiters WHERE restaurant_id=?').all(demoWithWaiterId);
+  const nonDemoWaiters = await db.prepare('SELECT * FROM waiters WHERE restaurant_id=?').all(nonDemoId);
+
+  assert.equal(pyWaiters.length, 5);
+  assert.equal(brWaiters.length, 5);
+  assert.equal(existingWaiters.length, 1);
+  assert.equal(existingWaiters[0].name, 'Garçom Manual');
+  assert.equal(nonDemoWaiters.length, 0);
+
+  const pyFirstAllowed = new Set(WAITER_NAME_POOLS.PY.firstNames);
+  const brFirstAllowed = new Set(WAITER_NAME_POOLS.BR.firstNames);
+  assert.ok(pyWaiters.every(w => pyFirstAllowed.has(w.name.split(' ')[0])));
+  assert.ok(brWaiters.every(w => brFirstAllowed.has(w.name.split(' ')[0])));
+
+  const secondRepair = await repairLegacyDemoWaiters(db);
+  assert.deepEqual(secondRepair, []);
 });
