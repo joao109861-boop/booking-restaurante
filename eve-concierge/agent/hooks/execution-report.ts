@@ -192,16 +192,25 @@ export default defineHook({
         const report = buildDiagnosticReport(snapshot, ctx.now);
         const saved = await saveExecutionReport(report);
 
+        const streamMarkdown =
+          report.markdown.length > 64_000
+            ? `${report.markdown.slice(0, 64_000)}\n\n_[Relatório truncado em 64 KB para envio no stream]_`
+            : report.markdown;
+
         ctx.emitData(
           "execution-report",
           {
             reportId: saved.reportId,
+            filename: `diagnostico-${saved.reportId}.md`,
+            createdAt: report.createdAt,
+            outcome: report.snapshot.outcome,
             status: report.status,
             filePathMd: saved.filePathMd,
             downloadMarkdownUrl: saved.downloadMarkdownUrl,
             downloadJsonUrl: saved.downloadJsonUrl,
             findingsCount: report.findings.length,
             recommendationsCount: report.recommendations.length,
+            markdown: streamMarkdown,
           },
           { id: saved.reportId, scope: "turn" },
         );

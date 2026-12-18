@@ -40,6 +40,13 @@ function renderReportsHtml(
         .join("")
     : `<tr><td colspan="6" style="text-align:center;color:#555;padding:24px;">Nenhum relatório gerado ainda nesta pasta. Execute uma conversa ou schedule do agente primeiro.</td></tr>`;
 
+  const isEphemeralServerless = Boolean(
+    process.env.VERCEL && !process.env.AGENT_REPORTS_DIR,
+  );
+  const serverlessBanner = isEphemeralServerless
+    ? `<div class="notice-box">Ambiente serverless (Vercel): a pasta temporária <code>/tmp</code> é efêmera por instância. Para downloads garantidos sem erro 404, baixe pelo botão <strong>⬇ Baixar relatório</strong> ou <strong>Relatórios</strong> dentro do chat (os relatórios são entregues diretamente no stream e salvos no navegador).</div>`
+    : "";
+
   return `<!doctype html>
 <html lang="pt-BR">
 <head>
@@ -51,6 +58,7 @@ function renderReportsHtml(
     .wrap{max-width:1080px;margin:0 auto;background:#fff;border-radius:12px;padding:24px;box-shadow:0 4px 20px rgba(15,42,38,.08)}
     h1{margin:0 0 8px;font-size:1.5rem}
     .meta{color:#4b5563;font-size:.92rem;margin-bottom:20px}
+    .notice-box{background:#fef3c7;border:1px solid #f59e0b;color:#78350f;border-radius:8px;padding:11px 14px;font-size:.88rem;line-height:1.45;margin-bottom:18px}
     .top-actions{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:20px}
     .btn{display:inline-block;padding:8px 14px;border-radius:8px;background:#0F2A26;color:#fff;text-decoration:none;font-weight:600;font-size:.86rem}
     .btn-accent{background:#E67E22}
@@ -66,6 +74,7 @@ function renderReportsHtml(
   <div class="wrap">
     <h1>Relatórios de Diagnóstico — Booking Concierge</h1>
     <div class="meta">Pasta configurada: <code>${escapeHtml(reportsDir)}</code> · Total listado: <strong>${reports.length}</strong></div>
+    ${serverlessBanner}
     <div class="top-actions">
       <a class="btn btn-accent" href="/eve/v1/reports/latest/download">⬇ Baixar Último Relatório (.md)</a>
       <a class="btn btn-sec" href="/eve/v1/reports/latest/download?format=json">⬇ Baixar Último (JSON)</a>
