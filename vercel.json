@@ -25,6 +25,15 @@
           "type": "schedule/v1beta"
         }
       ]
+    },
+    "api/schedules/user-booking.js": {
+      "maxDuration": 60,
+      "includeFiles": "{db-adapter.js,lib/agents/**}",
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
     }
   },
   "schedules": {
@@ -37,6 +46,11 @@
       "schedule": "0 19 * * *",
       "timezone": "America/Asuncion",
       "function": "api/schedules/daily-restaurant-booking"
+    },
+    "user-booking": {
+      "schedule": "*/15 * * * *",
+      "timezone": "America/Asuncion",
+      "function": "api/schedules/user-booking"
     }
   },
   "routes": [
