@@ -1355,12 +1355,19 @@ function deriveItemStatusFromTasks(item, tasksForItem = []) {
 }
 
 function deriveEffectiveOrderKitchenState(ord, tasks = []) {
-  if (ord.status === 'ready' || ord.status === 'delivered' || ord.status === 'cancelled') {
+  if (ord.status === 'delivered' || ord.status === 'cancelled') {
     return { status: ord.status, kitchen_started_at: ord.kitchen_started_at || null };
   }
   const activeTasks = tasks.filter(t => t.status !== 'cancelled');
   if (!activeTasks.length) {
     return { status: ord.status, kitchen_started_at: ord.status === 'pending' ? null : (ord.kitchen_started_at || null) };
+  }
+  const earliestTaskStartedAt = activeTasks.map(t => t.started_at).filter(Boolean).sort()[0] || null;
+  if (activeTasks.every(t => t.status === 'station_ready')) {
+    return {
+      status: 'ready',
+      kitchen_started_at: ord.kitchen_started_at || earliestTaskStartedAt || null
+    };
   }
   const startedTasks = activeTasks.filter(t =>
     t.status === 'preparing' || t.status === 'station_ready' || Number(t.quantity_completed || 0) > 0 || Boolean(t.started_at)
@@ -1368,7 +1375,6 @@ function deriveEffectiveOrderKitchenState(ord, tasks = []) {
   if (!startedTasks.length) {
     return { status: 'pending', kitchen_started_at: null };
   }
-  const earliestTaskStartedAt = startedTasks.map(t => t.started_at).filter(Boolean).sort()[0] || null;
   return {
     status: 'preparing',
     kitchen_started_at: ord.kitchen_started_at || earliestTaskStartedAt || null
@@ -4474,7 +4480,7 @@ async function generateUniqueRestaurantSlug(name) {
 
     await db.prepare("UPDATE restaurant_tables SET current_status='occupied', current_reservation_id=NULL WHERE id=?").run(table.id);
     try {
-      const sess = await ensureActiveTableSession(db, { restaurantId: restId, tableId: table.id, waiterName: table.assigned_waiter_name, guestCount: d.guest_count || table.capacity_min, channel: 'dine_in' });
+      const sess = await ensureActiveTableSession(db, { restaurantId: restId, tableId: table.id, waiterName: table.assigned_waiter_name, guestCount: d.adults_count || d.guest_count || table.capacity_min, channel: 'dine_in' });
       await recordOperationalEvent(db, { event_type: 'table_occupied', restaurant_id: restId, table_id: table.id, table_session_id: sess?.id });
     } catch {}
     return json(res, 200, { ok: true, message: `Mesa ${table.table_code} ocupada com sucesso!` });
@@ -4516,6 +4522,185 @@ async function generateUniqueRestaurantSlug(name) {
     return json(res, 200, { ok: true, assigned_waiter_name: waiterName || null, message: waiterName ? `Garçom ${waiterName} atribuído à mesa!` : 'Vínculo de garçom removido.' });
   }
 
+  const operationalTableSummaryMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/tables\/([\w-]+)\/summary$/);
+  if (operationalTableSummaryMatch && req.method === 'GET') {
+    const restId = operationalTableSummaryMatch[1];
+    const tableId = operationalTableSummaryMatch[2];
+    const table = await db.prepare(`
+      SELECT t.id, t.restaurant_id, t.table_code, t.capacity_min, t.capacity_max, t.allows_grouping,
+             t.climate_controlled, t.heated, t.current_status, t.current_reservation_id,
+             t.qr_code_token, t.pairing_code, t.assigned_waiter_name,
+             a.name AS area_name, a.kind AS area_kind,
+             r.name AS restaurant_name, r.slug AS restaurant_slug, r.currency_code
+      FROM restaurant_tables t
+      JOIN restaurants r ON r.id = t.restaurant_id
+      LEFT JOIN dining_areas a ON a.id = t.area_id
+      WHERE t.id = ? AND t.restaurant_id = ? AND t.active = 1
+    `).get(tableId, restId);
+    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
+
+    let reservation = null;
+    if (table.current_reservation_id) {
+      reservation = await db.prepare(`
+        SELECT id, customer_name, customer_phone, adults_count, children_count,
+               reservation_date, reservation_time, status, deposit_status, deposit_amount
+        FROM reservations
+        WHERE id = ?
+      `).get(table.current_reservation_id);
+    }
+
+    const activeDevice = await db.prepare(`
+      SELECT id, device_label, ip_address, paired_at, last_seen_at
+      FROM table_devices
+      WHERE table_id = ? AND status = 'active'
+      ORDER BY paired_at DESC
+      LIMIT 1
+    `).get(table.id) || null;
+
+    const pendingWaiterCall = await db.prepare(`
+      SELECT id, status, created_at
+      FROM waiter_calls
+      WHERE table_id = ? AND status = 'pending'
+      ORDER BY created_at DESC
+      LIMIT 1
+    `).get(table.id) || null;
+
+    const activeSession = await db.prepare(`
+      SELECT id, occupied_at, status
+      FROM table_sessions
+      WHERE restaurant_id = ? AND table_id = ? AND status IN ('open','bill_requested')
+      ORDER BY occupied_at DESC
+      LIMIT 1
+    `).get(restId, table.id) || null;
+
+    let rawOrders = [];
+    if (table.current_status !== 'available') {
+      if (activeSession?.occupied_at) {
+        rawOrders = await db.prepare(`
+          SELECT o.id, o.origin, o.status, o.created_at
+          FROM table_orders o
+          WHERE (o.table_id = ? OR (o.reservation_id IS NOT NULL AND o.reservation_id = ?))
+            AND o.status != 'cancelled'
+            AND (datetime(o.created_at) >= datetime(?) OR o.status IN ('pending','preparing','ready'))
+          ORDER BY o.created_at ASC
+        `).all(table.id, table.current_reservation_id || '', activeSession.occupied_at);
+      } else {
+        rawOrders = await db.prepare(`
+          SELECT o.id, o.origin, o.status, o.created_at
+          FROM table_orders o
+          WHERE (o.table_id = ? OR (o.reservation_id IS NOT NULL AND o.reservation_id = ?))
+            AND o.status IN ('pending','preparing','ready')
+          ORDER BY o.created_at ASC
+        `).all(table.id, table.current_reservation_id || '');
+      }
+    }
+
+    let subtotal = 0;
+    const orders = await Promise.all(rawOrders.map(async ord => {
+      const items = await db.prepare(`
+        SELECT oi.id, p.name AS product_name, oi.quantity, oi.unit_price, oi.notes, oi.options_summary, oi.status
+        FROM table_order_items oi
+        JOIN products p ON p.id = oi.product_id
+        WHERE oi.order_id = ?
+      `).all(ord.id);
+      for (const it of items) {
+        subtotal += Number(it.quantity || 0) * Number(it.unit_price || 0);
+      }
+      return {
+        ...ord,
+        items: items.map(it => ({
+          ...it,
+          total_price: Number(it.quantity || 0) * Number(it.unit_price || 0)
+        }))
+      };
+    }));
+
+    const depositPaid = reservation?.deposit_status === 'paid'
+      ? Math.max(0, Number(reservation.deposit_amount || 0))
+      : 0;
+    const netTotal = Math.max(0, subtotal - depositPaid);
+    const currencyCode = table.currency_code || 'PYG';
+
+    const availableTables = await db.prepare(`
+      SELECT t.id, t.table_code, t.capacity_max, a.name AS area_name
+      FROM restaurant_tables t
+      LEFT JOIN dining_areas a ON a.id = t.area_id
+      WHERE t.restaurant_id = ? AND t.id != ? AND t.active = 1 AND t.current_status = 'available'
+      ORDER BY t.table_code
+    `).all(restId, table.id);
+
+    return json(res, 200, {
+      ok: true,
+      table,
+      restaurant: {
+        id: restId,
+        name: table.restaurant_name,
+        currency_code: currencyCode
+      },
+      reservation: reservation || null,
+      active_device: activeDevice,
+      pending_waiter_call: pendingWaiterCall,
+      orders,
+      bill: {
+        subtotal,
+        deposit_paid: depositPaid,
+        net_total: netTotal,
+        currency_code: currencyCode
+      },
+      available_tables: availableTables || []
+    });
+  }
+
+  const operationalTableTransferMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/tables\/([\w-]+)\/transfer$/);
+  if (operationalTableTransferMatch && req.method === 'POST') {
+    const restId = operationalTableTransferMatch[1];
+    const sourceTableId = operationalTableTransferMatch[2];
+    const d = await body(req);
+    const targetTableId = String(d?.target_table_id || '').trim();
+    if (!targetTableId) return json(res, 400, { error: 'Mesa de destino é obrigatória.' });
+
+    const sourceTable = await db.prepare('SELECT * FROM restaurant_tables WHERE id=? AND restaurant_id=? AND active=1').get(sourceTableId, restId);
+    if (!sourceTable) return json(res, 404, { error: 'Mesa de origem não encontrada.' });
+    if (sourceTable.current_status === 'available') {
+      return json(res, 400, { error: 'A mesa de origem está livre e não possui atendimento para transferir.' });
+    }
+
+    if (targetTableId === sourceTable.id) {
+      return json(res, 400, { error: 'Selecione uma mesa de destino diferente da mesa atual.' });
+    }
+    const targetTable = await db.prepare('SELECT * FROM restaurant_tables WHERE id=? AND restaurant_id=? AND active=1').get(targetTableId, restId);
+    if (!targetTable) return json(res, 404, { error: 'Mesa de destino não encontrada.' });
+    if (targetTable.current_status !== 'available') {
+      return json(res, 400, { error: `A mesa ${targetTable.table_code} não está livre no momento. Selecione uma mesa verde (livre).` });
+    }
+
+    const nextStatus = sourceTable.current_status;
+    const resId = sourceTable.current_reservation_id || null;
+
+    await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL, draft_cart_json=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(sourceTable.id);
+    await db.prepare("UPDATE restaurant_tables SET current_status=?, current_reservation_id=?, draft_cart_json=COALESCE(?, draft_cart_json), assigned_waiter_name=COALESCE(assigned_waiter_name, ?), updated_at=CURRENT_TIMESTAMP WHERE id=?")
+      .run(nextStatus, resId, sourceTable.draft_cart_json || null, sourceTable.assigned_waiter_name || null, targetTable.id);
+
+    if (resId) {
+      await db.prepare('DELETE FROM reservation_tables WHERE reservation_id=? AND table_id=?').run(resId, sourceTable.id);
+      await db.prepare('INSERT OR IGNORE INTO reservation_tables (reservation_id, table_id) VALUES (?, ?)').run(resId, targetTable.id);
+      await db.prepare('UPDATE table_orders SET table_id=? WHERE reservation_id=?').run(targetTable.id, resId);
+    }
+    await db.prepare("UPDATE table_orders SET table_id=? WHERE table_id=? AND status IN ('pending','preparing','ready')").run(targetTable.id, sourceTable.id);
+    await db.prepare("UPDATE waiter_calls SET table_id=? WHERE table_id=? AND status='pending'").run(targetTable.id, sourceTable.id);
+    try {
+      await transferTableSession(db, { restaurantId: restId, fromTableId: sourceTable.id, toTableId: targetTable.id });
+    } catch {}
+
+    return json(res, 200, {
+      ok: true,
+      message: `Mesa transferida de ${sourceTable.table_code} para ${targetTable.table_code}!`,
+      from_table_id: sourceTable.id,
+      to_table_id: targetTable.id,
+      to_table_code: targetTable.table_code
+    });
+  }
+
   // 1. Estações KDS do restaurante
   const kdsStationsMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/stations$/);
   if (kdsStationsMatch && req.method === 'GET') {
@@ -4540,7 +4725,8 @@ async function generateUniqueRestaurantSlug(name) {
 
     const activeOrders = await db.prepare(`
       SELECT o.id, o.origin, o.status, o.estimated_prep_time_min, o.kitchen_started_at, o.kitchen_ready_at, o.created_at,
-             t.table_code, t.assigned_waiter_name, r.customer_name, r.status AS reservation_status
+             t.table_code, t.assigned_waiter_name, r.customer_name, r.status AS reservation_status,
+             r.reservation_date, r.reservation_time
       FROM table_orders o
       LEFT JOIN restaurant_tables t ON t.id = o.table_id
       LEFT JOIN reservations r ON r.id = o.reservation_id
@@ -4636,9 +4822,9 @@ async function generateUniqueRestaurantSlug(name) {
 
     if (d.next_status === 'preparing') {
       newStatus = 'preparing';
-      await db.prepare("UPDATE kds_station_tasks SET status='preparing', started_at=COALESCE(started_at, CURRENT_TIMESTAMP), updated_at=CURRENT_TIMESTAMP WHERE id=?").run(taskId);
+      await db.prepare("UPDATE kds_station_tasks SET status='preparing', started_at=COALESCE(started_at, CURRENT_TIMESTAMP), ready_at=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(taskId);
       await db.prepare("UPDATE table_order_items SET status='preparing' WHERE id=?").run(task.order_item_id);
-      await db.prepare("UPDATE table_orders SET status='preparing', kitchen_started_at=COALESCE(kitchen_started_at, CURRENT_TIMESTAMP), updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'").run(task.order_id);
+      await db.prepare("UPDATE table_orders SET status='preparing', kitchen_started_at=COALESCE(kitchen_started_at, CURRENT_TIMESTAMP), kitchen_ready_at=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('pending','ready')").run(task.order_id);
     } else {
       if (qtyBumped > 0) {
         qtyCompleted = Math.min(task.quantity, qtyCompleted + qtyBumped);
@@ -4919,7 +5105,8 @@ async function generateUniqueRestaurantSlug(name) {
     const restId = kdsMatch[1];
     const orders = await db.prepare(`
       SELECT o.id, o.origin, o.status, o.estimated_prep_time_min, o.kitchen_started_at, o.kitchen_ready_at, o.created_at,
-             t.table_code, t.assigned_waiter_name, r.customer_name, r.status AS reservation_status
+             t.table_code, t.assigned_waiter_name, r.customer_name, r.status AS reservation_status,
+             r.reservation_date, r.reservation_time
       FROM table_orders o
       LEFT JOIN restaurant_tables t ON t.id=o.table_id
       LEFT JOIN reservations r ON r.id=o.reservation_id
@@ -4951,8 +5138,17 @@ async function generateUniqueRestaurantSlug(name) {
     }
     const extraSet = newStatus === 'ready'
       ? ', kitchen_ready_at=CURRENT_TIMESTAMP, kitchen_started_at=COALESCE(kitchen_started_at, CURRENT_TIMESTAMP)'
-      : (newStatus === 'preparing' ? ', kitchen_started_at=COALESCE(kitchen_started_at, CURRENT_TIMESTAMP)' : '');
+      : (newStatus === 'preparing' ? ', kitchen_started_at=COALESCE(kitchen_started_at, CURRENT_TIMESTAMP), kitchen_ready_at=NULL' : '');
     await db.prepare(`UPDATE table_orders SET status=?, updated_at=CURRENT_TIMESTAMP ${extraSet} WHERE id=? AND restaurant_id=?`).run(newStatus, orderId, restId);
+
+    if (newStatus === 'preparing') {
+      await db.prepare("UPDATE kds_station_tasks SET status='preparing', started_at=COALESCE(started_at, CURRENT_TIMESTAMP), ready_at=NULL, updated_at=CURRENT_TIMESTAMP WHERE order_id=? AND restaurant_id=? AND status='queued'").run(orderId, restId);
+      await db.prepare("UPDATE table_order_items SET status='preparing' WHERE order_id=? AND status='queued'").run(orderId);
+    } else if (newStatus === 'ready' || newStatus === 'delivered') {
+      await db.prepare("UPDATE kds_station_tasks SET status='station_ready', quantity_completed=quantity, started_at=COALESCE(started_at, CURRENT_TIMESTAMP), ready_at=COALESCE(ready_at, CURRENT_TIMESTAMP), updated_at=CURRENT_TIMESTAMP WHERE order_id=? AND restaurant_id=? AND status IN ('queued','preparing')").run(orderId, restId);
+      await db.prepare("UPDATE table_order_items SET status='station_ready', quantity_ready=quantity WHERE order_id=? AND status IN ('queued','preparing')").run(orderId);
+    }
+
     if (newStatus === 'ready') {
       try {
         await calibrateOrderPrepTimes(db, { restaurantId: restId, orderId });
