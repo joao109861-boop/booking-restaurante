@@ -4129,7 +4129,7 @@ async function generateUniqueRestaurantSlug(name) {
     await expirePendingCheckinRequests();
     await expirePendingDeviceRequests(db);
     const restId = operationalDashboardMatch[1];
-    const restaurant = await db.prepare('SELECT id, name, slug, timezone FROM restaurants WHERE id=?').get(restId);
+    const restaurant = await db.prepare('SELECT id, name, slug, timezone, layout_image_url FROM restaurants WHERE id=?').get(restId);
     if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
 
     await runNoShowSweep(restId);
@@ -4149,6 +4149,14 @@ async function generateUniqueRestaurantSlug(name) {
       WHERE t.restaurant_id=? AND t.active=1
       ORDER BY t.table_code
     `).all(restId);
+
+    for (const t of tables) {
+      if (!t.pairing_code) {
+        const code = generatePairingCode(t.table_code);
+        await db.prepare('UPDATE restaurant_tables SET pairing_code=? WHERE id=?').run(code, t.id);
+        t.pairing_code = code;
+      }
+    }
 
     const todayReservations = await db.prepare(`
       SELECT r.id, r.customer_name, r.customer_phone, r.adults_count, r.children_count, r.babies_count,
