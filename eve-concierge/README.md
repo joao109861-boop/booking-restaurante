@@ -21,6 +21,8 @@ Agente de IA durável construído com o framework **eve** da Vercel para atendim
   - `evening-reservation-pulse`: cron `0 17 * * *` (`America/Asuncion`) para pulso pré-jantar (`19:30` e `21:00`).
 - `agent/hooks/execution-report.ts` + `agent/lib/execution-report.ts`: gera automaticamente um diagnóstico (`.md` e `.json`) com achados (`OK`, `ALERTA`, `CRITICO`) e recomendações de melhoria ao final de cada turno ou falha terminal.
 - `agent/channels/reports.ts`: expõe rotas HTTP para listar e baixar os relatórios gerados.
+- `agent/channels/eve.ts`: habilita acesso web (`none()` + `cors: true`) com rate limit de 20 msgs/min por chamador para o Chat Web.
+- `public/index.html`, `public/concierge-widget.js`, `public/concierge-widget.css`: página inicial e widget flutuante no **canto direito inferior** para conversar com o Concierge (streaming NDJSON) e baixar diagnósticos.
 - `docs/calibracao-20-perguntas.md`: questionário com 20 perguntas de calibração (incluindo 5 cenários provocativos de erro proposital).
 
 ## Relatórios Automáticos de Execução e Download
