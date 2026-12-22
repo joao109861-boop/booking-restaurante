@@ -235,16 +235,16 @@ test('relatório em 6 etapas detecta erros críticos/alertas, gera PDF válido e
   }
 });
 
-test('vercel.json configura kds-agent e waiter-agent a cada 3 min entre 19:00 e 23:59 e includeFiles de reports', () => {
+test('vercel.json configura kds-agent e waiter-agent a cada 15 min entre 19:00 e 23:59 e includeFiles de reports', () => {
   const vercelConfig = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'));
   assert.equal(vercelConfig.functions['api/schedules/user-booking.js'].includeFiles, '{db-adapter.js,lib/agents/**,lib/reports/**}');
   assert.deepEqual(vercelConfig.schedules['kds-agent'], {
-    schedule: '*/3 19-23 * * *',
+    schedule: '*/15 19-23 * * *',
     timezone: 'America/Asuncion',
     function: 'api/schedules/kds-agent'
   });
   assert.deepEqual(vercelConfig.schedules['waiter-agent'], {
-    schedule: '*/3 19-23 * * *',
+    schedule: '*/15 19-23 * * *',
     timezone: 'America/Asuncion',
     function: 'api/schedules/waiter-agent'
   });
@@ -353,7 +353,7 @@ test('HTTP /relatorios-visitas.html e /api/admin/visit-reports aplicam RBAC Mast
       restaurant: { id: 'r1', slug: id, name, city: 'Assunção', currencyCode: 'PYG' },
       customer: { name: 'Teste', email: regularEmail, tableCode: 'M01', waiterName: 'Lucas' },
       financial: { currencyCode: 'PYG', expectedItemsTotal: 100000, summaryTotal: 100000, depositPaid: 0, netExpected: 100000, tipAmount: 10000, paidTotal: 100000, payersCount: 1, visitDurationMin: 90, cleaningMin: 5 },
-      slas: { waiterAckMin: 6, waiterAttendMin: 10, kdsQueueMin: 8, dishToleranceMin: 8, apiSlowMs: 2000 },
+      slas: { waiterAckMin: 18, waiterAttendMin: 22, kdsQueueMin: 20, dishToleranceMin: 15, apiSlowMs: 2000 },
       findings: [],
       recommendations: [{ priority: 'BAIXA', stage: 'Geral', action: 'OK' }],
       stages: {
