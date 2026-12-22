@@ -285,9 +285,9 @@ async function mockMediaResolver(slotSpec) {
   };
 }
 
-test('catálogo possui exatamente 30 slots (10 Assunção, 10 Paraguai, 10 Brasil) intercalados e únicos', () => {
+test('catálogo possui 30 slots (10 Assunção, 10 Paraguai, 10 Brasil) intercalados e cota máxima de 25 demo', () => {
   const summary = getCatalogSummary();
-  assert.equal(MAX_DEMO_RESTAURANTS, 30);
+  assert.equal(MAX_DEMO_RESTAURANTS, 25);
   assert.equal(summary.total, 30);
   assert.deepEqual(summary.byRegion, { asuncion: 10, paraguay: 10, brazil: 10 });
   assert.deepEqual(RESTAURANT_SLOTS.slice(0, 6).map(s => s.regionGroup), [
@@ -344,8 +344,8 @@ test('execução sequencial cria Dia 1 Assunção (PYG), Dia 2 Paraguai (PYG) e 
   const db = createAsyncSqliteAdapter();
 
   const r1 = await runDailyRestaurantJob({ db, dateKey: '2026-12-14', executionId: 'exec-1', mediaResolver: mockMediaResolver });
-  const r2 = await runDailyRestaurantJob({ db, dateKey: '2026-12-15', executionId: 'exec-2', mediaResolver: mockMediaResolver });
-  const r3 = await runDailyRestaurantJob({ db, dateKey: '2026-12-16', executionId: 'exec-3', mediaResolver: mockMediaResolver });
+  const r2 = await runDailyRestaurantJob({ db, dateKey: '2026-12-16', executionId: 'exec-2', mediaResolver: mockMediaResolver });
+  const r3 = await runDailyRestaurantJob({ db, dateKey: '2026-12-18', executionId: 'exec-3', mediaResolver: mockMediaResolver });
 
   assert.equal(r1.action, 'created');
   assert.equal(r1.regionGroup, 'asuncion');
@@ -464,12 +464,63 @@ test('idempotência bloqueia mesma data e mesmo executionId duplicado', async ()
   assert.equal(total.c, 1);
 });
 
-test('respeita a cota exata de 30 restaurantes e interrompe na 31ª execução', async () => {
+test('respeita intervalo mínimo de 48h (2 dias) e retenta em caso de falha ou ignora com force', async () => {
+  const db = createAsyncSqliteAdapter();
+
+  const day1 = await runDailyRestaurantJob({
+    db,
+    dateKey: '2027-03-01',
+    executionId: 'exec-48h-1',
+    mediaResolver: mockMediaResolver
+  });
+  assert.equal(day1.action, 'created');
+
+  const day2 = await runDailyRestaurantJob({
+    db,
+    dateKey: '2027-03-02',
+    executionId: 'exec-48h-2',
+    mediaResolver: mockMediaResolver
+  });
+  assert.equal(day2.action, 'skipped');
+  assert.equal(day2.reason, 'interval_not_elapsed');
+  assert.equal(day2.daysElapsed, 1);
+  assert.equal(day2.nextEligibleDate, '2027-03-03');
+
+  const day3 = await runDailyRestaurantJob({
+    db,
+    dateKey: '2027-03-03',
+    executionId: 'exec-48h-3',
+    mediaResolver: mockMediaResolver
+  });
+  assert.equal(day3.action, 'created');
+
+  // Registra uma execução falha no dia 2027-03-05 -> não deve bloquear o dia 2027-03-06
+  await db.prepare("INSERT INTO automation_runs (run_date, restaurant_id, status, error_message) VALUES ('2027-03-05', 'err-id', 'error', 'Falha simulada')").run();
+  const dayAfterFail = await runDailyRestaurantJob({
+    db,
+    dateKey: '2027-03-06',
+    executionId: 'exec-48h-retry',
+    mediaResolver: mockMediaResolver
+  });
+  assert.equal(dayAfterFail.action, 'created');
+
+  // force: true ignora o cooldown de 48h
+  const forcedNextDay = await runDailyRestaurantJob({
+    db,
+    dateKey: '2027-03-07',
+    executionId: 'exec-48h-force',
+    force: true,
+    mediaResolver: mockMediaResolver
+  });
+  assert.equal(forcedNextDay.action, 'created');
+});
+
+test('respeita a cota exata de 25 restaurantes e interrompe na 26ª execução', async () => {
   const db = createAsyncSqliteAdapter();
   const baseDate = new Date('2027-01-01T12:00:00Z');
 
-  for (let i = 0; i < 30; i++) {
-    const d = new Date(baseDate.getTime() + i * 86400000).toISOString().slice(0, 10);
+  for (let i = 0; i < 25; i++) {
+    const d = new Date(baseDate.getTime() + i * 2 * 86400000).toISOString().slice(0, 10);
     const res = await runDailyRestaurantJob({
       db,
       dateKey: d,
@@ -480,22 +531,18 @@ test('respeita a cota exata de 30 restaurantes e interrompe na 31ª execução',
     assert.equal(res.slotIndex, i);
   }
 
-  const thirtyFirst = await runDailyRestaurantJob({
+  const twentySixth = await runDailyRestaurantJob({
     db,
-    dateKey: '2027-02-15',
-    executionId: 'exec-batch-31',
+    dateKey: '2027-04-15',
+    executionId: 'exec-batch-26',
     mediaResolver: mockMediaResolver
   });
-  assert.equal(thirtyFirst.action, 'skipped');
-  assert.equal(thirtyFirst.reason, 'quota_reached');
-  assert.equal(thirtyFirst.totalQuota, 30);
+  assert.equal(twentySixth.action, 'skipped');
+  assert.equal(twentySixth.reason, 'quota_reached');
+  assert.equal(twentySixth.totalQuota, 25);
 
-  const byCountry = await db.prepare('SELECT country_code, COUNT(*) AS c FROM restaurants GROUP BY country_code').all();
-  const counts = Object.fromEntries(byCountry.map(r => [r.country_code, r.c]));
-  assert.deepEqual(counts, { PY: 20, BR: 10 });
-
-  const asuncionCount = await db.prepare("SELECT COUNT(*) AS c FROM restaurants WHERE city='Assunção'").get();
-  assert.equal(asuncionCount.c, 10);
+  const totalCreated = await db.prepare('SELECT COUNT(*) AS c FROM restaurants').get();
+  assert.equal(totalCreated.c, 25);
 });
 
 test('ensureAutomationRunsTable migra tabela legada preservando registros anteriores', async () => {

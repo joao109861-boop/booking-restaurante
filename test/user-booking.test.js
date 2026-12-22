@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { ensureBookingAgentUsersTable } from '../lib/agents/daily-restaurant-booking-job.js';
+import { runKdsAgentJob } from '../lib/agents/kds-agent-job.js';
+import { runWaiterAgentJob } from '../lib/agents/waiter-agent-job.js';
 import {
   BROWSER_USER_AGENT,
   DEFAULT_CONCURRENT_BOOKINGS,
@@ -74,7 +76,9 @@ function createStatefulMockServer({ simulateNoShowRelease = true } = {}) {
     { id: 'r1', slug: 'casa-parrilla', name: 'Casa Parrilla', city: 'Assunção', country_code: 'PY', currency_code: 'PYG' },
     { id: 'r2', slug: 'bistro-lago', name: 'Bistrô do Lago', city: 'Foz do Iguaçu', country_code: 'BR', currency_code: 'BRL' },
     { id: 'r3', slug: 'forno-central', name: 'Forno Central', city: 'Ciudad del Este', country_code: 'PY', currency_code: 'PYG' },
-    { id: 'r4', slug: 'cantina-sul', name: 'Cantina Sul', city: 'Encarnación', country_code: 'PY', currency_code: 'PYG' }
+    { id: 'r4', slug: 'cantina-sul', name: 'Cantina Sul', city: 'Encarnación', country_code: 'PY', currency_code: 'PYG' },
+    { id: 'r5', slug: 'terraza-norte', name: 'Terraza Norte', city: 'Luque', country_code: 'PY', currency_code: 'PYG' },
+    { id: 'r6', slug: 'brasa-oeste', name: 'Brasa Oeste', city: 'Curitiba', country_code: 'BR', currency_code: 'BRL' }
   ];
 
   const tablesBySlug = new Map();
@@ -342,6 +346,13 @@ function createStatefulMockServer({ simulateNoShowRelease = true } = {}) {
       return makeJsonResponse(201, { ok: true, order_id: orderId });
     }
 
+    const onTheWayCallMatch = path.match(/^\/api\/restaurants\/([\w-]+)\/operational\/waiter-calls\/([\w-]+)\/on-the-way$/);
+    if (onTheWayCallMatch && method === 'POST') {
+      const c = waiterCalls.get(onTheWayCallMatch[2]);
+      if (c) c.on_the_way_at = mockNow.toISOString();
+      return makeJsonResponse(200, { ok: true, on_the_way: true });
+    }
+
     const attendMatch = path.match(/^\/api\/restaurants\/([\w-]+)\/operational\/waiter-calls\/([\w-]+)\/attend$/);
     if (attendMatch && method === 'POST') {
       const c = waiterCalls.get(attendMatch[2]);
@@ -468,7 +479,7 @@ test('runUserBookingJob retorna idle fora da janela de início sem visitas ativa
   assert.equal(result.activeVisitsCount, 0);
 });
 
-test('ciclo completo de 1h30 (3 reservas simultâneas + rodízio + no-show + sondas de falha)', async () => {
+test('ciclo completo de 1h30 (5 reservas simultâneas + rodízio + no-show + kds/waiter-agent + PDF reports)', async () => {
   const db = createAsyncSqliteAdapter();
   await ensureBookingAgentUsersTable(db);
   await db.prepare(`
@@ -480,18 +491,21 @@ test('ciclo completo de 1h30 (3 reservas simultâneas + rodízio + no-show + son
   const t0 = new Date('2026-12-18T22:30:00Z'); // 19:30 America/Asuncion
   mock.setMockNow(t0);
 
+  assert.equal(DEFAULT_CONCURRENT_BOOKINGS, 5);
+
   // Tick 0: T+0 (19:30)
   const start = await runUserBookingJob({
     db,
     now: t0,
     executionId: 'exec-tick-0',
+    writeLocalPdf: false,
     fetchFn: mock.fetchFn
   });
   assert.equal(start.action, 'started');
-  assert.equal(start.launchedCount, 3);
+  assert.equal(start.launchedCount, 5);
   assert.equal(start.failedCount, 0);
   const slugs = new Set(start.visits.map(v => v.restaurantSlug));
-  assert.equal(slugs.size, 3, 'As 3 reservas devem ser em restaurantes distintos');
+  assert.equal(slugs.size, 5, 'As 5 reservas devem ser em restaurantes distintos');
   assert.ok(start.noShowTest?.reservationId);
   assert.ok(start.bugsExposedCount >= 6, `Esperava >= 6 bugs expostos, obteve ${start.bugsExposedCount}`);
 
@@ -500,27 +514,34 @@ test('ciclo completo de 1h30 (3 reservas simultâneas + rodízio + no-show + son
     db,
     now: t0,
     executionId: 'exec-tick-0',
+    writeLocalPdf: false,
     fetchFn: mock.fetchFn
   });
   assert.equal(dup.action, 'skipped');
   assert.equal(dup.reason, 'duplicate_execution');
 
-  // Tick 1..6 (T+15, T+30, T+45, T+60, T+75, T+90)
+  // Tick 1..6 (T+15, T+30, T+45, T+60, T+75, T+90) com kds-agent e waiter-agent intercalados
   const offsets = [15, 30, 45, 60, 75, 90];
   for (let i = 0; i < offsets.length; i++) {
+    const kdsWaiterTick1 = new Date(t0.getTime() + (offsets[i] - 10) * 60 * 1000);
+    mock.setMockNow(kdsWaiterTick1);
+    await runKdsAgentJob({ db, now: kdsWaiterTick1, ignoreWindow: true, fetchFn: mock.fetchFn });
+    await runWaiterAgentJob({ db, now: kdsWaiterTick1, ignoreWindow: true, fetchFn: mock.fetchFn });
+
     const tickTime = new Date(t0.getTime() + offsets[i] * 60 * 1000);
     mock.setMockNow(tickTime);
     const tickRes = await runUserBookingJob({
       db,
       now: tickTime,
       executionId: `exec-tick-${i + 1}`,
+      writeLocalPdf: false,
       fetchFn: mock.fetchFn
     });
     assert.equal(tickRes.action, 'advanced', `Tick T+${offsets[i]} deve avançar visitas`);
   }
 
   const allVisits = await db.prepare('SELECT * FROM user_booking_visits ORDER BY booking_index').all();
-  assert.equal(allVisits.length, 4);
+  assert.equal(allVisits.length, 6);
   const fullVisits = allVisits.filter(v => v.booking_type === 'full_visit');
   const noShowVisit = allVisits.find(v => v.booking_type === 'no_show_test');
 
@@ -533,11 +554,14 @@ test('ciclo completo de 1h30 (3 reservas simultâneas + rodízio + no-show + son
   assert.equal(noShowVisit.phase, 'no_show_verified');
   assert.equal(noShowVisit.status, 'completed');
 
+  // Verifica que os relatórios de visita foram persistidos no banco
+  const reports = await db.prepare('SELECT * FROM user_booking_visit_reports').all();
+  assert.equal(reports.length, 6, 'Deve gerar relatório para as 5 visitas completas + 1 no-show');
+
   // Verifica split bill na visita #1 e troca de mesa na visita #2
   const checkoutCalls = mock.calls.filter(c => c.path.endsWith('/checkout-complete') && c.body?.total_amount > 10);
   assert.ok(checkoutCalls.some(c => c.body.payers_count === 2), 'Deve exercitar split bill com 2 pagantes');
   assert.ok(mock.calls.some(c => c.path.endsWith('/switch')), 'Deve exercitar troca de mesa');
-  assert.ok(mock.calls.some(c => c.path.includes('/waiter-calls/') && c.path.endsWith('/attend')), 'Garçom deve atender chamado');
   assert.ok(mock.calls.some(c => c.path === '/api/customer/favorites'), 'Deve favoritar restaurante');
   assert.ok(mock.calls.some(c => c.path === '/api/customer/travel-mode'), 'Deve ativar Modo Viagem');
 
@@ -666,6 +690,7 @@ test('BI: ensureDemoProductUnitCosts, atribuição/turno de garçom, limpeza de 
     count: 1,
     includeNoShow: false,
     runProbes: false,
+    writeLocalPdf: false,
     fetchFn: async (url, init) => {
       if (new URL(url).pathname === '/api/public/restaurants') {
         return makeJsonResponse(200, { restaurants: [{ id: 'r1', slug: 'casa-parrilla', name: 'Casa Parrilla', city: 'Assunção', country_code: 'PY' }] });
@@ -675,8 +700,16 @@ test('BI: ensureDemoProductUnitCosts, atribuição/turno de garçom, limpeza de 
   });
   assert.equal(started.launchedCount, 1);
 
+  // waiter-agent é quem atribui o garçom e abre o turno quando há visita ativa
+  await runWaiterAgentJob({
+    db,
+    now: t0,
+    ignoreWindow: true,
+    fetchFn: mock.fetchFn
+  });
+
   const waiterPatch = mock.calls.find(c => c.path.endsWith('/waiter') && c.method === 'PATCH');
-  assert.ok(waiterPatch, 'Deve atribuir garçom à mesa via PATCH .../waiter');
+  assert.ok(waiterPatch, 'waiter-agent deve atribuir garçom à mesa via PATCH .../waiter');
   assert.equal(waiterPatch.body.assigned_waiter_name, 'Lucas Almeida');
 
   // Simula table_session aberta pelo servidor durante check-in
@@ -685,25 +718,30 @@ test('BI: ensureDemoProductUnitCosts, atribuição/turno de garçom, limpeza de 
     visitRow.table_id, visitRow.reservation_id, t0.toISOString()
   );
 
-  // Completa todas as fases restantes
+  // Completa todas as fases restantes (com kds-agent & waiter-agent intercalados + limpeza pós-checkout)
   const done = await runUserBookingJob({
     db,
     now: new Date(t0.getTime() + 90 * 60 * 1000),
     completeNow: true,
     runProbes: false,
+    writeLocalPdf: false,
     fetchFn: mock.fetchFn
   });
   const finalStep = done.results.find(r => r.phase === 'completed');
   assert.ok(finalStep, 'Deve concluir visita');
-  assert.equal(finalStep.cleaningRecorded, true);
-  assert.ok(finalStep.shiftWorkedMinutes >= 90);
-  assert.equal(finalStep.biMetrics.cleaningRecorded, 1);
-  assert.equal(finalStep.biMetrics.waiterShifts, 1);
 
   const shiftRow = await db.prepare('SELECT ended_at, worked_minutes FROM waiter_shifts WHERE waiter_id=?').get('w1');
   assert.ok(shiftRow.ended_at);
   assert.ok(shiftRow.worked_minutes >= 90);
 
+  // Simula status closed para validar limpeza pós-checkout pelo waiter-agent
+  await db.exec("ALTER TABLE table_sessions ADD COLUMN status TEXT DEFAULT 'closed'");
+  await runWaiterAgentJob({
+    db,
+    now: new Date(t0.getTime() + 180 * 60 * 1000),
+    ignoreWindow: true,
+    fetchFn: mock.fetchFn
+  });
   const tsRow = await db.prepare('SELECT cleaning_started_at, cleaning_completed_at FROM table_sessions WHERE id=?').get('ts-1');
   assert.ok(tsRow.cleaning_started_at);
   assert.ok(tsRow.cleaning_completed_at);
@@ -751,6 +789,7 @@ test('detecta falha de no-show quando servidor não libera a reserva após 45 mi
     count: 1,
     runProbes: false,
     includeNoShow: true,
+    writeLocalPdf: false,
     fetchFn: mock.fetchFn
   });
 
@@ -760,6 +799,7 @@ test('detecta falha de no-show quando servidor não libera a reserva após 45 mi
     now: new Date(t0.getTime() + 50 * 60 * 1000),
     advanceNow: true,
     runProbes: false,
+    writeLocalPdf: false,
     fetchFn: mock.fetchFn
   });
   assert.equal(late.action, 'advanced');

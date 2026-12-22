@@ -66,8 +66,8 @@ function makeJsonResponse(status, body) {
 
 test('generateBrazilianBookingUser gera nomes brasileiros, e-mail ASCII @example.com e senha fixa', () => {
   assert.equal(DEFAULT_BOOKING_USER_PASSWORD, 'xxxxxxxx');
-  assert.equal(DEFAULT_DAILY_BOOKING_USERS, 1);
-  assert.equal(MAX_BOOKING_AGENT_USERS, 20);
+  assert.equal(DEFAULT_DAILY_BOOKING_USERS, 2);
+  assert.equal(MAX_BOOKING_AGENT_USERS, 50);
 
   const allowedFirst = new Set(BR_CUSTOMER_NAME_POOL.firstNames);
   const allowedLast = new Set(BR_CUSTOMER_NAME_POOL.lastNames);
@@ -110,13 +110,13 @@ test('runDailyRestaurantBookingJob em dryRun não chama fetch nem cria tabela no
 
   assert.equal(fetchCalled, false);
   assert.equal(result.action, 'dry_run');
-  assert.equal(result.plannedCount, 1);
+  assert.equal(result.plannedCount, 2);
   assert.equal(result.totalCreated, 0);
-  assert.equal(result.totalQuota, 20);
-  assert.equal(result.remainingQuota, 20);
+  assert.equal(result.totalQuota, 50);
+  assert.equal(result.remainingQuota, 50);
   assert.equal(result.principalUrl, `${DEFAULT_BOOKING_BASE_URL}/principal.html`);
   assert.equal(result.registerUrl, `${DEFAULT_BOOKING_BASE_URL}/api/customer/auth/register`);
-  assert.equal(result.usersPreview.length, 1);
+  assert.equal(result.usersPreview.length, 2);
   assert.match(result.usersPreview[0].email, /^[a-z]+\.[a-z]+\.\d{4}@example\.com$/);
   assert.equal(result.usersPreview[0].slotNumber, 1);
   assert.equal('password' in result.usersPreview[0], false);
@@ -154,10 +154,10 @@ test('runDailyRestaurantBookingJob acessa principal.html, cadastra cliente via A
   });
 
   assert.equal(result.action, 'created');
-  assert.equal(result.createdCount, 1);
-  assert.equal(result.totalCreated, 1);
-  assert.equal(result.totalQuota, 20);
-  assert.equal(calls.length, 2);
+  assert.equal(result.createdCount, 2);
+  assert.equal(result.totalCreated, 2);
+  assert.equal(result.totalQuota, 50);
+  assert.equal(calls.length, 3);
   assert.equal(calls[0].method, 'GET');
   assert.equal(calls[0].url, `${DEFAULT_BOOKING_BASE_URL}/principal.html`);
   assert.equal(calls[1].method, 'POST');
@@ -201,6 +201,7 @@ test('runDailyRestaurantBookingJob faz retry com novo e-mail quando API retorna 
     db,
     dateKey: '2026-12-18',
     executionId: 'exec-retry-1',
+    count: 1,
     fetchFn
   });
 
@@ -256,6 +257,7 @@ test('runDailyRestaurantBookingJob garante idempotência por executionId e run_d
     db,
     dateKey: '2026-12-18',
     executionId: 'exec-abc',
+    count: 1,
     fetchFn
   });
   assert.equal(first.action, 'created');
@@ -266,6 +268,7 @@ test('runDailyRestaurantBookingJob garante idempotência por executionId e run_d
     db,
     dateKey: '2026-12-19',
     executionId: 'exec-abc',
+    count: 1,
     fetchFn
   });
   assert.equal(dupExec.action, 'skipped');
@@ -276,6 +279,7 @@ test('runDailyRestaurantBookingJob garante idempotência por executionId e run_d
     db,
     dateKey: '2026-12-18',
     executionId: 'exec-other',
+    count: 1,
     fetchFn
   });
   assert.equal(dupDate.action, 'skipped');
@@ -286,6 +290,7 @@ test('runDailyRestaurantBookingJob garante idempotência por executionId e run_d
     db,
     dateKey: '2026-12-18',
     executionId: 'exec-force',
+    count: 1,
     force: true,
     fetchFn
   });
@@ -294,15 +299,17 @@ test('runDailyRestaurantBookingJob garante idempotência por executionId e run_d
   assert.equal(forced.totalCreated, 2);
 });
 
-test('runDailyRestaurantBookingJob respeita cota máxima de 20 usuários mesmo com count maior ou force', async () => {
+test('runDailyRestaurantBookingJob respeita cota máxima de 50 usuários mesmo com count maior ou force', async () => {
   const db = createAsyncSqliteAdapter();
   await ensureBookingAgentUsersTable(db);
 
-  for (let i = 1; i <= 19; i++) {
+  for (let i = 1; i <= 49; i++) {
+    const day = String(((i - 1) % 28) + 1).padStart(2, '0');
+    const month = i <= 28 ? '10' : '11';
     await db.prepare(`
       INSERT INTO booking_agent_users (id, run_date, slot_number, execution_id, user_id, customer_id, first_name, last_name, email, base_url, status)
       VALUES (?, ?, ?, ?, ?, ?, 'Lucas', 'Silva', ?, ?, 'ok')
-    `).run(randomUUID(), `2026-11-${String(i).padStart(2, '0')}`, i, `seed-${i}`, `u-${i}`, `c-${i}`, `seed.${i}@example.com`, DEFAULT_BOOKING_BASE_URL);
+    `).run(randomUUID(), `2026-${month}-${day}`, i, `seed-${i}`, `u-${i}`, `c-${i}`, `seed.${i}@example.com`, DEFAULT_BOOKING_BASE_URL);
   }
 
   let fetchCount = 0;
@@ -310,7 +317,7 @@ test('runDailyRestaurantBookingJob respeita cota máxima de 20 usuários mesmo c
     fetchCount++;
     if (url.endsWith('/principal.html')) return new Response('ok', { status: 200 });
     return makeJsonResponse(201, {
-      account: { user_id: 'u-20', customer_id: 'c-20' }
+      account: { user_id: 'u-50', customer_id: 'c-50' }
     });
   };
 
@@ -322,9 +329,9 @@ test('runDailyRestaurantBookingJob respeita cota máxima de 20 usuários mesmo c
   });
   assert.equal(lastUser.action, 'created');
   assert.equal(lastUser.createdCount, 1);
-  assert.equal(lastUser.users[0].slotNumber, 20);
-  assert.equal(lastUser.totalCreated, 20);
-  assert.equal(lastUser.totalQuota, 20);
+  assert.equal(lastUser.users[0].slotNumber, 50);
+  assert.equal(lastUser.totalCreated, 50);
+  assert.equal(lastUser.totalQuota, 50);
 
   const callsAtQuota = fetchCount;
   const skipped = await runDailyRestaurantBookingJob({
@@ -335,8 +342,8 @@ test('runDailyRestaurantBookingJob respeita cota máxima de 20 usuários mesmo c
   });
   assert.equal(skipped.action, 'skipped');
   assert.equal(skipped.reason, 'quota_reached');
-  assert.equal(skipped.totalCreated, 20);
-  assert.equal(skipped.totalQuota, 20);
+  assert.equal(skipped.totalCreated, 50);
+  assert.equal(skipped.totalQuota, 50);
   assert.equal(fetchCount, callsAtQuota);
 });
 

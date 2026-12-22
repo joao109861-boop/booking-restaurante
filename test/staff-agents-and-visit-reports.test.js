@@ -1,0 +1,410 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import { handleRequest } from '../server.js';
+import { runKdsAgentJob } from '../lib/agents/kds-agent-job.js';
+import { runWaiterAgentJob } from '../lib/agents/waiter-agent-job.js';
+import { buildVisitDiagnosticReport } from '../lib/reports/visit-report-analyzer.js';
+import { renderVisitReportPdfBuffer, toPdfSafeText } from '../lib/reports/visit-report-pdf.js';
+import {
+  generateAndPersistVisitReport,
+  syncMissingLocalVisitReports,
+  unlinkLocalVisitReportPdf
+} from '../lib/reports/visit-report-service.js';
+
+function createDb() {
+  const localDb = new DatabaseSync(':memory:');
+  return {
+    async exec(sql) { localDb.exec(sql); },
+    prepare(sql) {
+      const stmt = localDb.prepare(sql);
+      return {
+        async get(...args) { return stmt.get(...args); },
+        async all(...args) { return stmt.all(...args); },
+        async run(...args) {
+          const r = stmt.run(...args);
+          return { changes: Number(r.changes || 0), lastInsertRowid: Number(r.lastInsertRowid || 0) };
+        }
+      };
+    }
+  };
+}
+
+function jsonRes(status, data) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
+test('kds-agent e waiter-agent retornam idle fora do horário ou sem reservas confirmadas', async () => {
+  const db = createDb();
+  const noonUtc = new Date('2026-12-22T15:00:00Z'); // 12:00 America/Asuncion
+  const nightUtc = new Date('2026-12-22T23:00:00Z'); // 20:00 America/Asuncion
+
+  const kdsNoon = await runKdsAgentJob({ db, now: noonUtc, fetchFn: async () => { throw new Error('no fetch'); } });
+  assert.equal(kdsNoon.action, 'idle');
+  assert.equal(kdsNoon.reason, 'outside_operating_hours');
+
+  const waiterNoon = await runWaiterAgentJob({ db, now: noonUtc, fetchFn: async () => { throw new Error('no fetch'); } });
+  assert.equal(waiterNoon.action, 'idle');
+  assert.equal(waiterNoon.reason, 'outside_operating_hours');
+
+  const kdsNightEmpty = await runKdsAgentJob({ db, now: nightUtc, fetchFn: async () => { throw new Error('no fetch'); } });
+  assert.equal(kdsNightEmpty.action, 'idle');
+  assert.equal(kdsNightEmpty.reason, 'no_confirmed_reservations');
+
+  const waiterNightEmpty = await runWaiterAgentJob({ db, now: nightUtc, fetchFn: async () => { throw new Error('no fetch'); } });
+  assert.equal(waiterNightEmpty.action, 'idle');
+  assert.equal(waiterNightEmpty.reason, 'no_confirmed_reservations');
+});
+
+test('kds-agent e waiter-agent executam ciclo completo (iniciar -> pronto -> passe -> a caminho -> atendido -> entregue -> limpeza)', async () => {
+  const db = createDb();
+  await db.exec(`
+    CREATE TABLE user_booking_visits (
+      id TEXT PRIMARY KEY, run_date TEXT, booking_index INTEGER, booking_type TEXT, status TEXT, phase TEXT,
+      restaurant_id TEXT, restaurant_slug TEXT, restaurant_name TEXT, reservation_id TEXT, table_id TEXT, table_code TEXT,
+      state_json TEXT, updated_at TEXT
+    );
+    CREATE TABLE waiters (id TEXT PRIMARY KEY, restaurant_id TEXT, name TEXT, code TEXT, active INTEGER DEFAULT 1);
+    CREATE TABLE waiter_shifts (id TEXT PRIMARY KEY, restaurant_id TEXT, waiter_id TEXT, shift_name TEXT, started_at TEXT, ended_at TEXT, worked_minutes INTEGER, notes TEXT);
+    CREATE TABLE waiter_calls (id TEXT PRIMARY KEY, restaurant_id TEXT, table_id TEXT, reservation_id TEXT, status TEXT, created_at TEXT, on_the_way_at TEXT, attended_at TEXT, waiter_id TEXT, waiter_name TEXT);
+    CREATE TABLE table_sessions (id TEXT PRIMARY KEY, restaurant_id TEXT, table_id TEXT, reservation_id TEXT, occupied_at TEXT, status TEXT, cleaning_started_at TEXT, cleaning_completed_at TEXT, updated_at TEXT);
+  `);
+
+  const t0 = new Date('2026-12-22T22:30:00Z'); // 19:30 America/Asuncion
+  await db.prepare(`INSERT INTO user_booking_visits (id, run_date, booking_index, booking_type, status, phase, restaurant_id, restaurant_slug, restaurant_name, reservation_id, table_id, table_code, state_json) VALUES ('v1','2026-12-22',1,'full_visit','active','checked_in_round_1','r1','casa-demo-01','Casa Demo 01','res1','t1','M01','{}')`).run();
+  await db.prepare(`INSERT INTO waiters (id, restaurant_id, name, code, active) VALUES ('w1','r1','Lucas Almeida','G01',1)`).run();
+  await db.prepare(`INSERT INTO waiter_calls (id, restaurant_id, table_id, reservation_id, status, created_at) VALUES ('wc1','r1','t1','res1','pending',?)`).run(t0.toISOString());
+
+  const orderState = { id: 'o1', origin: 'tablet', status: 'pending', estimated_prep_time_min: 10, kitchen_started_at: null, tasks: [{ id: 'tk1', status: 'queued', started_at: null, rework_count: 0 }] };
+  const callsLog = [];
+
+  const fetchFn = async (url, init = {}) => {
+    const path = new URL(url).pathname;
+    const body = init.body ? JSON.parse(init.body) : {};
+    callsLog.push({ method: init.method || 'GET', path, body });
+
+    if (path.endsWith('/kds/station-tasks')) {
+      return jsonRes(200, { tickets: orderState.status === 'delivered' ? [] : [orderState] });
+    }
+    if (path.endsWith('/kds/tasks/tk1/bump')) {
+      if (body.next_status === 'preparing') {
+        orderState.status = 'preparing';
+        orderState.kitchen_started_at = t0.toISOString();
+        orderState.tasks[0].status = 'preparing';
+        orderState.tasks[0].started_at = t0.toISOString();
+      } else {
+        orderState.tasks[0].status = 'station_ready';
+        orderState.status = 'ready';
+      }
+      return jsonRes(200, { ok: true });
+    }
+    if (path.endsWith('/kds/orders/o1/status')) {
+      orderState.status = body.status;
+      return jsonRes(200, { ok: true, status: body.status });
+    }
+    if (path.endsWith('/operational/waiter-calls/wc1/on-the-way')) {
+      await db.prepare('UPDATE waiter_calls SET on_the_way_at=?, waiter_id=?, waiter_name=? WHERE id=?').run(t0.toISOString(), body.waiter_id, body.waiter_name, 'wc1');
+      return jsonRes(200, { ok: true });
+    }
+    if (path.endsWith('/operational/waiter-calls/wc1/attend')) {
+      await db.prepare("UPDATE waiter_calls SET status='attended', attended_at=? WHERE id=?").run(new Date(t0.getTime() + 3 * 60000).toISOString(), 'wc1');
+      return jsonRes(200, { ok: true });
+    }
+    return jsonRes(200, { ok: true });
+  };
+
+  // Tick 1: inicia KDS + garçom atribui e marca "a caminho"
+  const kds1 = await runKdsAgentJob({ db, now: t0, fetchFn });
+  assert.equal(kds1.totalStarted, 1);
+  assert.equal(orderState.status, 'preparing');
+
+  const w1 = await runWaiterAgentJob({ db, now: t0, fetchFn });
+  assert.equal(w1.totalOnTheWay, 1);
+  assert.equal(w1.totalAttended, 0);
+
+  // Tick 2 (+6 min): KDS finaliza -> Passe ready; Garçom atende chamado e entrega na mesa
+  const t2 = new Date(t0.getTime() + 6 * 60000);
+  const kds2 = await runKdsAgentJob({ db, now: t2, fetchFn });
+  assert.equal(kds2.totalCompleted, 1);
+  assert.equal(orderState.status, 'ready');
+
+  const w2 = await runWaiterAgentJob({ db, now: t2, fetchFn });
+  assert.equal(w2.totalAttended, 1);
+  assert.equal(w2.totalDelivered, 1);
+  assert.equal(orderState.status, 'delivered');
+
+  const callRow = await db.prepare('SELECT status, on_the_way_at, attended_at, waiter_name FROM waiter_calls WHERE id=?').get('wc1');
+  assert.equal(callRow.status, 'attended');
+  assert.ok(callRow.on_the_way_at);
+  assert.ok(callRow.attended_at);
+  assert.equal(callRow.waiter_name, 'Lucas Almeida');
+});
+
+test('relatório em 6 etapas detecta erros críticos/alertas, gera PDF válido e sincroniza/exclui em pasta temporária', async () => {
+  const db = createDb();
+  await db.exec(`
+    CREATE TABLE restaurants (id TEXT PRIMARY KEY, name TEXT, slug TEXT, city TEXT, country_code TEXT, currency_code TEXT, timezone TEXT);
+    CREATE TABLE reservations (id TEXT PRIMARY KEY, restaurant_id TEXT, customer_name TEXT, customer_email TEXT, adults_count INTEGER, reservation_date TEXT, reservation_time TEXT, status TEXT, deposit_amount REAL, deposit_status TEXT);
+    CREATE TABLE table_orders (id TEXT PRIMARY KEY, restaurant_id TEXT, reservation_id TEXT, origin TEXT, status TEXT, estimated_prep_time_min INTEGER, kitchen_started_at TEXT, kitchen_ready_at TEXT, created_at TEXT, delivered_at TEXT, delivered_by TEXT);
+    CREATE TABLE table_order_items (id TEXT PRIMARY KEY, order_id TEXT, product_id TEXT, quantity INTEGER, unit_price REAL);
+    CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT, preparation_time_target_min INTEGER);
+    CREATE TABLE kds_station_tasks (id TEXT PRIMARY KEY, order_id TEXT, status TEXT, rework_count INTEGER, created_at TEXT);
+    CREATE TABLE kds_rework_logs (id TEXT PRIMARY KEY, order_item_id TEXT, reason TEXT, waste_occurred INTEGER, created_at TEXT);
+    CREATE TABLE waiter_calls (id TEXT PRIMARY KEY, restaurant_id TEXT, table_id TEXT, reservation_id TEXT, status TEXT, created_at TEXT, on_the_way_at TEXT, attended_at TEXT, waiter_name TEXT);
+    CREATE TABLE table_payments (id TEXT PRIMARY KEY, reservation_id TEXT, total_amount REAL, payers_count INTEGER, tip_amount REAL, created_at TEXT);
+    CREATE TABLE user_booking_fault_probes (id TEXT PRIMARY KEY, run_date TEXT, probe_key TEXT, restaurant_slug TEXT, expected_outcome TEXT, actual_http_status INTEGER, verdict TEXT, response_excerpt TEXT, created_at TEXT);
+  `);
+
+  await db.prepare("INSERT INTO restaurants VALUES ('r1','Casa Teste','casa-teste-demo-01','Assunção','PY','PYG','America/Asuncion')").run();
+  await db.prepare("INSERT INTO reservations VALUES ('res1','r1','João Silva','joao@example.com',2,'2026-12-22','20:00','completed',25000,'paid')").run();
+  await db.prepare("INSERT INTO products VALUES ('p1','Picanha',15)").run();
+  await db.prepare("INSERT INTO table_orders VALUES ('o1','r1','res1','tablet','ready',15,'2026-12-22T23:10:00Z','2026-12-22T23:45:00Z','2026-12-22T23:00:00Z',NULL,NULL)").run();
+  await db.prepare("INSERT INTO table_order_items VALUES ('oi1','o1','p1',1,100000)").run();
+  await db.prepare("INSERT INTO kds_station_tasks VALUES ('tk1','o1','station_ready',1,'2026-12-22T23:00:00Z')").run();
+  await db.prepare("INSERT INTO kds_rework_logs VALUES ('rw1','oi1','Ponto da carne',1,'2026-12-22T23:20:00Z')").run();
+  await db.prepare("INSERT INTO waiter_calls VALUES ('wc1','r1','t1','res1','pending','2026-12-22T23:15:00Z','2026-12-22T23:18:00Z',NULL,'Lucas Almeida')").run();
+  await db.prepare("INSERT INTO table_payments VALUES ('pay1','res1',100000,1,10000,'2026-12-23T00:00:00Z')").run();
+  await db.prepare("INSERT INTO user_booking_fault_probes VALUES ('pr1','2026-12-22','double_booking_same_table','casa-teste-demo-01','blocked_409',201,'bug_exposed','{}','2026-12-22T23:00:00Z')").run();
+
+  const visit = {
+    id: 'visit-crit-1',
+    run_date: '2026-12-22',
+    booking_index: 1,
+    booking_type: 'full_visit',
+    status: 'completed',
+    phase: 'completed',
+    user_email: 'joao@example.com',
+    restaurant_id: 'r1',
+    restaurant_slug: 'casa-teste-demo-01',
+    restaurant_name: 'Casa Teste',
+    reservation_id: 'res1',
+    table_id: 't1',
+    table_code: 'M01',
+    planned_dishes: 1,
+    planned_drinks: 0,
+    ordered_dishes: 1,
+    ordered_drinks: 0,
+    started_at: '2026-12-22T22:30:00Z',
+    completed_at: '2026-12-23T00:00:00Z',
+    state_json: JSON.stringify({
+      waiterName: 'Lucas Almeida',
+      depositAmount: 25000,
+      checkoutSummary: { total_amount: 100000, deposit_paid_amount: 25000, currency_code: 'PYG' },
+      paymentId: 'pay1',
+      apiTelemetry: { totalRequests: 10, failedRequests: 1, slowRequests: 0, maxLatencyMs: 320, anomalies: [{ method: 'POST', path: '/api/x', status: 500, ok: false, durationMs: 320 }] }
+    })
+  };
+
+  assert.equal(toPdfSafeText('₲ 100.000 → ✓'), 'PYG  100.000 -> [OK]');
+
+  const diag = await buildVisitDiagnosticReport(db, { visit, dateKey: '2026-12-22' });
+  assert.equal(diag.overallSeverity, 'CRITICO');
+  const codes = new Set(diag.findings.map(f => f.code));
+  assert.ok(codes.has('waiter_stuck_on_the_way'));
+  assert.ok(codes.has('order_left_at_expo'));
+  assert.ok(codes.has('dish_prep_late'));
+  assert.ok(codes.has('kds_rework_detected'));
+  assert.ok(codes.has('api_errors_detected'));
+  assert.ok(codes.has('probe_double_booking_same_table'));
+
+  const pdfBuf = await renderVisitReportPdfBuffer(diag);
+  assert.ok(pdfBuf.length > 1000);
+  assert.equal(pdfBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+
+  const tmpDir = mkdtempSync(join(tmpdir(), 'visit-reports-test-'));
+  try {
+    const saved = await generateAndPersistVisitReport(db, { visit, dateKey: '2026-12-22', reportsDir: tmpDir, writeLocalPdf: true });
+    assert.ok(existsSync(saved.localFilePath));
+    assert.equal(unlinkLocalVisitReportPdf(saved.fileName, saved.localFilePath, { reportsDir: tmpDir }), true);
+    assert.equal(existsSync(saved.localFilePath), false);
+
+    const synced = await syncMissingLocalVisitReports(db, { reportsDir: tmpDir });
+    assert.equal(synced.written, 1);
+    assert.ok(existsSync(join(tmpDir, saved.fileName)));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('vercel.json configura kds-agent e waiter-agent a cada 3 min entre 19:00 e 23:59 e includeFiles de reports', () => {
+  const vercelConfig = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'));
+  assert.equal(vercelConfig.functions['api/schedules/user-booking.js'].includeFiles, '{db-adapter.js,lib/agents/**,lib/reports/**}');
+  assert.deepEqual(vercelConfig.schedules['kds-agent'], {
+    schedule: '*/3 19-23 * * *',
+    timezone: 'America/Asuncion',
+    function: 'api/schedules/kds-agent'
+  });
+  assert.deepEqual(vercelConfig.schedules['waiter-agent'], {
+    schedule: '*/3 19-23 * * *',
+    timezone: 'America/Asuncion',
+    function: 'api/schedules/waiter-agent'
+  });
+});
+
+function createMockReq(method, url, bodyObj = null, headers = {}) {
+  const payload = bodyObj !== null ? JSON.stringify(bodyObj) : '';
+  const stream = Readable.from(payload ? [Buffer.from(payload)] : []);
+  stream.method = method;
+  stream.url = url;
+  stream.headers = { host: 'localhost:3000', ...headers };
+  stream.socket = { remoteAddress: '127.0.0.1' };
+  return stream;
+}
+
+function createMockRes() {
+  const out = { status: 200, headers: {}, body: Buffer.alloc(0) };
+  const chunks = [];
+  return {
+    headersSent: false,
+    writeHead(status, headers = {}) {
+      out.status = status;
+      out.headers = { ...out.headers, ...headers };
+      this.headersSent = true;
+    },
+    end(data = '') {
+      if (data) chunks.push(Buffer.isBuffer(data) ? data : Buffer.from(String(data)));
+      out.body = Buffer.concat(chunks);
+      out.text = out.body.toString('utf8');
+      try { out.json = JSON.parse(out.text); } catch { out.json = null; }
+    },
+    out
+  };
+}
+
+async function callServerApi(method, url, bodyObj = null, headers = {}) {
+  const req = createMockReq(method, url, bodyObj, headers);
+  const res = createMockRes();
+  await handleRequest(req, res);
+  return res.out;
+}
+
+function cookieHeaderFrom(resOut) {
+  const setCookie = resOut.headers['Set-Cookie'] || resOut.headers['set-cookie'];
+  return setCookie ? String(setCookie).split(';')[0] : '';
+}
+
+test('HTTP /relatorios-visitas.html e /api/admin/visit-reports aplicam RBAC Master, ordenação, PDF e exclusão', async () => {
+  await callServerApi('GET', '/api/health');
+
+  // 1. Página HTML dedicada existe e exige papel Master
+  const pageRes = await callServerApi('GET', '/relatorios-visitas.html');
+  assert.equal(pageRes.status, 200);
+  assert.ok(pageRes.text.includes('data-required-role="master"'));
+
+  // 2. Sem autenticação -> 401
+  const unauthRes = await callServerApi('GET', '/api/admin/visit-reports');
+  assert.equal(unauthRes.status, 401);
+
+  const dbPath = fileURLToPath(new URL('../data/booking-restaurantes.sqlite', import.meta.url));
+  const db = new DatabaseSync(dbPath);
+  const uid = randomUUID().slice(0, 8);
+  const regularEmail = `cust-vr-${uid}@test.local`;
+  const masterEmail = `master-vr-${uid}@test.local`;
+  const oldReportId = `vr-old-${uid}`;
+  const newReportId = `vr-new-${uid}`;
+
+  try {
+    // 3. Cliente comum -> 403
+    const regUser = await callServerApi('POST', '/api/customer/auth/register', {
+      first_name: 'Cliente',
+      last_name: 'Comum',
+      email: regularEmail,
+      password: 'Password123',
+      lgpd_accepted: true
+    });
+    assert.equal(regUser.status, 201);
+    const userCookie = cookieHeaderFrom(regUser);
+    const forbiddenRes = await callServerApi('GET', '/api/admin/visit-reports', null, { Cookie: userCookie });
+    assert.equal(forbiddenRes.status, 403);
+
+    // 4. Master temporário -> 200
+    const regMaster = await callServerApi('POST', '/api/customer/auth/register', {
+      first_name: 'Admin',
+      last_name: 'Master',
+      email: masterEmail,
+      password: 'MasterPassword123',
+      lgpd_accepted: true
+    });
+    assert.equal(regMaster.status, 201);
+    db.prepare("UPDATE users SET role_global='platform_admin' WHERE lower(email)=?").run(masterEmail);
+    const masterCookie = cookieHeaderFrom(regMaster);
+
+    const makePayload = (id, name, sev, date, createdAt) => ({
+      generatedAt: createdAt,
+      runDate: date,
+      visitId: `v-${id}`,
+      bookingIndex: 1,
+      bookingType: 'full_visit',
+      visitOutcome: 'completed',
+      visitPhase: 'completed',
+      overallSeverity: sev,
+      errorsCount: sev === 'CRITICO' ? 1 : 0,
+      warningsCount: 0,
+      fileName: `${date}_${id}_visita-1_${sev}.pdf`,
+      restaurant: { id: 'r1', slug: id, name, city: 'Assunção', currencyCode: 'PYG' },
+      customer: { name: 'Teste', email: regularEmail, tableCode: 'M01', waiterName: 'Lucas' },
+      financial: { currencyCode: 'PYG', expectedItemsTotal: 100000, summaryTotal: 100000, depositPaid: 0, netExpected: 100000, tipAmount: 10000, paidTotal: 100000, payersCount: 1, visitDurationMin: 90, cleaningMin: 5 },
+      slas: { waiterAckMin: 6, waiterAttendMin: 10, kdsQueueMin: 8, dishToleranceMin: 8, apiSlowMs: 2000 },
+      findings: [],
+      recommendations: [{ priority: 'BAIXA', stage: 'Geral', action: 'OK' }],
+      stages: {
+        stage1: { title: 'Etapa 1 - Reserva, Sinal e Pré-chegada', items: [{ label: 'Status', value: 'completed' }] },
+        stage2: { title: 'Etapa 2 - Check-in, Salão e Garçom', waiterName: 'Lucas', shiftStatus: 'Encerrado', switchedTable: false, cleaningMin: 5, calls: [] },
+        stage3: { title: 'Etapa 3 - Cozinha e KDS (Pedidos e Tempos)', plannedDishes: 1, plannedDrinks: 0, orderedDishes: 1, orderedDrinks: 0, drinksFallbackUsed: false, orders: [] },
+        stage4: { title: 'Etapa 4 - Conta, Pagamento e Conferência Financeira', currencyCode: 'PYG', expectedItemsTotal: 100000, summaryTotal: 100000, depositPaid: 0, netExpected: 100000, tipAmount: 10000, paidTotal: 100000, payersCount: 1, visitDurationMin: 90 },
+        stage5: { title: 'Etapa 5 - Auditoria Técnica, API, Segurança e BI', apiTelemetry: { totalRequests: 5, failedRequests: 0, slowRequests: 0, maxLatencyMs: 50, anomalies: [] }, probes: [], bi: {} },
+        stage6: { title: 'Etapa 6 - Ações Recomendadas', recommendations: [{ priority: 'BAIXA', stage: 'Geral', action: 'OK' }] }
+      }
+    });
+
+    const pOld = makePayload(oldReportId, 'Antigo Rest', 'OK', '2026-12-20', '2026-12-20T22:00:00Z');
+    const pNew = makePayload(newReportId, 'Novo Rest', 'CRITICO', '2026-12-22', '2026-12-22T22:00:00Z');
+
+    const ins = db.prepare(`
+      INSERT INTO user_booking_visit_reports (
+        id, visit_id, run_date, booking_index, booking_type, restaurant_id, restaurant_slug, restaurant_name,
+        customer_name, customer_email, table_code, waiter_name, visit_outcome, overall_severity,
+        errors_count, warnings_count, total_amount, currency_code, file_name, local_file_path, report_json, created_at
+      ) VALUES (?, ?, ?, 1, 'full_visit', 'r1', ?, ?, 'Teste', ?, 'M01', 'Lucas', 'completed', ?, ?, 0, 100000, 'PYG', ?, NULL, ?, ?)
+    `);
+    ins.run(oldReportId, `v-${oldReportId}`, '2026-12-20', oldReportId, 'Antigo Rest', regularEmail, 'OK', 0, pOld.fileName, JSON.stringify(pOld), '2026-12-20T22:00:00Z');
+    ins.run(newReportId, `v-${newReportId}`, '2026-12-22', newReportId, 'Novo Rest', regularEmail, 'CRITICO', 1, pNew.fileName, JSON.stringify(pNew), '2026-12-22T22:00:00Z');
+
+    // Ordenação: mais recente primeiro
+    const listRes = await callServerApi('GET', '/api/admin/visit-reports', null, { Cookie: masterCookie });
+    assert.equal(listRes.status, 200);
+    const ids = listRes.json.reports.map(r => r.id);
+    assert.ok(ids.includes(oldReportId) && ids.includes(newReportId));
+    assert.ok(ids.indexOf(newReportId) < ids.indexOf(oldReportId), 'Relatório mais recente deve vir antes do mais antigo');
+
+    // Download PDF
+    const pdfRes = await callServerApi('GET', `/api/admin/visit-reports/${newReportId}/pdf`, null, { Cookie: masterCookie });
+    assert.equal(pdfRes.status, 200);
+    assert.equal(pdfRes.headers['Content-Type'], 'application/pdf');
+    assert.equal(pdfRes.body.subarray(0, 5).toString('ascii'), '%PDF-');
+
+    // Delete individual
+    const delRes = await callServerApi('DELETE', `/api/admin/visit-reports/${newReportId}`, null, { Cookie: masterCookie });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.json.ok, true);
+    const afterDel = db.prepare('SELECT id FROM user_booking_visit_reports WHERE id=?').get(newReportId);
+    assert.equal(afterDel, undefined);
+  } finally {
+    db.prepare('DELETE FROM user_booking_visit_reports WHERE id IN (?, ?)').run(oldReportId, newReportId);
+    const users = db.prepare('SELECT id FROM users WHERE lower(email) IN (?, ?)').all(regularEmail, masterEmail);
+    for (const u of users) {
+      try { db.prepare('DELETE FROM user_sessions WHERE user_id=?').run(u.id); } catch {}
+      try { db.prepare('DELETE FROM customer_profiles WHERE user_id=?').run(u.id); } catch {}
+      try { db.prepare('DELETE FROM users WHERE id=?').run(u.id); } catch {}
+    }
+  }
+});
