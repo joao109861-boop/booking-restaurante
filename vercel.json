@@ -28,6 +28,24 @@
     },
     "api/schedules/user-booking.js": {
       "maxDuration": 60,
+      "includeFiles": "{db-adapter.js,lib/agents/**,lib/reports/**}",
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
+    },
+    "api/schedules/kds-agent.js": {
+      "maxDuration": 60,
+      "includeFiles": "{db-adapter.js,lib/agents/**}",
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
+    },
+    "api/schedules/waiter-agent.js": {
+      "maxDuration": 60,
       "includeFiles": "{db-adapter.js,lib/agents/**}",
       "experimentalTriggers": [
         {
@@ -51,6 +69,16 @@
       "schedule": "*/15 * * * *",
       "timezone": "America/Asuncion",
       "function": "api/schedules/user-booking"
+    },
+    "kds-agent": {
+      "schedule": "*/3 19-23 * * *",
+      "timezone": "America/Asuncion",
+      "function": "api/schedules/kds-agent"
+    },
+    "waiter-agent": {
+      "schedule": "*/3 19-23 * * *",
+      "timezone": "America/Asuncion",
+      "function": "api/schedules/waiter-agent"
     }
   },
   "routes": [
