@@ -14,6 +14,7 @@ export const POST = handleSchedule(async (metadata) => {
       now: scheduledDate,
       dateKey,
       executionId,
+      attendDelayMin: 0,
       timeoutMs: 12000
     });
 
