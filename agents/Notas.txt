@@ -1,0 +1,40 @@
+1. daily-restaurant-agent — Criador Diário de Restaurantes Demo
+Arquivos: daily-restaurant-agent.js (CLI) · daily-restaurant-job.js (núcleo) · daily-restaurant.js (schedule)
+Agendamento: todo dia às 08:00 (0 8 * * *).
+O que faz: popula o catálogo cadastrando 1 restaurante fictício completo por dia, até o limite de 30 restaurantes definidos em restaurant-catalog.js (distribuídos entre Assunção, Paraguai e Brasil, com moeda PYG/BRL e fuso correspondentes).
+Principais ações:
+Cria o restaurante (published), endereço, coordenadas, culinárias e horários de funcionamento.
+Cria áreas de atendimento (salão, varanda/terraço, lounge/jardim) e de 4 a 6 mesas com posições no mapa (layout_x/layout_y), capacidades e atributos (PCD, climatizado, aquecido, junção).
+Gera 5 garçons fictícios (G01–G05, comissão padrão de 2%).
+Monta o cardápio completo (categorias, pratos, tempo de preparo, ingredientes, receitas e grupos de opções).
+Busca fotos livres de direitos (Pexels, Unsplash, Openverse e Wikimedia Commons via free-image-search.js) para galeria, planta e produtos.
+Controla idempotência na tabela automation_runs e faz auto-reparo de restaurantes demo antigos sem layout de mesas ou sem garçons (também acionável via --repair-demo-tables e --repair-demo-waiters).
+
+2. daily-restaurant-booking — Cadastrador Diário de Clientes
+Arquivos: daily-restaurant-booking.js (CLI) · daily-restaurant-booking-job.js (núcleo) · daily-restaurant-booking.js (schedule)
+Agendamento: todo dia às 19:00 (0 19 * * *).
+O que faz: cria contas fictícias de clientes usando o fluxo público real da aplicação, formando o pool de usuários que o 3º agente utiliza para fazer reservas.
+Principais ações:
+Valida acesso à entrada pública (GET /principal.html).
+Gera nomes brasileiros aleatórios com e-mail único (@example.com), senha padrão (xxxxxxxx) e aceite de LGPD/marketing.
+Registra 1 cliente por dia via POST /api/customer/auth/register, até a cota padrão de 20 clientes (ajustáveis por --count= e --max-users=).
+Persiste os usuários criados e garante idempotência diária na tabela booking_agent_users.
+
+3. user-booking — Simulador de Jantares, Alimentador de BI e Auditor de Falhas
+Arquivos: user-booking.js (CLI) · user-booking-job.js (núcleo) · user-booking.js (schedule)
+Agendamento: a cada 15 minutos (*/15 * * * *).
+O que faz: funciona como uma máquina de estados persistente (user_booking_visits) que pega clientes do pool do Agente 2 e simula jornadas completas de jantar em restaurantes publicados, ao mesmo tempo em que gera dados de BI/Analytics e testa regras de negócio e segurança.
+Principais ações:
+Janela de disparo (19:30–22:00): inicia um lote diário com 3 visitas completas simultâneas em restaurantes diferentes + 1 reserva de teste de no-show (no_show_test).
+Jornada realista de 90 min (avança de 15 em 15 min):
+on_the_way (0 min): login, favoritos/endereço/modo viagem, consulta de disponibilidade, criação de reserva com prato antecipado, recurso especial e convidado pré-autorizado, pagamento do sinal de 30% (na visita #1 testa recusa → aprovação), clique em "Estou a caminho" e início do preparo no KDS.
+checked_in_round_1 (+15 min): check-in via QR/token da mesa e 1ª rodada de pedidos no tablet.
+round_2_service (+30 min): entrega do prato antecipado no KDS, troca de mesa (visita #2), 2ª rodada de pedidos e chamado de garçom.
+round_3_service (+45 min): atendimento do chamado pelo garçom, entrega da 1ª rodada no KDS e 3ª rodada de pedidos.
+dining_pause (+60 min): entrega da 2ª rodada e intervalo de refeição.
+bill_requested (+75 min): entrega da 3ª rodada, pedido da conta e conferência do checkout-summary.
+completed (+90 min): pagamento com gorjeta de 10% (incluindo divisão de conta em 2 pagadores PIX + Cartão na visita #1), registro do tempo de limpeza da mesa e fechamento do turno do garçom.
+Geração de métricas de BI: envia eventos do funil digital (busca, filtros, visualizações, carrinho) + 3 a 5 sessões apenas de navegação (browse-only), vincula garçom e turno (waiter_shifts) e preenche manual_unit_cost em pratos de restaurantes demo para cálculo de CMV/margem.
+Auditoria automatizada (user_booking_fault_probes): roda 12 sondas de falha/segurança (ex.: on-the-way antes do sinal, double-booking na mesma mesa, data no passado, acima da capacidade, recurso inválido, endpoints sem autenticação, liberação automática de no-show, vazamento de pedidos no pós-checkout, adulteração de preço para 0.01 e pagamento insuficiente em mesa livre), registrando se o sistema bloqueou corretamente (expected_blocked) ou expôs algum bug (bug_exposed).
+
+

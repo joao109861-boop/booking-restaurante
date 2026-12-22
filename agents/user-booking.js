@@ -24,6 +24,8 @@ function parseCliArgs(argv) {
     force: args.has('--force'),
     advanceNow: args.has('--advance-now'),
     completeNow: args.has('--complete-now'),
+    simulateFaults: args.has('--simulate-faults'),
+    standaloneCustomer: args.has('--standalone-customer'),
     runProbes: !args.has('--no-probes'),
     includeNoShow: !args.has('--no-show=false')
   };
