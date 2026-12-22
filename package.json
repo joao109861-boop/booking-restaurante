@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
-    "test": "node --test --test-concurrency=1"
+    "test": "node --test --test-concurrency=1",
+    "reports:visits": "node agents/sync-visit-reports.js",
+    "agent:kds": "node agents/kds-agent.js",
+    "agent:waiter": "node agents/waiter-agent.js"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
@@ -16,6 +19,7 @@
     "@vercel/schedules": "^0.0.4",
     "ai": "^7.1.5",
     "dotenv": "^18.0.10",
+    "pdfkit": "^0.21.0",
     "web-push": "^3.6.7",
     "zod": "^4.6.7"
   }

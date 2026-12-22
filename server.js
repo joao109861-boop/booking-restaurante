@@ -29,6 +29,8 @@ import {
 } from './lib/analytics/sessions.js';
 import { getRealPulseOperationalData } from './lib/analytics/modules/overview.js';
 import { calibrateOrderItemPrepTime, calibrateOrderPrepTimes } from './lib/prep-time-calibration.js';
+import { ensureVisitReportsTable, unlinkLocalVisitReportPdf } from './lib/reports/visit-report-service.js';
+import { renderVisitReportPdfBuffer } from './lib/reports/visit-report-pdf.js';
 import { initCustomerSchema } from './lib/customers/schema.js';
 import { handleCustomerRequest } from './lib/customers/router.js';
 import {
@@ -4454,14 +4456,104 @@ async function generateUniqueRestaurantSlug(name) {
     });
   }
 
+  // --- RELATÓRIOS DE VISITAS (EXCLUSIVO MASTER) ---
+  if (u.pathname === '/api/admin/visit-reports' && req.method === 'GET') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    if (!acc.is_master) return json(res, 403, { error: 'Acesso exclusivo do usuário Master.' });
+
+    await ensureVisitReportsTable(db);
+    const rows = await db.prepare(`
+      SELECT id, visit_id, run_date, booking_index, booking_type,
+             restaurant_id, restaurant_slug, restaurant_name,
+             customer_name, customer_email, reservation_id, table_code, waiter_name,
+             visit_outcome, overall_severity, errors_count, warnings_count,
+             total_amount, currency_code, file_name, local_file_path, created_at
+      FROM user_booking_visit_reports
+      ORDER BY created_at DESC, id DESC
+    `).all();
+    return json(res, 200, { reports: rows });
+  }
+
+  const visitReportPdfMatch = u.pathname.match(/^\/api\/admin\/visit-reports\/([\w-]+)\/pdf$/);
+  if (visitReportPdfMatch && req.method === 'GET') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    if (!acc.is_master) return json(res, 403, { error: 'Acesso exclusivo do usuário Master.' });
+
+    await ensureVisitReportsTable(db);
+    const row = await db.prepare('SELECT id, file_name, report_json FROM user_booking_visit_reports WHERE id=?').get(visitReportPdfMatch[1]);
+    if (!row) return json(res, 404, { error: 'Relatório não encontrado.' });
+
+    const parsed = JSON.parse(row.report_json);
+    const pdfBuffer = await renderVisitReportPdfBuffer(parsed);
+    const safeName = String(row.file_name || `relatorio-${row.id}.pdf`).replace(/[^\w.-]/g, '_');
+    res.writeHead(200, {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="${safeName}"`,
+      'Content-Length': String(pdfBuffer.length),
+      'Cache-Control': 'no-store'
+    });
+    res.end(pdfBuffer);
+    return;
+  }
+
+  const visitReportDeleteMatch = u.pathname.match(/^\/api\/admin\/visit-reports\/([\w-]+)$/);
+  if (visitReportDeleteMatch && req.method === 'DELETE') {
+    const acc = await getAuthenticatedAccount(db, req);
+    if (!acc) return json(res, 401, { error: 'Autenticação necessária.' });
+    if (!acc.is_master) return json(res, 403, { error: 'Acesso exclusivo do usuário Master.' });
+
+    await ensureVisitReportsTable(db);
+    const reportId = visitReportDeleteMatch[1];
+    const row = await db.prepare('SELECT id, file_name, local_file_path FROM user_booking_visit_reports WHERE id=?').get(reportId);
+    if (!row) return json(res, 404, { error: 'Relatório não encontrado.' });
+
+    await db.prepare('DELETE FROM user_booking_visit_reports WHERE id=?').run(reportId);
+    const localFileRemoved = unlinkLocalVisitReportPdf(row.file_name, row.local_file_path);
+    return json(res, 200, { ok: true, deleted_id: reportId, local_file_removed: localFileRemoved });
+  }
+
+  const onTheWayWaiterCallMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/waiter-calls\/([\w-]+)\/on-the-way$/);
+  if (onTheWayWaiterCallMatch && req.method === 'POST') {
+    const restId = onTheWayWaiterCallMatch[1];
+    const callId = onTheWayWaiterCallMatch[2];
+    const d = await body(req).catch(() => ({}));
+    const call = await db.prepare('SELECT * FROM waiter_calls WHERE id=? AND restaurant_id=?').get(callId, restId);
+    if (!call) return json(res, 404, { error: 'Chamado não encontrado.' });
+
+    const waiterId = d?.waiter_id ? String(d.waiter_id).trim() : null;
+    const waiterName = d?.waiter_name ? String(d.waiter_name).trim() : null;
+    await db.prepare(`
+      UPDATE waiter_calls
+      SET on_the_way_at = COALESCE(on_the_way_at, CURRENT_TIMESTAMP),
+          waiter_id = COALESCE(?, waiter_id),
+          waiter_name = COALESCE(?, waiter_name)
+      WHERE id = ? AND restaurant_id = ?
+    `).run(waiterId, waiterName, callId, restId);
+    await recordOperationalEvent(db, { event_type: 'waiter_on_the_way', restaurant_id: restId, table_id: call.table_id, reservation_id: call.reservation_id || null });
+    return json(res, 200, { ok: true, status: call.status, on_the_way: true, message: 'Garçom sinalizado a caminho da mesa!' });
+  }
+
   const attendWaiterCallMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/waiter-calls\/([\w-]+)\/attend$/);
   if (attendWaiterCallMatch && req.method === 'POST') {
     const restId = attendWaiterCallMatch[1];
     const callId = attendWaiterCallMatch[2];
+    const d = await body(req).catch(() => ({}));
     const call = await db.prepare('SELECT * FROM waiter_calls WHERE id=? AND restaurant_id=?').get(callId, restId);
     if (!call) return json(res, 404, { error: 'Chamado não encontrado.' });
 
-    await db.prepare("UPDATE waiter_calls SET status='attended', attended_at=CURRENT_TIMESTAMP WHERE id=?").run(callId);
+    const waiterId = d?.waiter_id ? String(d.waiter_id).trim() : null;
+    const waiterName = d?.waiter_name ? String(d.waiter_name).trim() : null;
+    await db.prepare(`
+      UPDATE waiter_calls
+      SET status='attended',
+          on_the_way_at=COALESCE(on_the_way_at, CURRENT_TIMESTAMP),
+          attended_at=CURRENT_TIMESTAMP,
+          waiter_id=COALESCE(?, waiter_id),
+          waiter_name=COALESCE(?, waiter_name)
+      WHERE id=?
+    `).run(waiterId, waiterName, callId);
     await recordOperationalEvent(db, { event_type: 'waiter_call_answered', restaurant_id: restId, table_id: call.table_id, reservation_id: call.reservation_id || null });
     return json(res, 200, { ok: true, message: 'Chamado atendido com sucesso!' });
   }
@@ -5138,8 +5230,21 @@ async function generateUniqueRestaurantSlug(name) {
     }
     const extraSet = newStatus === 'ready'
       ? ', kitchen_ready_at=CURRENT_TIMESTAMP, kitchen_started_at=COALESCE(kitchen_started_at, CURRENT_TIMESTAMP)'
-      : (newStatus === 'preparing' ? ', kitchen_started_at=COALESCE(kitchen_started_at, CURRENT_TIMESTAMP), kitchen_ready_at=NULL' : '');
-    await db.prepare(`UPDATE table_orders SET status=?, updated_at=CURRENT_TIMESTAMP ${extraSet} WHERE id=? AND restaurant_id=?`).run(newStatus, orderId, restId);
+      : (newStatus === 'preparing'
+        ? ', kitchen_started_at=COALESCE(kitchen_started_at, CURRENT_TIMESTAMP), kitchen_ready_at=NULL'
+        : (newStatus === 'delivered'
+          ? ', delivered_at=COALESCE(delivered_at, CURRENT_TIMESTAMP), delivered_by=COALESCE(?, delivered_by)'
+          : ''));
+    if (newStatus === 'delivered') {
+      const deliveredBy = (d.delivered_by || d.responsible_name || '').trim() || null;
+      await db.prepare(`UPDATE table_orders SET status=?, updated_at=CURRENT_TIMESTAMP ${extraSet} WHERE id=? AND restaurant_id=?`).run(newStatus, deliveredBy, orderId, restId);
+      await db.prepare(`
+        INSERT INTO kds_events (id, restaurant_id, order_id, event_type, new_state, responsible_name, reason)
+        VALUES (?, ?, ?, 'order_delivered_to_table', 'delivered', ?, 'Pedido entregue na mesa')
+      `).run(randomUUID(), restId, orderId, deliveredBy || 'Garçom');
+    } else {
+      await db.prepare(`UPDATE table_orders SET status=?, updated_at=CURRENT_TIMESTAMP ${extraSet} WHERE id=? AND restaurant_id=?`).run(newStatus, orderId, restId);
+    }
 
     if (newStatus === 'preparing') {
       await db.prepare("UPDATE kds_station_tasks SET status='preparing', started_at=COALESCE(started_at, CURRENT_TIMESTAMP), ready_at=NULL, updated_at=CURRENT_TIMESTAMP WHERE order_id=? AND restaurant_id=? AND status='queued'").run(orderId, restId);
@@ -5721,6 +5826,12 @@ await addColumnIfMissingOn('restaurant_pulse_settings', 'no_show_grace_on_the_wa
 await addColumnIfMissingOn('restaurant_pulse_settings', 'no_show_grace_deposit_paid_min', 'INTEGER NOT NULL DEFAULT 60');
 await addColumnIfMissingOn('restaurant_pulse_settings', 'no_show_warning_lead_min', 'INTEGER NOT NULL DEFAULT 5');
 await addColumnIfMissingOn('reservations', 'grace_extension_min', 'INTEGER NOT NULL DEFAULT 0');
+await addColumnIfMissingOn('waiter_calls', 'on_the_way_at', 'TEXT');
+await addColumnIfMissingOn('waiter_calls', 'waiter_id', 'TEXT');
+await addColumnIfMissingOn('waiter_calls', 'waiter_name', 'TEXT');
+await addColumnIfMissingOn('table_orders', 'delivered_at', 'TEXT');
+await addColumnIfMissingOn('table_orders', 'delivered_by', 'TEXT');
+await ensureVisitReportsTable(db);
 
 const legacyIngredientCategories=await db.prepare(`SELECT DISTINCT i.restaurant_id,i.category_id,COALESCE(c.name,'Sem categoria') AS name FROM ingredients i LEFT JOIN ingredient_categories c ON c.id=i.category_id WHERE i.restaurant_category_id IS NULL`).all();
 for (const item of legacyIngredientCategories) {
