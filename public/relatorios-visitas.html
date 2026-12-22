@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0F2A26">
+  <title>Relatórios de Visitas (Master) — Booking Restaurantes</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/customer-auth.css">
+  <link rel="stylesheet" href="/relatorios-visitas.css">
+  <link rel="stylesheet" href="/components/site-footer.css">
+</head>
+<body class="visit-reports-page" data-required-role="master">
+  <header class="topbar">
+    <a class="brand" href="/principal.html">
+      <span class="brand-mark">⌖</span>
+      <span>Booking <small>MASTER · RELATÓRIOS</small></span>
+    </a>
+    <div class="topbar-actions vr-topbar-actions">
+      <a class="button secondary small" href="/central-telas.html">← Central de Telas</a>
+    </div>
+  </header>
+
+  <main class="vr-main">
+    <div id="vrNotice" role="status" aria-live="polite"></div>
+
+    <section class="vr-hero">
+      <div>
+        <p class="eyebrow">AUDITORIA DE VISITAS SIMULADAS · ÁREA MASTER</p>
+        <h1>Relatórios de Visitas (PDF)</h1>
+        <p class="help">Lista ordenada da data mais atual para a mais antiga com os diagnósticos em 6 etapas das visitas realizadas pelo agente <code>user-booking</code>.</p>
+      </div>
+      <div class="vr-hero-actions">
+        <button type="button" id="vrRefreshBtn" class="button secondary small">↻ Atualizar</button>
+      </div>
+    </section>
+
+    <section class="vr-list" id="vrReportsList" aria-live="polite">
+      <div class="vr-empty">Carregando relatórios de visitas...</div>
+    </section>
+  </main>
+
+  <footer id="siteFooter" class="site-footer" aria-label="Rodapé institucional"></footer>
+
+  <script src="/customer-auth.js"></script>
+  <script src="/components/role-guard.js"></script>
+  <script src="/components/site-footer.js" defer></script>
+  <script src="/relatorios-visitas.js" type="module"></script>
+</body>
+</html>
