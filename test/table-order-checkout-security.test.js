@@ -192,6 +192,40 @@ test('segurança de pedidos e checkout: tampered_order_price, underpaid_checkout
     assert.deepEqual(summaryAfterPay.json.items, []);
     assert.equal(summaryAfterPay.json.total_amount, 0);
     assert.equal(summaryAfterPay.json.net_total_amount, 0);
+
+    // --- 4. Liberação manual pela Recepção (regressão: activeSess/paymentId is not defined) ---
+    db.prepare("UPDATE restaurant_tables SET current_status='occupied', current_reservation_id=NULL WHERE id=?").run(tableId);
+    const walkInOrd = await callApi('POST', `/api/public/tables/${qrToken}/orders`, {
+      origin: 'tablet',
+      items: [{ product_id: prodId, quantity: 1, unit_price: 85000 }]
+    });
+    assert.equal(walkInOrd.status, 201);
+
+    const releaseRes = await callApi('POST', `/api/restaurants/${restId}/operational/tables/${tableId}/release`);
+    assert.equal(releaseRes.status, 200, `Release falhou: ${releaseRes.rawBody}`);
+
+    const tableAfterRelease = db.prepare('SELECT current_status, current_reservation_id FROM restaurant_tables WHERE id=?').get(tableId);
+    assert.equal(tableAfterRelease.current_status, 'available');
+    assert.equal(tableAfterRelease.current_reservation_id, null);
+
+    const openSessionsAfterRelease = db.prepare("SELECT COUNT(*) AS cnt FROM table_sessions WHERE restaurant_id=? AND table_id=? AND status IN ('open','bill_requested','paid','cleaning')").get(restId, tableId);
+    assert.equal(Number(openSessionsAfterRelease.cnt), 0);
+
+    const unpaidAfterRelease = db.prepare('SELECT COUNT(*) AS cnt FROM table_orders WHERE restaurant_id=? AND paid_at IS NULL').get(restId);
+    assert.equal(Number(unpaidAfterRelease.cnt), 0);
+
+    const summaryAfterRelease = await callApi('GET', `/api/public/tables/${qrToken}/checkout-summary`);
+    assert.equal(summaryAfterRelease.status, 200);
+    assert.equal(summaryAfterRelease.json.total_amount, 0);
+    assert.deepEqual(summaryAfterRelease.json.items, []);
+
+    // --- 5. Pulse operacional não conta walk-in sem reserva como mesa reservada ---
+    db.prepare("UPDATE restaurant_tables SET current_status='occupied', current_reservation_id=NULL WHERE id=?").run(tableId);
+    const pulseRes = await callApi('GET', `/api/restaurants/${restId}/pulse/operational?period=today`);
+    assert.equal(pulseRes.status, 200);
+    assert.equal(pulseRes.json.kpis.mesas_ocupadas, 1);
+    assert.equal(pulseRes.json.kpis.mesas_reservadas, 0);
+    assert.equal(pulseRes.json.kpis.iod_projetado, 0);
   } finally {
     db.prepare('DELETE FROM restaurants WHERE id=? OR slug=?').run(restId, slug);
     db.close();
