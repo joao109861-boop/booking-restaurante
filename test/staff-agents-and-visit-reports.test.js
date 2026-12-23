@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { handleRequest } from '../server.js';
 import { runKdsAgentJob, isCannedOrBottledDrink } from '../lib/agents/kds-agent-job.js';
 import { runWaiterAgentJob } from '../lib/agents/waiter-agent-job.js';
+import { repairLegacyDemoDrinksCurrency, formatDemoCurrency } from '../lib/agents/daily-restaurant-job.js';
 import { buildVisitDiagnosticReport } from '../lib/reports/visit-report-analyzer.js';
 import { renderVisitReportPdfBuffer, toPdfSafeText } from '../lib/reports/visit-report-pdf.js';
 import {
@@ -491,4 +492,99 @@ test('kds-agent, waiter-agent e PDF de visitas tratam bebidas lata/garrafa não 
     }
   });
   assert.equal(wRes.totalBarNoticesResolved, 1);
+});
+
+test('checkout-summary isola sessão atual (sem vazar pedidos antigos), bebidas BRL são convertidas e PDF não gera páginas em branco', async () => {
+  assert.equal(formatDemoCurrency(125000, 'PYG'), 'GS 125.000');
+  assert.equal(formatDemoCurrency(1234.5, 'BRL'), 'R$ 1.234,50');
+
+  // 1. Reparo de bebidas PYG em restaurante demo BRL
+  const memDb = createDb();
+  await memDb.exec(`
+    CREATE TABLE restaurants (id TEXT PRIMARY KEY, slug TEXT, country_code TEXT, currency_code TEXT);
+    CREATE TABLE products (id TEXT PRIMARY KEY, restaurant_id TEXT, name TEXT, price REAL, currency_code TEXT, is_beverage INTEGER, manual_unit_cost REAL);
+    CREATE TABLE table_sessions (id TEXT PRIMARY KEY, restaurant_id TEXT, table_id TEXT, reservation_id TEXT, occupied_at TEXT, departed_at TEXT, cleaning_started_at TEXT, cleaning_completed_at TEXT);
+    CREATE TABLE table_payments (id TEXT PRIMARY KEY, reservation_id TEXT, total_amount REAL, payers_count INTEGER, tip_amount REAL, created_at TEXT);
+  `);
+  await memDb.prepare("INSERT INTO restaurants VALUES ('r-br','brasa-curitiba-demo-06','BR','BRL')").run();
+  await memDb.prepare("INSERT INTO products VALUES ('d1','r-br','Coca-Cola (350ml)',10000,'PYG',1,3000)").run();
+  const repairedDrinks = await repairLegacyDemoDrinksCurrency(memDb);
+  assert.equal(repairedDrinks.length, 1);
+  const fixedDrink = await memDb.prepare('SELECT price, currency_code, manual_unit_cost FROM products WHERE id=?').get('d1');
+  assert.equal(fixedDrink.currency_code, 'BRL');
+  assert.equal(fixedDrink.price, 8);
+  assert.equal(fixedDrink.manual_unit_cost, 2.4);
+
+  // 2. Etapa 2 Check-in / Check-out / Duração / Faturamento-hora e contagem exata de páginas no PDF
+  await memDb.prepare("INSERT INTO table_sessions VALUES ('ts1','r-br','t1','res1','2026-12-22T23:00:00Z','2026-12-23T00:30:00Z',NULL,NULL)").run();
+  await memDb.prepare("INSERT INTO table_payments VALUES ('pay1','res1',180,1,18,'2026-12-23T00:30:00Z')").run();
+  const visit = {
+    id: 'v-et2', run_date: '2026-12-22', booking_index: 2, booking_type: 'full_visit',
+    status: 'completed', phase: 'completed', restaurant_id: 'r-br', restaurant_slug: 'brasa-curitiba-demo-06',
+    restaurant_name: 'Brasa Curitiba', reservation_id: 'res1', table_id: 't1', table_code: 'M01',
+    started_at: '2026-12-22T22:45:00Z', completed_at: '2026-12-23T00:30:00Z',
+    state_json: JSON.stringify({ waiterName: 'André', checkoutSummary: { total_amount: 180, currency_code: 'BRL' }, paymentId: 'pay1' })
+  };
+  const diag = await buildVisitDiagnosticReport(memDb, { visit, dateKey: '2026-12-22' });
+  assert.ok(diag.stages.stage2.checkInTimeFormatted);
+  assert.ok(diag.stages.stage2.checkOutTimeFormatted);
+  assert.equal(diag.stages.stage2.tableDurationMin, 90);
+  assert.equal(diag.stages.stage2.revenuePerHour, 120); // 180 / 1.5h = 120/h
+
+  const pdfBuf = await renderVisitReportPdfBuffer(diag);
+  const pageMarkers = pdfBuf.toString('latin1').match(/\/Type\s*\/Page\b(?!s)/g) || [];
+  assert.ok(pageMarkers.length <= 2, `PDF não deve gerar páginas em branco extras (gerou ${pageMarkers.length})`);
+
+  // 3. HTTP /checkout-summary isola sessão atual após troca de mesa e pagamento
+  await callServerApi('GET', '/api/health');
+  const dbPath = fileURLToPath(new URL('../data/booking-restaurantes.sqlite', import.meta.url));
+  const db = new DatabaseSync(dbPath);
+  const restId = randomUUID();
+  const areaId = randomUUID();
+  const t1Id = randomUUID();
+  const t2Id = randomUUID();
+  const catId = randomUUID();
+  const prodId = randomUUID();
+  const tok1 = `tok-iso1-${restId.slice(0, 8)}`;
+  const tok2 = `tok-iso2-${restId.slice(0, 8)}`;
+
+  try {
+    db.prepare("INSERT INTO restaurants (id,slug,name,status,timezone,currency_code) VALUES (?,?,?,?,?,?)").run(restId, `iso-${restId.slice(0, 8)}`, 'Iso Test', 'published', 'America/Sao_Paulo', 'BRL');
+    db.prepare("INSERT INTO dining_areas (id,restaurant_id,name,kind) VALUES (?,?,?,?)").run(areaId, restId, 'Salão', 'indoor');
+    db.prepare("INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,capacity_min,capacity_max,qr_code_token,current_status) VALUES (?,?,?,?,?,?,?,'occupied')").run(t1Id, restId, areaId, 'M01', 2, 4, tok1);
+    db.prepare("INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,capacity_min,capacity_max,qr_code_token,current_status) VALUES (?,?,?,?,?,?,?,'available')").run(t2Id, restId, areaId, 'M02', 2, 4, tok2);
+    db.prepare("INSERT INTO product_categories (id,restaurant_id,name) VALUES (?,?,?)").run(catId, restId, 'Pratos');
+    db.prepare("INSERT INTO products (id,restaurant_id,category_id,name,price,currency_code) VALUES (?,?,?,?,?,'BRL')").run(prodId, restId, catId, 'Prato Teste', 50);
+
+    // Simula pedido antigo preso em M02 sem paid_at (de uma sessão antiga fechada)
+    db.prepare("INSERT INTO table_orders (id, restaurant_id, table_id, table_session_id, origin, status) VALUES (?, ?, ?, 'old-closed-sess', 'tablet', 'delivered')").run(randomUUID(), restId, t2Id);
+    const oldOrd = db.prepare("SELECT id FROM table_orders WHERE table_id=? AND table_session_id='old-closed-sess'").get(t2Id);
+    db.prepare("INSERT INTO table_order_items (id, order_id, product_id, quantity, unit_price) VALUES (?, ?, ?, 1, 999)").run(randomUUID(), oldOrd.id, prodId);
+
+    // Cliente atual em M01 faz pedido de R$ 50 e troca para M02
+    const ordRes = await callServerApi('POST', `/api/public/tables/${tok1}/orders`, {
+      origin: 'tablet',
+      items: [{ product_id: prodId, quantity: 1, unit_price: 50 }]
+    });
+    assert.equal(ordRes.status, 201);
+
+    const swRes = await callServerApi('POST', `/api/public/tables/${tok1}/switch`, { target_table_id: t2Id });
+    assert.equal(swRes.status, 200);
+
+    const sumAfterSwitch = await callServerApi('GET', `/api/public/tables/${tok2}/checkout-summary`);
+    assert.equal(sumAfterSwitch.status, 200);
+    assert.equal(sumAfterSwitch.json.total_amount, 50, 'Não deve vazar o pedido antigo de 999 da M02');
+
+    const payRes = await callServerApi('POST', `/api/public/tables/${tok2}/checkout-complete`, {
+      total_amount: 50, payers_count: 1, split_type: 'equal', tip_amount: 5,
+      payments: [{ payer_index: 1, method: 'pix_qr', method_name: 'PIX', amount: 50 }]
+    });
+    assert.equal(payRes.status, 200);
+
+    const sumFree = await callServerApi('GET', `/api/public/tables/${tok2}/checkout-summary`);
+    assert.equal(sumFree.status, 200);
+    assert.equal(sumFree.json.total_amount, 0, 'Mesa livre após pagamento deve retornar total_amount = 0');
+  } finally {
+    db.prepare('DELETE FROM restaurants WHERE id=?').run(restId);
+  }
 });
