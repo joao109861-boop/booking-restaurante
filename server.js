@@ -31,6 +31,7 @@ import { getRealPulseOperationalData } from './lib/analytics/modules/overview.js
 import { calibrateOrderItemPrepTime, calibrateOrderPrepTimes } from './lib/prep-time-calibration.js';
 import { ensureVisitReportsTable, unlinkLocalVisitReportPdf } from './lib/reports/visit-report-service.js';
 import { renderVisitReportPdfBuffer } from './lib/reports/visit-report-pdf.js';
+import { ensureAgentTracesTable, deleteAgentTracesForVisit } from './lib/agents/agent-trace.js';
 import { initCustomerSchema } from './lib/customers/schema.js';
 import { handleCustomerRequest } from './lib/customers/router.js';
 import {
@@ -4604,10 +4605,13 @@ async function generateUniqueRestaurantSlug(name) {
 
     await ensureVisitReportsTable(db);
     const reportId = visitReportDeleteMatch[1];
-    const row = await db.prepare('SELECT id, file_name, local_file_path FROM user_booking_visit_reports WHERE id=?').get(reportId);
+    const row = await db.prepare('SELECT id, visit_id, file_name, local_file_path FROM user_booking_visit_reports WHERE id=?').get(reportId);
     if (!row) return json(res, 404, { error: 'Relatório não encontrado.' });
 
     await db.prepare('DELETE FROM user_booking_visit_reports WHERE id=?').run(reportId);
+    if (row.visit_id) {
+      await deleteAgentTracesForVisit(db, { visitId: row.visit_id });
+    }
     const localFileRemoved = unlinkLocalVisitReportPdf(row.file_name, row.local_file_path);
     return json(res, 200, { ok: true, deleted_id: reportId, local_file_removed: localFileRemoved });
   }
@@ -6136,6 +6140,7 @@ await addColumnIfMissingOn('table_orders', 'delivered_by', 'TEXT');
 await addColumnIfMissingOn('table_orders', 'paid_at', 'TEXT');
 await addColumnIfMissingOn('table_orders', 'payment_id', 'TEXT');
 await ensureVisitReportsTable(db);
+await ensureAgentTracesTable(db);
 
 const legacyIngredientCategories=await db.prepare(`SELECT DISTINCT i.restaurant_id,i.category_id,COALESCE(c.name,'Sem categoria') AS name FROM ingredients i LEFT JOIN ingredient_categories c ON c.id=i.category_id WHERE i.restaurant_category_id IS NULL`).all();
 for (const item of legacyIngredientCategories) {

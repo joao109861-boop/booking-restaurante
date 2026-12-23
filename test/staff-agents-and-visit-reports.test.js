@@ -11,6 +11,7 @@ import { handleRequest } from '../server.js';
 import { runKdsAgentJob, isCannedOrBottledDrink } from '../lib/agents/kds-agent-job.js';
 import { runWaiterAgentJob } from '../lib/agents/waiter-agent-job.js';
 import { repairLegacyDemoDrinksCurrency, formatDemoCurrency } from '../lib/agents/daily-restaurant-job.js';
+import { ensureAgentTracesTable, recordAgentTrace } from '../lib/agents/agent-trace.js';
 import { buildVisitDiagnosticReport } from '../lib/reports/visit-report-analyzer.js';
 import { renderVisitReportPdfBuffer, toPdfSafeText } from '../lib/reports/visit-report-pdf.js';
 import {
@@ -533,7 +534,7 @@ test('checkout-summary isola sessão atual (sem vazar pedidos antigos), bebidas 
 
   const pdfBuf = await renderVisitReportPdfBuffer(diag);
   const pageMarkers = pdfBuf.toString('latin1').match(/\/Type\s*\/Page\b(?!s)/g) || [];
-  assert.ok(pageMarkers.length <= 2, `PDF não deve gerar páginas em branco extras (gerou ${pageMarkers.length})`);
+  assert.ok(pageMarkers.length >= 2 && pageMarkers.length <= 3, `PDF com Agent Tracking deve ter 2-3 páginas sem páginas em branco extras (gerou ${pageMarkers.length})`);
 
   // 3. HTTP /checkout-summary isola sessão atual após troca de mesa e pagamento
   await callServerApi('GET', '/api/health');
@@ -586,5 +587,100 @@ test('checkout-summary isola sessão atual (sem vazar pedidos antigos), bebidas 
     assert.equal(sumFree.json.total_amount, 0, 'Mesa livre após pagamento deve retornar total_amount = 0');
   } finally {
     db.prepare('DELETE FROM restaurants WHERE id=?').run(restId);
+  }
+});
+
+test('Agent Tracking registra timeline cronológica (PROPOSITAL/FALHA_SIMULADA/OK/ERRO_REAL), renderiza página dedicada no PDF e limpa ao excluir', async () => {
+  const memDb = createDb();
+  await ensureAgentTracesTable(memDb);
+
+  await recordAgentTrace(memDb, {
+    visitId: 'v-track-1', restaurantId: 'r1', reservationId: 'res1', runDate: '2026-12-22',
+    agentName: 'user-booking', classification: 'PROPOSITAL',
+    actionName: 'Sonda inline: on_the_way_before_deposit', httpStatus: 402,
+    detail: 'Bloqueado antes do sinal como esperado', occurredAt: '2026-12-22T22:30:01Z'
+  });
+  await recordAgentTrace(memDb, {
+    visitId: 'v-track-1', restaurantId: 'r1', reservationId: 'res1', runDate: '2026-12-22',
+    agentName: 'kds-agent', classification: 'FALHA_SIMULADA',
+    actionName: 'Aviso do Bar enviado (Resfriando / Gelando)', routeInfo: 'POST /kds/tasks/:id/bar-notice', httpStatus: 200,
+    occurredAt: '2026-12-22T22:45:02Z'
+  });
+  await recordAgentTrace(memDb, {
+    visitId: 'v-track-1', restaurantId: 'r1', reservationId: 'res1', runDate: '2026-12-22',
+    agentName: 'waiter-agent', classification: 'OK',
+    actionName: 'Confirmou que cliente aceitou aguardar bebida', routeInfo: 'POST /operational/bar-notices/:id/resolve', httpStatus: 200,
+    occurredAt: '2026-12-22T22:48:00Z'
+  });
+  await recordAgentTrace(memDb, {
+    visitId: 'v-track-1', restaurantId: 'r1', reservationId: 'res1', runDate: '2026-12-22',
+    agentName: 'user-booking', classification: 'ERRO_REAL',
+    actionName: 'Falha HTTP inesperada', routeInfo: 'POST /api/x', httpStatus: 500,
+    occurredAt: '2026-12-22T23:00:00Z'
+  });
+
+  const diag = await buildVisitDiagnosticReport(memDb, {
+    visit: {
+      id: 'v-track-1', run_date: '2026-12-22', booking_index: 1, booking_type: 'full_visit',
+      status: 'completed', phase: 'completed', restaurant_id: 'r1', restaurant_slug: 'casa-demo-01',
+      restaurant_name: 'Casa Demo 01', reservation_id: 'res1', table_code: 'M01',
+      started_at: '2026-12-22T22:30:00Z', completed_at: '2026-12-23T00:00:00Z', state_json: '{}'
+    },
+    dateKey: '2026-12-22'
+  });
+
+  assert.equal(diag.agentTracking.summary.total, 4);
+  assert.deepEqual(diag.agentTracking.summary.byClassification, {
+    PROPOSITAL: 1, FALHA_SIMULADA: 1, OK: 1, ERRO_REAL: 1
+  });
+  assert.deepEqual(diag.agentTracking.timeline.map(t => t.agentName), [
+    'user-booking', 'kds-agent', 'waiter-agent', 'user-booking'
+  ]);
+
+  const pdfBuf = await renderVisitReportPdfBuffer(diag);
+  assert.equal(pdfBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+  const pageMarkers = pdfBuf.toString('latin1').match(/\/Type\s*\/Page\b(?!s)/g) || [];
+  assert.ok(pageMarkers.length >= 2, 'PDF deve conter página dedicada de Agent Tracking');
+
+  // Testa limpeza de agent_action_traces ao excluir relatório via API Master
+  await callServerApi('GET', '/api/health');
+  const dbPath = fileURLToPath(new URL('../data/booking-restaurantes.sqlite', import.meta.url));
+  const db = new DatabaseSync(dbPath);
+  const uid = randomUUID().slice(0, 8);
+  const masterEmail = `master-tr-${uid}@test.local`;
+  const repId = `rep-tr-${uid}`;
+  const visitId = `vis-tr-${uid}`;
+
+  try {
+    const regMaster = await callServerApi('POST', '/api/customer/auth/register', {
+      first_name: 'Master', last_name: 'Trace', email: masterEmail, password: 'MasterPassword123', lgpd_accepted: true
+    });
+    db.prepare("UPDATE users SET role_global='platform_admin' WHERE lower(email)=?").run(masterEmail);
+    const masterCookie = cookieHeaderFrom(regMaster);
+
+    db.prepare(`
+      INSERT INTO user_booking_visit_reports (
+        id, visit_id, run_date, booking_index, booking_type, restaurant_slug, restaurant_name,
+        visit_outcome, overall_severity, file_name, report_json
+      ) VALUES (?, ?, '2026-12-22', 1, 'full_visit', 'casa-demo', 'Casa Demo', 'completed', 'OK', 'test.pdf', '{}')
+    `).run(repId, visitId);
+    db.prepare(`
+      INSERT INTO agent_action_traces (id, visit_id, run_date, agent_name, classification, action_name, occurred_at)
+      VALUES (?, ?, '2026-12-22', 'user-booking', 'OK', 'Reserva criada', '2026-12-22T22:30:00Z')
+    `).run(randomUUID(), visitId);
+
+    const delRes = await callServerApi('DELETE', `/api/admin/visit-reports/${repId}`, null, { Cookie: masterCookie });
+    assert.equal(delRes.status, 200);
+    const remainingTraces = db.prepare('SELECT COUNT(*) AS c FROM agent_action_traces WHERE visit_id=?').get(visitId);
+    assert.equal(remainingTraces.c, 0, 'Traces da visita devem ser excluídos junto com o relatório');
+  } finally {
+    db.prepare('DELETE FROM agent_action_traces WHERE visit_id=?').run(visitId);
+    db.prepare('DELETE FROM user_booking_visit_reports WHERE id=?').run(repId);
+    const u = db.prepare('SELECT id FROM users WHERE lower(email)=?').get(masterEmail);
+    if (u) {
+      try { db.prepare('DELETE FROM user_sessions WHERE user_id=?').run(u.id); } catch {}
+      try { db.prepare('DELETE FROM customer_profiles WHERE user_id=?').run(u.id); } catch {}
+      try { db.prepare('DELETE FROM users WHERE id=?').run(u.id); } catch {}
+    }
   }
 });
