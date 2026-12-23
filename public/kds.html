@@ -57,6 +57,12 @@
           <option value="held">Aguardando Liberação (Hold) ⏸</option>
         </select>
       </label>
+      <label class="kds-filter-label">Ordem:
+        <select id="selSortOrder" class="kds-filter-select">
+          <option value="newest">Mais recentes no topo ⬇</option>
+          <option value="oldest">Mais antigos no topo ⬆</option>
+        </select>
+      </label>
       <label class="kds-filter-check">
         <input type="checkbox" id="chkHideEmptyStations">
         <span>Ocultar estações vazias</span>
@@ -135,7 +141,10 @@
               <option value="Outro motivo operacional">Outro motivo operacional</option>
             </select>
           </div>
-          <div style="margin-bottom:1.25rem;">
+          <p id="exceptionBarHint" style="display:none; font-size:0.84rem; color:#FCD34D; margin:0 0 1rem; line-height:1.45;">
+            A bebida permanece ativa no Bar e o alerta é enviado somente ao Terminal do Garçom (sem exibir motivo técnico no tablet da mesa).
+          </p>
+          <div id="exceptionKitchenWasteWrap" style="margin-bottom:1.25rem;">
             <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#F7F3E9; font-size:0.9rem;">
               <input type="checkbox" id="chkWasteOccurred" checked style="width:18px; height:18px;">
               Houve perda física de insumo (lançar para auditoria da cozinha)

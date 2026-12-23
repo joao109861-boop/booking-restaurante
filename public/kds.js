@@ -11,6 +11,29 @@ const STATUS_BUCKETS = [
   { key: 'ready', label: 'Pronto', icon: '✅' }
 ];
 
+const BAR_NOTICE_OPTIONS = [
+  { value: 'chilling', label: '❄️ Resfriando / Gelando' },
+  { value: 'restocking', label: '📦 Reposição de estoque / adega' },
+  { value: 'suggest_swap', label: '🔄 Sem unidade gelada / sugerir troca' }
+];
+
+const KITCHEN_EXCEPTION_OPTIONS = [
+  { value: 'Ponto da carne incorreto', label: 'Ponto da carne incorreto' },
+  { value: 'Item queimado / passado do tempo', label: 'Item queimado / passado do tempo' },
+  { value: 'Modificação / alergia não atendida', label: 'Modificação / alergia não atendida' },
+  { value: 'Temperatura inadequada (frio)', label: 'Temperatura inadequada (frio)' },
+  { value: 'Desistência do cliente', label: 'Desistência do cliente' },
+  { value: 'Item digitado errado pelo garçom', label: 'Item digitado errado pelo garçom' },
+  { value: 'Outro motivo operacional', label: 'Outro motivo operacional' }
+];
+
+function getBarNoticeIcon(noticeType) {
+  if (noticeType === 'chilling') return '❄️';
+  if (noticeType === 'restocking') return '📦';
+  if (noticeType === 'suggest_swap') return '🔄';
+  return '🍹';
+}
+
 const DEFAULT_STATIONS_FALLBACK = [
   { id: 'hot_kitchen', code: 'hot_kitchen', name: 'Cozinha Quente', is_expo: 0 },
   { id: 'grill', code: 'grill', name: 'Grelha / Parrilla', is_expo: 0 },
@@ -30,10 +53,12 @@ const state = {
   tickets: [],
   filterCourse: 'all',
   filterSla: 'all',
+  sortOrder: localStorage.getItem('kds_sort_order') === 'oldest' ? 'oldest' : 'newest',
   hideEmptyStations: false,
   columnStatusFilter: {},
   soundEnabled: localStorage.getItem('kds_sound_enabled') !== 'false',
   seenTicketIds: new Set(),
+  newTicketHighlights: new Map(), // ticketId -> expiresAtMs
   isInitialLoad: true,
   pollTimer: null,
   pendingException: null // { taskId, taskName, orderId }
@@ -208,12 +233,19 @@ async function loadTickets() {
     state.tickets = data.tickets || [];
     $('kdsSyncStatus').textContent = '🟢 Sincronizado';
 
-    // Alerta sonoro quando surgir nova comanda
+    // Alerta sonoro e destaque temporário quando surgir nova comanda
+    const nowMs = Date.now();
+    for (const [id, exp] of state.newTicketHighlights) {
+      if (exp <= nowMs) state.newTicketHighlights.delete(id);
+    }
     let hasNewTicket = false;
     state.tickets.forEach(t => {
       if (!state.seenTicketIds.has(t.id)) {
         hasNewTicket = true;
         state.seenTicketIds.add(t.id);
+        if (!state.isInitialLoad) {
+          state.newTicketHighlights.set(t.id, nowMs + 12000);
+        }
       }
     });
     if (hasNewTicket && !state.isInitialLoad) {
@@ -294,17 +326,46 @@ function classifyStationTicket(ticket, station, stationTasks) {
     return 'incoming';
   }
 
-  if (allTasksReady || ticket.status === 'ready') return 'ready';
+  if (allTasksReady) return 'ready';
   if (ticket.sla_status === 'critical') return 'late';
   if (anyPreparingOrDone) return 'preparing';
   return 'incoming';
+}
+
+function parseTicketCreatedMs(ticket) {
+  const raw = String(ticket?.created_at || '').trim();
+  if (raw) {
+    const iso = raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`;
+    const parsed = Date.parse(iso);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return -Number(ticket?.elapsed_seconds || 0) * 1000;
+}
+
+function compareKdsTickets(a, b, sortOrder = state.sortOrder) {
+  const aMs = parseTicketCreatedMs(a);
+  const bMs = parseTicketCreatedMs(b);
+  if (aMs !== bMs) {
+    return sortOrder === 'oldest' ? (aMs - bMs) : (bMs - aMs);
+  }
+  const aElapsed = Number(a?.elapsed_seconds || 0);
+  const bElapsed = Number(b?.elapsed_seconds || 0);
+  if (aElapsed !== bElapsed) {
+    // Menor tempo decorrido = pedido mais recente
+    return sortOrder === 'oldest' ? (bElapsed - aElapsed) : (aElapsed - bElapsed);
+  }
+  return String(b?.id || '').localeCompare(String(a?.id || ''));
 }
 
 function buildTicketCard(ticket, station, stationItems, stationTasks, bucketKey) {
   const card = document.createElement('div');
   const isAdvance = (ticket.origin === 'advance');
   const isExpo = Boolean(station.is_expo) || station.code === 'expo';
-  card.className = `kds-ticket-card sla-${escapeHtml(ticket.sla_status)} ${isAdvance ? 'is-advance' : ''}`;
+  const isNewArrival = bucketKey === 'incoming' && (
+    (state.newTicketHighlights.get(ticket.id) || 0) > Date.now() ||
+    Number(ticket.elapsed_seconds ?? 999) <= 15
+  );
+  card.className = `kds-ticket-card sla-${escapeHtml(ticket.sla_status)} ${isAdvance ? 'is-advance' : ''} ${isNewArrival ? 'is-new-arrival' : ''}`;
 
   // Alergias informadas
   const allAllergies = (stationItems || []).filter(i => i.allergies_text).map(i => escapeHtml(i.allergies_text));
@@ -320,7 +381,7 @@ function buildTicketCard(ticket, station, stationItems, stationTasks, bucketKey)
   let itemsGroupedHtml = '';
 
   courses.forEach(cKey => {
-    const courseItems = (stationItems || []).filter(i => (i.course || 'main') === cKey);
+    const courseItems = (stationItems || []).filter(i => i.status !== 'cancelled' && (i.course || 'main') === cKey);
     if (!courseItems.length) return;
 
     const isCourseHeld = courseItems.some(i => i.course_status === 'held');
@@ -339,6 +400,16 @@ function buildTicketCard(ticket, station, stationItems, stationTasks, bucketKey)
         const isItemReady = (item.status === 'station_ready' || (task && task.status === 'station_ready'));
         const isItemPrep = (item.status === 'preparing' || (task && task.status === 'preparing'));
         const reworkCount = (task && task.rework_count) ? task.rework_count : 0;
+        const isBeverageItem = station.code === 'bar' || Boolean(item.is_beverage) || (item.course || 'main') === 'beverage';
+        const barNotice = task && task.bar_notice ? task.bar_notice : null;
+        let barNoticeTagHtml = '';
+        if (barNotice) {
+          if (barNotice.status === 'customer_waiting') {
+            barNoticeTagHtml = `<div class="kds-bar-notice-tag is-confirmed">✓ Cliente aceitou aguardar (${escapeHtml(barNotice.reason_label)})</div>`;
+          } else {
+            barNoticeTagHtml = `<div class="kds-bar-notice-tag is-pending">${getBarNoticeIcon(barNotice.notice_type)} ${escapeHtml(barNotice.reason_label)} · Aguardando garçom</div>`;
+          }
+        }
 
         let bumpBtnHtml = '';
         if (task) {
@@ -368,13 +439,14 @@ function buildTicketCard(ticket, station, stationItems, stationTasks, bucketKey)
                 <span class="kds-item-name">${escapeHtml(item.product_name)}</span>
                 ${reworkCount ? `<span class="kds-rework-tag">RETRABALHO (${reworkCount})</span>` : ''}
               </div>
+              ${barNoticeTagHtml}
               ${item.notes ? `<div class="kds-item-notes">📝 ${escapeHtml(item.notes)}</div>` : ''}
               ${item.options_summary ? `<div class="kds-item-options">➕ ${escapeHtml(item.options_summary)}</div>` : ''}
             </div>
             <div class="kds-item-actions">
               ${bumpBtnHtml}
-              ${task ? `
-                <button type="button" class="btn-item-exception" data-task-id="${escapeHtml(task.id)}" data-item-name="${escapeHtml(item.product_name)}" title="Ocorrência: Retrabalho ou Cancelar">⚠️</button>
+              ${task && !isItemReady ? `
+                <button type="button" class="btn-item-exception" data-task-id="${escapeHtml(task.id)}" data-item-name="${escapeHtml(item.product_name)}" data-is-bar="${isBeverageItem ? '1' : '0'}" title="${isBeverageItem ? 'Avisar Garçom (Resfriando / Reposição / Troca)' : 'Ocorrência: Retrabalho ou Cancelar'}">⚠️</button>
               ` : ''}
             </div>
           </div>
@@ -434,6 +506,7 @@ function buildTicketCard(ticket, station, stationItems, stationTasks, bucketKey)
       <div>
         <div class="kds-ticket-title">
           <span class="kds-table-badge">${escapeHtml(ticket.table_code || 'Balcão')}</span>
+          ${isNewArrival ? '<span class="kds-new-badge">NOVO</span>' : ''}
           ${isAdvance ? '<span class="badge" style="background:#0284c7; font-size:0.7rem;">A CAMINHO</span>' : ''}
         </div>
         <div class="kds-meta-sub">
@@ -460,7 +533,8 @@ function buildTicketCard(ticket, station, stationItems, stationTasks, bucketKey)
       const nextStatus = btn.dataset.next;
       btn.disabled = true;
       btn.textContent = '...';
-      await bumpTask(taskId, { next_status: nextStatus });
+      const payload = nextStatus === 'preparing' ? { next_status: 'preparing' } : {};
+      await bumpTask(taskId, payload);
     };
   });
 
@@ -484,12 +558,13 @@ function buildTicketCard(ticket, station, stationItems, stationTasks, bucketKey)
     };
   });
 
-  // 4. Ocorrência (Retrabalho / Cancelamento)
+  // 4. Ocorrência (Aviso do Bar ou Retrabalho de Cozinha)
   card.querySelectorAll('.btn-item-exception').forEach(btn => {
     btn.onclick = () => {
       const taskId = btn.dataset.taskId;
       const itemName = btn.dataset.itemName;
-      openExceptionModal(taskId, itemName, ticket.id);
+      const isBar = btn.dataset.isBar === '1';
+      openExceptionModal(taskId, itemName, ticket.id, isBar);
     };
   });
 
@@ -523,6 +598,12 @@ function buildTicketCard(ticket, station, stationItems, stationTasks, bucketKey)
 
 function renderBoard() {
   const container = $('kdsTicketsGrid');
+  const prevScrollByStation = new Map();
+  container.querySelectorAll('.kds-station-col').forEach(colEl => {
+    const code = colEl.dataset.stationCode;
+    const body = colEl.querySelector('.kds-col-body');
+    if (code && body) prevScrollByStation.set(code, body.scrollTop);
+  });
   container.innerHTML = '';
 
   let filtered = [...state.tickets];
@@ -542,6 +623,8 @@ function renderBoard() {
   } else if (state.filterSla === 'held') {
     filtered = filtered.filter(ticket => (ticket.items || []).some(i => i.course_status === 'held'));
   }
+
+  filtered.sort((a, b) => compareKdsTickets(a, b, state.sortOrder));
 
   const stationsList = state.stations.length ? state.stations : DEFAULT_STATIONS_FALLBACK;
   let stationsWithQueue = 0;
@@ -635,6 +718,10 @@ function renderBoard() {
     }
 
     container.appendChild(col);
+    const prevScroll = prevScrollByStation.get(station.code) || 0;
+    if (prevScroll > 24) {
+      bodyEl.scrollTop = prevScroll;
+    }
   });
 
   $('kdsStationSummary').textContent = `${filtered.length} ${filtered.length === 1 ? 'comanda ativa' : 'comandas ativas'} · ${stationsWithQueue}/${stationsList.length} estações com fila`;
@@ -705,10 +792,41 @@ async function markOrderDeliveredOrReady(orderId, nextStatus = 'ready') {
   }
 }
 
-// Modal de Exceção (Retrabalho / Cancelamento)
-function openExceptionModal(taskId, itemName, orderId) {
-  state.pendingException = { taskId, itemName, orderId };
+// Modal de Ocorrência (Aviso do Bar para bebidas / Retrabalho para cozinha)
+function openExceptionModal(taskId, itemName, orderId, isBar = false) {
+  state.pendingException = { taskId, itemName, orderId, isBar: Boolean(isBar) };
   $('exceptionItemDesc').textContent = `Item: ${itemName}`;
+
+  const titleEl = $('exceptionModalTitle');
+  const sel = $('selExceptionReason');
+  const wasteWrap = $('exceptionKitchenWasteWrap');
+  const barHint = $('exceptionBarHint');
+  const confirmBtn = $('btnConfirmException');
+
+  const options = isBar ? BAR_NOTICE_OPTIONS : KITCHEN_EXCEPTION_OPTIONS;
+  if (sel) {
+    sel.innerHTML = options.map(opt => `<option value="${escapeHtml(opt.value)}">${escapeHtml(opt.label)}</option>`).join('');
+  }
+  if (isBar) {
+    if (titleEl) titleEl.textContent = '🍹 Avisar Garçom sobre Bebida';
+    if (wasteWrap) wasteWrap.style.display = 'none';
+    if (barHint) barHint.style.display = 'block';
+    if (confirmBtn) {
+      confirmBtn.textContent = 'Avisar Garçom';
+      confirmBtn.style.background = '#d97706';
+      confirmBtn.style.borderColor = '#b45309';
+    }
+  } else {
+    if (titleEl) titleEl.textContent = '⚠️ Tratar Ocorrência de Item';
+    if (wasteWrap) wasteWrap.style.display = 'block';
+    if (barHint) barHint.style.display = 'none';
+    if (confirmBtn) {
+      confirmBtn.textContent = 'Confirmar Ocorrência';
+      confirmBtn.style.background = '#ef4444';
+      confirmBtn.style.borderColor = '#dc2626';
+    }
+  }
+
   $('modalException').style.display = 'flex';
 }
 
@@ -831,6 +949,15 @@ async function init() {
     state.filterSla = e.target.value;
     renderBoard();
   };
+  const selSortOrder = $('selSortOrder');
+  if (selSortOrder) {
+    selSortOrder.value = state.sortOrder;
+    selSortOrder.onchange = (e) => {
+      state.sortOrder = e.target.value === 'oldest' ? 'oldest' : 'newest';
+      localStorage.setItem('kds_sort_order', state.sortOrder);
+      renderBoard();
+    };
+  }
   $('chkHideEmptyStations').onchange = (e) => {
     state.hideEmptyStations = e.target.checked;
     renderBoard();
@@ -863,34 +990,51 @@ async function init() {
   $('btnCloseException').onclick = closeExceptionModal;
   $('backdropException').onclick = closeExceptionModal;
 
-  // Confirmar Exceção (Retrabalho / Perda)
+  // Confirmar Exceção (Aviso do Bar ou Retrabalho / Perda de Cozinha)
   $('btnConfirmException').onclick = async () => {
     if (!state.pendingException) return;
-    const { taskId } = state.pendingException;
-    const reason = $('selExceptionReason').value;
-    const wasteOccurred = $('chkWasteOccurred').checked;
+    const { taskId, isBar } = state.pendingException;
+    const selectedValue = $('selExceptionReason').value;
+    const btn = $('btnConfirmException');
 
-    $('btnConfirmException').disabled = true;
-    $('btnConfirmException').textContent = 'Registrando...';
+    btn.disabled = true;
+    btn.textContent = isBar ? 'Enviando aviso...' : 'Registrando...';
     try {
-      const res = await fetch(`/api/restaurants/${state.restaurantId}/kds/tasks/${taskId}/rework`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason, waste_occurred: wasteOccurred })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        notice('✓ Retrabalho registrado sem cobrança adicional! Nova ordem enviada à estação.', true);
-        closeExceptionModal();
-        loadTickets();
+      if (isBar) {
+        const res = await fetch(`/api/restaurants/${state.restaurantId}/kds/tasks/${taskId}/bar-notice`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ notice_type: selectedValue, responsible_name: 'Bar' })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          notice('✓ Garçom avisado! A bebida segue no Bar aguardando retorno da mesa.', true);
+          closeExceptionModal();
+          loadTickets();
+        } else {
+          notice(data.error || 'Erro ao avisar garçom.', false);
+        }
       } else {
-        notice(data.error || 'Erro ao registrar ocorrência.', false);
+        const wasteOccurred = $('chkWasteOccurred').checked;
+        const res = await fetch(`/api/restaurants/${state.restaurantId}/kds/tasks/${taskId}/rework`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: selectedValue, waste_occurred: wasteOccurred })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          notice('✓ Retrabalho registrado sem cobrança adicional! Nova ordem enviada à estação.', true);
+          closeExceptionModal();
+          loadTickets();
+        } else {
+          notice(data.error || 'Erro ao registrar ocorrência.', false);
+        }
       }
     } catch (e) {
       notice(e.message, false);
     } finally {
-      $('btnConfirmException').disabled = false;
-      $('btnConfirmException').textContent = 'Confirmar Ocorrência';
+      btn.disabled = false;
+      btn.textContent = isBar ? 'Avisar Garçom' : 'Confirmar Ocorrência';
     }
   };
 

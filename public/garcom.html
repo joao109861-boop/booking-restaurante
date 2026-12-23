@@ -27,6 +27,7 @@
     .call-card { background: #fffdf9; border: 1px solid var(--line, #ded8cb); border-left: 5px solid #f59e0b; padding: 1rem; border-radius: 14px; box-shadow: var(--shadow, 0 8px 28px rgba(15, 42, 38, 0.08)); display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
     .call-card.waiter-call-card { border-left-color: #f59e0b; background: #fffdf5; border: 1.5px solid #fde68a; border-left-width: 6px; }
     .call-card.order-ready-card { border-left-color: #10b981; background: #f0fdf4; border: 1.5px solid #a7f3d0; border-left-width: 6px; animation: pulseOrderReadyCard 2s infinite ease-in-out; }
+    .call-card.bar-notice-card { border-left-color: #d97706; background: #fffbeb; border: 1.5px solid #fcd34d; border-left-width: 6px; flex-direction: column; align-items: stretch; }
     .call-card.bill-card { border-left-color: #ef4444; border-left-width: 6px; }
     .tables-quick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); gap: 0.75rem; }
     .table-quick-card { background: #fffdf9; border: 2px solid var(--line, #ded8cb); border-radius: 14px; padding: 0.75rem; text-align: center; box-shadow: 0 4px 14px rgba(15, 42, 38, 0.06); transition: all 0.2s ease; }
@@ -143,6 +144,7 @@
     let selectedSlug = urlParams.get('restaurant') || localStorage.getItem('waiter_selected_slug') || '';
     let restId = '';
     const knownReadyOrderIds = new Set();
+    const knownBarNoticeIds = new Set();
     let isInitialLoad = true;
 
     function playAlertChime() {
@@ -266,16 +268,23 @@
         countBadge.style.background = alerts.length ? '#f59e0b' : '#64748b';
       }
 
-      // Detecção de novos pratos prontos para tocar som de chamada
+      // Detecção de novos pratos prontos e avisos do Bar para tocar som de chamada
       const currentReadyOrders = alerts.filter(a => a.type === 'order_ready');
-      let hasNewReadyDish = false;
+      const currentBarNotices = alerts.filter(a => a.type === 'bar_notice');
+      let hasNewAlert = false;
       currentReadyOrders.forEach(ro => {
         if (!knownReadyOrderIds.has(ro.order_id)) {
-          hasNewReadyDish = true;
+          hasNewAlert = true;
           knownReadyOrderIds.add(ro.order_id);
         }
       });
-      if (hasNewReadyDish && !isInitialLoad) {
+      currentBarNotices.forEach(bn => {
+        if (!knownBarNoticeIds.has(bn.notice_id)) {
+          hasNewAlert = true;
+          knownBarNoticeIds.add(bn.notice_id);
+        }
+      });
+      if (hasNewAlert && !isInitialLoad) {
         playAlertChime();
       }
       isInitialLoad = false;
@@ -384,6 +393,63 @@
               notice(err.message);
             }
           };
+        } else if (a.type === 'bar_notice') {
+          card.className = 'call-card bar-notice-card';
+          const icon = a.notice_type === 'chilling' ? '❄️' : (a.notice_type === 'restocking' ? '📦' : '🔄');
+          card.innerHTML = `
+            <div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span style="font-size:1.2rem;">🍹</span>
+                <strong style="color:#b45309; font-size:1.05rem;">Aviso do Bar — ${a.table_code}</strong>
+                ${elapsed ? `<span class="call-time-elapsed">(${elapsed})</span>` : ''}
+              </div>
+              <p style="margin: 0.3rem 0 0.2rem; color: #1e293b; font-size: 0.95rem; font-weight:700;">
+                ${a.items_summary}
+              </p>
+              <div style="font-size:0.88rem; color:#92400e; font-weight:700; margin-bottom:4px;">
+                ${icon} Motivo: ${a.reason_label}
+              </div>
+              <div style="font-size: 0.83rem; color: #64748b;">
+                Cliente: <strong>${a.customer_name || 'Cliente na Mesa'}</strong>
+                ${a.assigned_waiter ? ` · Garçom: <strong>${a.assigned_waiter}</strong>` : ''}
+              </div>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:6px;">
+              <button type="button" class="button primary small btn-bar-wait" style="background:#10b981; border-color:#059669; font-size:0.84rem; padding:7px 14px; border-radius:6px; font-weight:700; cursor:pointer;">
+                ✓ Cliente aceitou aguardar
+              </button>
+              <button type="button" class="button secondary small btn-bar-cancel" style="background:#fff; color:#b91c1c; border:1px solid #fca5a5; font-size:0.84rem; padding:7px 14px; border-radius:6px; font-weight:700; cursor:pointer;">
+                ✕ Cliente desistiu (cancelar bebida)
+              </button>
+            </div>
+          `;
+          const sendResolve = async (decision, btn) => {
+            btn.disabled = true;
+            const origText = btn.textContent;
+            btn.textContent = 'Salvando...';
+            try {
+              const res = await fetch(`/api/restaurants/${restId}/operational/bar-notices/${a.notice_id}/resolve`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ decision, waiter_name: a.assigned_waiter || 'Garçom no Salão' })
+              });
+              const resData = await res.json();
+              if (res.ok) {
+                notice(resData.message || 'Resposta registrada!', false);
+                loadData();
+              } else {
+                notice(resData.error || 'Erro ao responder aviso do Bar.');
+                btn.disabled = false;
+                btn.textContent = origText;
+              }
+            } catch (err) {
+              notice(err.message);
+              btn.disabled = false;
+              btn.textContent = origText;
+            }
+          };
+          card.querySelector('.btn-bar-wait').onclick = (ev) => sendResolve('wait', ev.currentTarget);
+          card.querySelector('.btn-bar-cancel').onclick = (ev) => sendResolve('cancel', ev.currentTarget);
         } else if (a.type === 'held_course') {
           card.className = 'call-card';
           card.style.borderLeftColor = '#f59e0b';
