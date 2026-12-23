@@ -484,3 +484,129 @@ test('9. Correção KDS: iniciar tarefa nunca pula para pronto mesmo se pedido l
     db.prepare('DELETE FROM restaurants WHERE id=?').run(restId);
   }
 });
+
+test('10. KDS UI: pedidos entram por cima (mais recentes no topo por padrão) com seletor de alternância, selo NOVO e preservação de scroll', async () => {
+  const { readFileSync } = await import('node:fs');
+  const html = readFileSync(new URL('../public/kds.html', import.meta.url), 'utf8');
+  const js = readFileSync(new URL('../public/kds.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../public/kds.css', import.meta.url), 'utf8');
+
+  assert.ok(html.includes('id="selSortOrder"'), 'kds.html deve incluir seletor de ordenação');
+  assert.ok(html.includes('value="newest"'), 'deve suportar mais recentes no topo');
+  assert.ok(html.includes('value="oldest"'), 'deve suportar mais antigos no topo');
+
+  assert.ok(js.includes("kds_sort_order"), 'deve persistir preferência de ordenação em localStorage');
+  assert.ok(js.includes('kds-new-badge'), 'deve renderizar selo NOVO em pedidos recém-chegados');
+  assert.ok(js.includes('prevScrollByStation'), 'deve preservar scroll manual das colunas entre atualizações');
+  assert.ok(css.includes('.kds-new-badge') && css.includes('.kds-ticket-card.is-new-arrival'), 'kds.css deve estilizar selo NOVO e destaque');
+
+  // Extrai e executa exatamente parseTicketCreatedMs + compareKdsTickets do kds.js
+  const startIdx = js.indexOf('function parseTicketCreatedMs(');
+  const endIdx = js.indexOf('function buildTicketCard(');
+  assert.ok(startIdx >= 0 && endIdx > startIdx, 'funções de ordenação devem existir em kds.js');
+  const sortSnippet = js.slice(startIdx, endIdx);
+  const { compareKdsTickets } = new Function('state', `${sortSnippet}; return { parseTicketCreatedMs, compareKdsTickets };`)({ sortOrder: 'newest' });
+
+  const rodada1 = { id: 'F228', created_at: '2026-12-22 23:20:00', elapsed_seconds: 943 }; // 15:43
+  const rodada2 = { id: 'B6C9', created_at: '2026-12-22 23:34:54', elapsed_seconds: 49 };  // 00:49
+
+  const newestFirst = [rodada1, rodada2].sort((a, b) => compareKdsTickets(a, b, 'newest'));
+  assert.deepEqual(newestFirst.map(t => t.id), ['B6C9', 'F228'], 'Mais recente (00:49) deve entrar por cima de 15:43');
+
+  const oldestFirst = [rodada2, rodada1].sort((a, b) => compareKdsTickets(a, b, 'oldest'));
+  assert.deepEqual(oldestFirst.map(t => t.id), ['F228', 'B6C9'], 'Modo FIFO deve colocar mais antigo (15:43) no topo');
+});
+
+test('11. Bar <-> Garçom: bebida lata/garrafa entra na fila, dispara aviso sem vazar ao tablet, waiter responde wait/cancel e exclui cancelada da conta', async () => {
+  await callApi('GET', '/api/health');
+
+  const restId = randomUUID();
+  const areaId = randomUUID();
+  const tableId = randomUUID();
+  const catBevId = randomUUID();
+  const catFoodId = randomUUID();
+  const cokeId = randomUUID();
+  const beerId = randomUUID();
+  const dishId = randomUUID();
+  const token = `tok-bar-${restId.slice(0, 8)}`;
+
+  try {
+    db.prepare("INSERT INTO restaurants (id,slug,name,status,timezone,currency_code) VALUES (?,?,?,?,?,?)").run(restId, `bar-notice-${restId.slice(0, 8)}`, 'Bar Notice Test', 'published', 'America/Asuncion', 'PYG');
+    db.prepare("INSERT INTO dining_areas (id,restaurant_id,name,kind) VALUES (?,?,?,?)").run(areaId, restId, 'Salão', 'indoor');
+    db.prepare("INSERT INTO restaurant_tables (id,restaurant_id,area_id,table_code,capacity_min,capacity_max,qr_code_token,current_status) VALUES (?,?,?,?,?,?,?,'occupied')").run(tableId, restId, areaId, 'M05', 2, 4, token);
+    db.prepare("INSERT INTO product_categories (id,restaurant_id,name) VALUES (?,?,?)").run(catBevId, restId, 'Refrigerantes');
+    db.prepare("INSERT INTO product_categories (id,restaurant_id,name) VALUES (?,?,?)").run(catFoodId, restId, 'Pratos');
+    db.prepare("INSERT INTO products (id,restaurant_id,category_id,name,price,is_beverage) VALUES (?,?,?,?,?,1)").run(cokeId, restId, catBevId, 'Coca-Cola Lata (350ml)', 10000);
+    db.prepare("INSERT INTO products (id,restaurant_id,category_id,name,price,is_beverage) VALUES (?,?,?,?,?,1)").run(beerId, restId, catBevId, 'Cerveja Pilsen Garrafa (600ml)', 20000);
+    db.prepare("INSERT INTO products (id,restaurant_id,category_id,name,price,is_beverage) VALUES (?,?,?,?,?,0)").run(dishId, restId, catFoodId, 'Picanha', 80000);
+
+    // 1. Cliente pede 2 bebidas lata/garrafa + 1 prato
+    const ordRes = await callApi('POST', `/api/public/tables/${token}/orders`, {
+      origin: 'tablet',
+      items: [
+        { product_id: cokeId, quantity: 1, unit_price: 10000 },
+        { product_id: beerId, quantity: 1, unit_price: 20000 },
+        { product_id: dishId, quantity: 1, unit_price: 80000 }
+      ]
+    });
+    assert.equal(ordRes.status, 201);
+    const orderId = ordRes.json.order_id;
+
+    // 2. Bebidas nunca nascem prontas -> entram queued na estação Bar & Bebidas
+    const kdsBoard = await callApi('GET', `/api/restaurants/${restId}/kds/station-tasks`);
+    assert.equal(kdsBoard.status, 200);
+    const ticket = kdsBoard.json.tickets.find(t => t.id === orderId);
+    assert.ok(ticket);
+    const cokeTask = ticket.tasks.find(t => t.task_name === 'Coca-Cola Lata (350ml)');
+    const beerTask = ticket.tasks.find(t => t.task_name === 'Cerveja Pilsen Garrafa (600ml)');
+    assert.equal(cokeTask.status, 'queued');
+    assert.equal(beerTask.status, 'queued');
+
+    // 3. Bartender envia avisos para Coca (chilling) e Cerveja (suggest_swap)
+    const bn1 = await callApi('POST', `/api/restaurants/${restId}/kds/tasks/${cokeTask.id}/bar-notice`, { notice_type: 'chilling', responsible_name: 'Bartender' });
+    assert.equal(bn1.status, 200);
+    assert.equal(bn1.json.status, 'pending_waiter');
+
+    const bn2 = await callApi('POST', `/api/restaurants/${restId}/kds/tasks/${beerTask.id}/bar-notice`, { notice_type: 'suggest_swap', responsible_name: 'Bartender' });
+    assert.equal(bn2.status, 200);
+
+    // 4. Terminal do Garçom recebe os 2 alertas bar_notice; Tablet da Mesa NÃO recebe motivo técnico
+    const dash = await callApi('GET', `/api/restaurants/${restId}/operational/dashboard`);
+    const barAlerts = dash.json.alerts.filter(a => a.type === 'bar_notice');
+    assert.equal(barAlerts.length, 2);
+
+    const tabletStatus = await callApi('GET', `/api/public/tables/${token}/status`);
+    assert.equal(tabletStatus.status, 200);
+    assert.ok(!tabletStatus.text.includes('bar_notice'), 'Tablet não deve expor motivos técnicos de aviso do Bar');
+    assert.ok(!tabletStatus.text.includes('Resfriando / Gelando'), 'Tablet não deve exibir texto interno do Bar');
+
+    // 5. Garçom responde Coca: cliente aceitou aguardar ('wait') -> some do dashboard e aparece customer_waiting no KDS
+    const resWait = await callApi('POST', `/api/restaurants/${restId}/operational/bar-notices/${bn1.json.notice_id}/resolve`, { decision: 'wait', waiter_name: 'Carlos' });
+    assert.equal(resWait.status, 200);
+    assert.equal(resWait.json.status, 'customer_waiting');
+
+    const kdsAfterWait = await callApi('GET', `/api/restaurants/${restId}/kds/station-tasks`);
+    const cokeAfterWait = kdsAfterWait.json.tickets.find(t => t.id === orderId).tasks.find(t => t.id === cokeTask.id);
+    assert.equal(cokeAfterWait.bar_notice?.status, 'customer_waiting');
+
+    // Ao concluir a Coca no Bar, aviso vira resolved automaticamente
+    const bumpCoke = await callApi('PATCH', `/api/restaurants/${restId}/kds/tasks/${cokeTask.id}/bump`, {});
+    assert.equal(bumpCoke.status, 200);
+    const bn1Row = db.prepare('SELECT status FROM kds_bar_notices WHERE id=?').get(bn1.json.notice_id);
+    assert.equal(bn1Row.status, 'resolved');
+
+    // 6. Garçom responde Cerveja: cliente desistiu ('cancel') -> item cancelado e excluído do checkout-summary
+    const resCancel = await callApi('POST', `/api/restaurants/${restId}/operational/bar-notices/${bn2.json.notice_id}/resolve`, { decision: 'cancel', waiter_name: 'Carlos' });
+    assert.equal(resCancel.status, 200);
+    assert.equal(resCancel.json.status, 'item_cancelled');
+
+    const summary = await callApi('GET', `/api/public/tables/${token}/checkout-summary`);
+    assert.equal(summary.status, 200);
+    assert.equal(summary.json.total_amount, 90000, 'Cerveja cancelada (20.000) deve ser excluída da conta (10.000 + 80.000 = 90.000)');
+
+    const dashAfter = await callApi('GET', `/api/restaurants/${restId}/operational/dashboard`);
+    assert.equal(dashAfter.json.alerts.filter(a => a.type === 'bar_notice').length, 0);
+  } finally {
+    db.prepare('DELETE FROM restaurants WHERE id=?').run(restId);
+  }
+});

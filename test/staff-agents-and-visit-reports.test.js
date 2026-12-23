@@ -8,7 +8,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { handleRequest } from '../server.js';
-import { runKdsAgentJob } from '../lib/agents/kds-agent-job.js';
+import { runKdsAgentJob, isCannedOrBottledDrink } from '../lib/agents/kds-agent-job.js';
 import { runWaiterAgentJob } from '../lib/agents/waiter-agent-job.js';
 import { buildVisitDiagnosticReport } from '../lib/reports/visit-report-analyzer.js';
 import { renderVisitReportPdfBuffer, toPdfSafeText } from '../lib/reports/visit-report-pdf.js';
@@ -407,4 +407,88 @@ test('HTTP /relatorios-visitas.html e /api/admin/visit-reports aplicam RBAC Mast
       try { db.prepare('DELETE FROM users WHERE id=?').run(u.id); } catch {}
     }
   }
+});
+
+test('kds-agent, waiter-agent e PDF de visitas tratam bebidas lata/garrafa não prontas', async () => {
+  assert.equal(isCannedOrBottledDrink('Coca-Cola Tradicional (350ml)'), true);
+  assert.equal(isCannedOrBottledDrink('Cerveja Pilsen Garrafa (600ml)'), true);
+  assert.equal(isCannedOrBottledDrink({ task_name: 'Chopp Artesanal', station_code: 'bar' }, { is_beverage: true }), false);
+
+  const db = createDb();
+  await db.exec(`
+    CREATE TABLE user_booking_visits (
+      id TEXT PRIMARY KEY, run_date TEXT, booking_index INTEGER, booking_type TEXT, status TEXT, phase TEXT,
+      restaurant_id TEXT, restaurant_slug TEXT, restaurant_name TEXT, reservation_id TEXT, table_id TEXT, table_code TEXT,
+      state_json TEXT, updated_at TEXT
+    );
+    CREATE TABLE waiters (id TEXT PRIMARY KEY, restaurant_id TEXT, name TEXT, active INTEGER DEFAULT 1);
+    CREATE TABLE kds_bar_notices (
+      id TEXT PRIMARY KEY, restaurant_id TEXT, order_id TEXT, order_item_id TEXT, task_id TEXT, table_id TEXT,
+      notice_type TEXT, reason_label TEXT, status TEXT, resolved_by TEXT, created_at TEXT
+    );
+    CREATE TABLE table_orders (id TEXT PRIMARY KEY, restaurant_id TEXT, reservation_id TEXT, origin TEXT, status TEXT, estimated_prep_time_min INTEGER, kitchen_started_at TEXT, kitchen_ready_at TEXT, created_at TEXT, delivered_at TEXT, delivered_by TEXT);
+    CREATE TABLE table_order_items (id TEXT PRIMARY KEY, order_id TEXT, product_id TEXT, quantity INTEGER, unit_price REAL, status TEXT);
+    CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT, preparation_time_target_min INTEGER);
+  `);
+
+  const t0 = new Date('2026-12-22T22:30:00Z');
+  await db.prepare("INSERT INTO user_booking_visits VALUES ('v-bar','2026-12-22',1,'full_visit','active','checked_in_round_1','r1','bar-demo-01','Bar Demo','res1','t1','M01','{}',NULL)").run();
+  await db.prepare("INSERT INTO waiters VALUES ('w1','r1','Lucas',1)").run();
+  await db.prepare("INSERT INTO products VALUES ('p1','Coca-Cola Lata (350ml)',5)").run();
+  await db.prepare("INSERT INTO table_orders VALUES ('o1','r1','res1','tablet','preparing',5,?,NULL,?,NULL,NULL)").run(t0.toISOString(), t0.toISOString());
+  await db.prepare("INSERT INTO table_order_items VALUES ('oi1','o1','p1',1,10000,'queued')").run();
+
+  const barTicket = {
+    id: 'o1', origin: 'tablet', status: 'pending', estimated_prep_time_min: 5,
+    items: [{ id: 'oi1', product_name: 'Coca-Cola Lata (350ml)', is_beverage: 1, course: 'beverage' }],
+    tasks: [{ id: 'tk-bar', order_item_id: 'oi1', station_code: 'bar', task_name: 'Coca-Cola Lata (350ml)', status: 'queued', bar_notice: null }]
+  };
+
+  const kdsRes = await runKdsAgentJob({
+    db,
+    now: t0,
+    ignoreWindow: true,
+    simulateBarNotices: true,
+    barNoticeProbability: 1,
+    fetchFn: async (url, init = {}) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/kds/station-tasks')) return jsonRes(200, { tickets: [barTicket] });
+      if (path.endsWith('/bar-notice')) {
+        const body = JSON.parse(init.body);
+        await db.prepare("INSERT INTO kds_bar_notices VALUES ('bn1','r1','o1','oi1','tk-bar','t1',?,?, 'pending_waiter', NULL, ?)").run(body.notice_type, body.notice_type, t0.toISOString());
+        return jsonRes(200, { ok: true, notice_id: 'bn1', reason_label: body.notice_type });
+      }
+      return jsonRes(200, { ok: true });
+    }
+  });
+  assert.equal(kdsRes.totalBarNoticesSent, 1);
+
+  // Relatório acusa alerta enquanto aviso estiver pending_waiter e gera PDF válido
+  const visit = {
+    id: 'v-bar', run_date: '2026-12-22', booking_index: 1, booking_type: 'full_visit',
+    status: 'completed', phase: 'completed', restaurant_id: 'r1', restaurant_slug: 'bar-demo-01',
+    restaurant_name: 'Bar Demo', reservation_id: 'res1', table_id: 't1', table_code: 'M01',
+    started_at: t0.toISOString(), completed_at: new Date(t0.getTime() + 60 * 60000).toISOString(),
+    state_json: JSON.stringify({ checkoutSummary: { total_amount: 10000, currency_code: 'PYG' } })
+  };
+  const diag = await buildVisitDiagnosticReport(db, { visit, dateKey: '2026-12-22' });
+  assert.equal(diag.stages.stage3.barNotices.length, 1);
+  assert.ok(diag.findings.some(f => f.code === 'bar_notice_unanswered'));
+  const pdf = await renderVisitReportPdfBuffer(diag);
+  assert.equal(pdf.subarray(0, 5).toString('ascii'), '%PDF-');
+
+  // waiter-agent responde ao aviso pendente
+  const wRes = await runWaiterAgentJob({
+    db,
+    now: t0,
+    ignoreWindow: true,
+    fetchFn: async (url) => {
+      if (new URL(url).pathname.endsWith('/resolve')) {
+        await db.prepare("UPDATE kds_bar_notices SET status='customer_waiting', resolved_by='Lucas' WHERE id='bn1'").run();
+        return jsonRes(200, { ok: true, status: 'customer_waiting' });
+      }
+      return jsonRes(200, { ok: true, tickets: [] });
+    }
+  });
+  assert.equal(wRes.totalBarNoticesResolved, 1);
 });

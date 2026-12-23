@@ -4023,6 +4023,7 @@ async function generateUniqueRestaurantSlug(name) {
       SELECT o.id, o.origin, o.status, o.created_at
       FROM table_orders o
       WHERE (o.table_id=? OR (o.reservation_id IS NOT NULL AND o.reservation_id=?))
+        AND o.status <> 'cancelled'
       ORDER BY o.created_at ASC
     `).all(table.id, table.current_reservation_id || '');
 
@@ -4032,7 +4033,7 @@ async function generateUniqueRestaurantSlug(name) {
         SELECT oi.id, oi.quantity, oi.unit_price, oi.notes, oi.options_summary, p.name AS product_name
         FROM table_order_items oi
         JOIN products p ON p.id=oi.product_id
-        WHERE oi.order_id=?
+        WHERE oi.order_id=? AND COALESCE(oi.status, '') <> 'cancelled'
       `).all(ord.id);
       for (const it of orderItems) {
         items.push({
@@ -4278,6 +4279,42 @@ async function generateUniqueRestaurantSlug(name) {
         courses: Array.from(h.courses),
         items_summary: h.items.join(', '),
         message: `Sobremesa / Etapa aguardando liberação na ${cleanTableCode}`
+      });
+    }
+
+    // Avisos do Bar sobre bebidas lata/garrafa não prontas (enviado somente ao Terminal do Garçom)
+    const pendingBarNotices = await db.prepare(`
+      SELECT bn.id, bn.order_id, bn.order_item_id, bn.task_id, bn.table_id, bn.notice_type, bn.reason_label, bn.created_at,
+             oi.quantity, p.name AS product_name,
+             t.table_code, t.qr_code_token, t.assigned_waiter_name,
+             r.customer_name
+      FROM kds_bar_notices bn
+      JOIN table_orders o ON o.id = bn.order_id
+      JOIN table_order_items oi ON oi.id = bn.order_item_id
+      JOIN products p ON p.id = oi.product_id
+      LEFT JOIN restaurant_tables t ON t.id = COALESCE(bn.table_id, o.table_id)
+      LEFT JOIN reservations r ON r.id = o.reservation_id
+      WHERE bn.restaurant_id = ? AND bn.status = 'pending_waiter' AND o.status NOT IN ('delivered', 'cancelled')
+      ORDER BY bn.created_at ASC
+    `).all(restId);
+
+    for (const bn of pendingBarNotices) {
+      const cleanTableCode = bn.table_code ? (bn.table_code.toLowerCase().startsWith('mesa') ? bn.table_code : `Mesa ${bn.table_code}`) : 'Balcão';
+      alerts.push({
+        type: 'bar_notice',
+        notice_id: bn.id,
+        notice_type: bn.notice_type,
+        reason_label: bn.reason_label,
+        order_id: bn.order_id,
+        task_id: bn.task_id,
+        table_code: cleanTableCode,
+        table_id: bn.table_id,
+        qr_code_token: bn.qr_code_token,
+        customer_name: bn.customer_name || 'Cliente na Mesa',
+        items_summary: `${bn.quantity}x ${bn.product_name}`,
+        assigned_waiter: bn.assigned_waiter_name || null,
+        created_at: bn.created_at,
+        message: `Aviso do Bar (${bn.reason_label}) — ${bn.quantity}x ${bn.product_name} (${cleanTableCode})`
       });
     }
 
@@ -4832,7 +4869,8 @@ async function generateUniqueRestaurantSlug(name) {
     for (const ord of activeOrders) {
       const items = await db.prepare(`
         SELECT oi.id, oi.product_id, oi.quantity, oi.quantity_ready, oi.unit_price, oi.notes, oi.options_summary,
-               oi.course, oi.course_status, oi.status, oi.allergies_text, p.name AS product_name
+               oi.course, oi.course_status, oi.status, oi.allergies_text, p.name AS product_name,
+               p.is_beverage, p.beverage_type
         FROM table_order_items oi
         JOIN products p ON p.id = oi.product_id
         WHERE oi.order_id = ?
@@ -4856,6 +4894,29 @@ async function generateUniqueRestaurantSlug(name) {
 
       if (targetStation && !isExpoParam && tasks.length === 0) {
         continue;
+      }
+
+      const activeNotices = await db.prepare(`
+        SELECT id, task_id, notice_type, reason_label, status, created_at, resolved_by
+        FROM kds_bar_notices
+        WHERE order_id = ? AND status IN ('pending_waiter', 'customer_waiting')
+        ORDER BY created_at DESC
+      `).all(ord.id);
+      const noticeByTaskId = new Map();
+      for (const n of activeNotices) {
+        if (!noticeByTaskId.has(n.task_id)) {
+          noticeByTaskId.set(n.task_id, {
+            id: n.id,
+            notice_type: n.notice_type,
+            reason_label: n.reason_label,
+            status: n.status,
+            created_at: n.created_at,
+            resolved_by: n.resolved_by || null
+          });
+        }
+      }
+      for (const tk of tasks) {
+        tk.bar_notice = noticeByTaskId.get(tk.id) || null;
       }
 
       const createdMs = new Date(ord.created_at.replace(' ', 'T') + 'Z').getTime();
@@ -4927,6 +4988,7 @@ async function generateUniqueRestaurantSlug(name) {
       if (qtyCompleted >= task.quantity) {
         newStatus = 'station_ready';
         await db.prepare("UPDATE kds_station_tasks SET quantity_completed=?, status='station_ready', started_at=COALESCE(started_at, CURRENT_TIMESTAMP), ready_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(qtyCompleted, taskId);
+        await db.prepare("UPDATE kds_bar_notices SET status='resolved', resolved_at=COALESCE(resolved_at, CURRENT_TIMESTAMP) WHERE task_id=? AND status IN ('pending_waiter', 'customer_waiting')").run(taskId);
       } else {
         newStatus = 'preparing';
         await db.prepare("UPDATE kds_station_tasks SET quantity_completed=?, status='preparing', started_at=COALESCE(started_at, CURRENT_TIMESTAMP), updated_at=CURRENT_TIMESTAMP WHERE id=?").run(qtyCompleted, taskId);
@@ -4952,7 +5014,7 @@ async function generateUniqueRestaurantSlug(name) {
       }
 
       const orderItems = await db.prepare("SELECT status, course_status FROM table_order_items WHERE order_id=?").all(task.order_id);
-      const firedItems = orderItems.filter(i => i.course_status === 'fired');
+      const firedItems = orderItems.filter(i => i.course_status === 'fired' && i.status !== 'cancelled');
       const allFiredReady = firedItems.length > 0 && firedItems.every(i => i.status === 'station_ready');
       if (allFiredReady) {
         await db.prepare("UPDATE table_orders SET status='ready', kitchen_ready_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('pending','preparing')").run(task.order_id);
@@ -5046,6 +5108,168 @@ async function generateUniqueRestaurantSlug(name) {
     return json(res, 200, { ok: true, message: 'Retrabalho registrado com sucesso! Nova ordem enviada à estação.', rework_count: task.rework_count + 1 });
   }
 
+  // Helper compartilhado para cancelar tarefa/item e recalcular status do pedido
+  const cancelKdsTaskAndRecalcOrder = async (restId, task, { reason, wasteOccurred = 0, responsibleName = 'Gerência' }) => {
+    await db.prepare("UPDATE kds_station_tasks SET status='cancelled', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(task.id);
+    await db.prepare("UPDATE table_order_items SET status='cancelled', cancelled_at=CURRENT_TIMESTAMP, cancel_reason=? WHERE id=?").run(reason, task.order_item_id);
+
+    const remainingTasks = await db.prepare("SELECT status FROM kds_station_tasks WHERE order_id=? AND status <> 'cancelled'").all(task.order_id);
+    if (!remainingTasks.length) {
+      await db.prepare("UPDATE table_orders SET status='cancelled', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(task.order_id);
+    } else {
+      const firedRemaining = remainingTasks.filter(t => t.status !== 'waiting_release');
+      if (firedRemaining.length > 0 && firedRemaining.every(t => t.status === 'station_ready')) {
+        await db.prepare("UPDATE table_orders SET status='ready', kitchen_ready_at=COALESCE(kitchen_ready_at, CURRENT_TIMESTAMP), updated_at=CURRENT_TIMESTAMP WHERE id=?").run(task.order_id);
+      } else if (remainingTasks.some(t => t.status === 'preparing' || t.status === 'station_ready')) {
+        await db.prepare("UPDATE table_orders SET status='preparing', updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'").run(task.order_id);
+      } else {
+        await db.prepare("UPDATE table_orders SET status='pending', updated_at=CURRENT_TIMESTAMP WHERE id=? AND status <> 'cancelled'").run(task.order_id);
+      }
+    }
+
+    try {
+      await syncOrderFinancialSnapshot(db, task.order_id);
+      await recordOperationalEvent(db, { event_type: 'order_item_cancelled', restaurant_id: restId, order_id: task.order_id, order_item_id: task.order_item_id, metadata: { reason, waste_occurred: wasteOccurred } });
+    } catch {}
+
+    await db.prepare(`
+      INSERT INTO kds_events (id, restaurant_id, order_id, order_item_id, task_id, event_type, previous_state, new_state, responsible_name, reason, waste_occurred)
+      VALUES (?, ?, ?, ?, ?, 'task_cancelled', ?, 'cancelled', ?, ?, ?)
+    `).run(randomUUID(), restId, task.order_id, task.order_item_id, task.id, task.status, responsibleName, reason, wasteOccurred);
+  };
+
+  // 5b. Aviso do Bar para bebidas lata/garrafa não prontas -> notifica somente o Terminal do Garçom
+  const BAR_NOTICE_LABELS = {
+    chilling: 'Resfriando / Gelando',
+    restocking: 'Reposição de estoque / adega',
+    suggest_swap: 'Sem unidade gelada / sugerir troca'
+  };
+
+  const kdsBarNoticeMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/tasks\/([\w-]+)\/bar-notice$/);
+  if (kdsBarNoticeMatch && req.method === 'POST') {
+    const restId = kdsBarNoticeMatch[1];
+    const taskId = kdsBarNoticeMatch[2];
+    const d = await body(req).catch(() => ({}));
+    const noticeType = String(d?.notice_type || '').trim();
+    const reasonLabel = BAR_NOTICE_LABELS[noticeType];
+    if (!reasonLabel) {
+      return json(res, 400, { error: 'Tipo de aviso inválido. Use: chilling, restocking ou suggest_swap.' });
+    }
+
+    const task = await db.prepare('SELECT * FROM kds_station_tasks WHERE id=? AND restaurant_id=?').get(taskId, restId);
+    if (!task) return json(res, 404, { error: 'Tarefa não encontrada.' });
+    if (task.status === 'cancelled' || task.status === 'station_ready') {
+      return json(res, 400, { error: 'Não é possível enviar aviso para um item já concluído ou cancelado.' });
+    }
+
+    const ord = await db.prepare('SELECT table_id, reservation_id FROM table_orders WHERE id=?').get(task.order_id);
+    const createdBy = String(d?.responsible_name || 'Bar').trim();
+    const existing = await db.prepare(`
+      SELECT id FROM kds_bar_notices
+      WHERE task_id=? AND status IN ('pending_waiter', 'customer_waiting')
+      ORDER BY created_at DESC LIMIT 1
+    `).get(taskId);
+
+    let noticeId;
+    if (existing?.id) {
+      noticeId = existing.id;
+      await db.prepare(`
+        UPDATE kds_bar_notices
+        SET notice_type=?, reason_label=?, status='pending_waiter', created_by=?, resolved_by=NULL, resolved_at=NULL, created_at=CURRENT_TIMESTAMP
+        WHERE id=?
+      `).run(noticeType, reasonLabel, createdBy, noticeId);
+    } else {
+      noticeId = randomUUID();
+      await db.prepare(`
+        INSERT INTO kds_bar_notices (
+          id, restaurant_id, order_id, order_item_id, task_id, table_id,
+          notice_type, reason_label, status, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_waiter', ?)
+      `).run(noticeId, restId, task.order_id, task.order_item_id, taskId, ord?.table_id || null, noticeType, reasonLabel, createdBy);
+    }
+
+    await db.prepare(`
+      INSERT INTO kds_events (id, restaurant_id, order_id, order_item_id, task_id, event_type, previous_state, new_state, responsible_name, reason)
+      VALUES (?, ?, ?, ?, ?, 'bar_beverage_notice', ?, ?, ?, ?)
+    `).run(randomUUID(), restId, task.order_id, task.order_item_id, taskId, task.status, task.status, createdBy, reasonLabel);
+
+    try {
+      await recordOperationalEvent(db, {
+        event_type: 'bar_beverage_notice',
+        restaurant_id: restId,
+        table_id: ord?.table_id || null,
+        reservation_id: ord?.reservation_id || null,
+        order_id: task.order_id,
+        order_item_id: task.order_item_id,
+        metadata: { notice_type: noticeType, reason_label: reasonLabel }
+      });
+    } catch {}
+
+    return json(res, 200, {
+      ok: true,
+      notice_id: noticeId,
+      notice_type: noticeType,
+      reason_label: reasonLabel,
+      status: 'pending_waiter',
+      message: 'Garçom notificado sobre a bebida!'
+    });
+  }
+
+  // 5c. Garçom responde ao aviso do Bar (cliente aceitou aguardar ou desistiu sem cobrança)
+  const resolveBarNoticeMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/bar-notices\/([\w-]+)\/resolve$/);
+  if (resolveBarNoticeMatch && req.method === 'POST') {
+    const restId = resolveBarNoticeMatch[1];
+    const noticeId = resolveBarNoticeMatch[2];
+    const d = await body(req).catch(() => ({}));
+    const decision = String(d?.decision || '').trim();
+    if (!['wait', 'cancel'].includes(decision)) {
+      return json(res, 400, { error: 'Decisão inválida. Informe "wait" ou "cancel".' });
+    }
+
+    const notice = await db.prepare('SELECT * FROM kds_bar_notices WHERE id=? AND restaurant_id=?').get(noticeId, restId);
+    if (!notice) return json(res, 404, { error: 'Aviso do Bar não encontrado.' });
+
+    const waiterName = String(d?.waiter_name || 'Garçom no Salão').trim();
+    if (decision === 'wait') {
+      await db.prepare(`
+        UPDATE kds_bar_notices
+        SET status='customer_waiting', resolved_by=?, resolved_at=CURRENT_TIMESTAMP
+        WHERE id=?
+      `).run(waiterName, noticeId);
+      await db.prepare(`
+        INSERT INTO kds_events (id, restaurant_id, order_id, order_item_id, task_id, event_type, responsible_name, reason)
+        VALUES (?, ?, ?, ?, ?, 'bar_notice_customer_waiting', ?, 'Cliente aceitou aguardar bebida')
+      `).run(randomUUID(), restId, notice.order_id, notice.order_item_id, notice.task_id, waiterName);
+      return json(res, 200, {
+        ok: true,
+        notice_id: noticeId,
+        status: 'customer_waiting',
+        message: 'Confirmado! O Bar foi avisado que o cliente aceitou aguardar.'
+      });
+    }
+
+    await db.prepare(`
+      UPDATE kds_bar_notices
+      SET status='item_cancelled', resolved_by=?, resolved_at=CURRENT_TIMESTAMP
+      WHERE id=?
+    `).run(waiterName, noticeId);
+
+    const task = await db.prepare('SELECT * FROM kds_station_tasks WHERE id=?').get(notice.task_id);
+    if (task && task.status !== 'cancelled') {
+      await cancelKdsTaskAndRecalcOrder(restId, task, {
+        reason: `Cliente desistiu após aviso do Bar: ${notice.reason_label}`,
+        wasteOccurred: 0,
+        responsibleName: waiterName
+      });
+    }
+    return json(res, 200, {
+      ok: true,
+      notice_id: noticeId,
+      status: 'item_cancelled',
+      message: 'Bebida cancelada sem cobrança na conta da mesa!'
+    });
+  }
+
   // 6. Cancelamento de tarefa/item com motivo
   const kdsCancelTaskMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/kds\/tasks\/([\w-]+)\/cancel$/);
   if (kdsCancelTaskMatch && req.method === 'POST') {
@@ -5059,18 +5283,7 @@ async function generateUniqueRestaurantSlug(name) {
     const task = await db.prepare('SELECT * FROM kds_station_tasks WHERE id=? AND restaurant_id=?').get(taskId, restId);
     if (!task) return json(res, 404, { error: 'Tarefa não encontrada.' });
 
-    await db.prepare("UPDATE kds_station_tasks SET status='cancelled', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(taskId);
-    await db.prepare("UPDATE table_order_items SET status='cancelled', cancelled_at=CURRENT_TIMESTAMP, cancel_reason=? WHERE id=?").run(reason, task.order_item_id);
-    try {
-      await syncOrderFinancialSnapshot(db, task.order_id);
-      await recordOperationalEvent(db, { event_type: 'order_item_cancelled', restaurant_id: restId, order_id: task.order_id, order_item_id: task.order_item_id, metadata: { reason, waste_occurred: wasteOccurred } });
-    } catch {}
-
-    await db.prepare(`
-      INSERT INTO kds_events (id, restaurant_id, order_id, order_item_id, task_id, event_type, previous_state, new_state, responsible_name, reason, waste_occurred)
-      VALUES (?, ?, ?, ?, ?, 'task_cancelled', ?, 'cancelled', ?, ?, ?)
-    `).run(randomUUID(), restId, task.order_id, task.order_item_id, taskId, task.status, responsibleName, reason, wasteOccurred);
-
+    await cancelKdsTaskAndRecalcOrder(restId, task, { reason, wasteOccurred, responsibleName });
     return json(res, 200, { ok: true, message: 'Item cancelado com sucesso.' });
   }
 
@@ -5252,6 +5465,7 @@ async function generateUniqueRestaurantSlug(name) {
     } else if (newStatus === 'ready' || newStatus === 'delivered') {
       await db.prepare("UPDATE kds_station_tasks SET status='station_ready', quantity_completed=quantity, started_at=COALESCE(started_at, CURRENT_TIMESTAMP), ready_at=COALESCE(ready_at, CURRENT_TIMESTAMP), updated_at=CURRENT_TIMESTAMP WHERE order_id=? AND restaurant_id=? AND status IN ('queued','preparing')").run(orderId, restId);
       await db.prepare("UPDATE table_order_items SET status='station_ready', quantity_ready=quantity WHERE order_id=? AND status IN ('queued','preparing')").run(orderId);
+      await db.prepare("UPDATE kds_bar_notices SET status='resolved', resolved_at=COALESCE(resolved_at, CURRENT_TIMESTAMP) WHERE order_id=? AND status IN ('pending_waiter','customer_waiting')").run(orderId);
     }
 
     if (newStatus === 'ready') {
@@ -5636,10 +5850,27 @@ CREATE TABLE IF NOT EXISTS kds_rework_logs (
   responsible_name TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS kds_bar_notices (
+  id TEXT PRIMARY KEY,
+  restaurant_id TEXT NOT NULL REFERENCES restaurants(id) ON DELETE CASCADE,
+  order_id TEXT NOT NULL REFERENCES table_orders(id) ON DELETE CASCADE,
+  order_item_id TEXT NOT NULL REFERENCES table_order_items(id) ON DELETE CASCADE,
+  task_id TEXT NOT NULL REFERENCES kds_station_tasks(id) ON DELETE CASCADE,
+  table_id TEXT REFERENCES restaurant_tables(id) ON DELETE SET NULL,
+  notice_type TEXT NOT NULL CHECK(notice_type IN ('chilling', 'restocking', 'suggest_swap')),
+  reason_label TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending_waiter' CHECK(status IN ('pending_waiter', 'customer_waiting', 'item_cancelled', 'resolved')),
+  created_by TEXT,
+  resolved_by TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  resolved_at TEXT
+);
 CREATE INDEX IF NOT EXISTS idx_kds_stations_rest ON kds_stations(restaurant_id, active);
 CREATE INDEX IF NOT EXISTS idx_kds_tasks_station_status ON kds_station_tasks(station_id, status);
 CREATE INDEX IF NOT EXISTS idx_kds_tasks_order ON kds_station_tasks(order_id);
 CREATE INDEX IF NOT EXISTS idx_kds_events_order ON kds_events(order_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_kds_bar_notices_rest_status ON kds_bar_notices(restaurant_id, status);
+CREATE INDEX IF NOT EXISTS idx_kds_bar_notices_task ON kds_bar_notices(task_id);
 `);
 
   await allowTerraceDiningAreas();
