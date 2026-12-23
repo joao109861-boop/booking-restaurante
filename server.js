@@ -411,6 +411,16 @@ async function seedAmenitiesAndResources(restaurantId) {
 
 
 async function seedDrinksAndInclusions(restaurantId) {
+  const restRow = await db.prepare('SELECT currency_code, country_code FROM restaurants WHERE id=?').get(restaurantId);
+  const isBrazil = restRow?.currency_code === 'BRL' || restRow?.country_code === 'BR';
+  const targetCurrency = isBrazil ? 'BRL' : 'PYG';
+  const convertPygToTarget = (pygPrice) => {
+    const val = Number(pygPrice || 0);
+    if (!isBrazil) return val;
+    // Conversão realista PYG -> BRL (aprox. 1.250 PYG = R$ 1,00, arredondado para 0,50)
+    return Math.max(1, Math.round((val / 1250) * 2) / 2);
+  };
+
   const [hasInclusions, hasBeverages] = await Promise.all([
     db.prepare('SELECT 1 AS ok FROM inclusion_items WHERE restaurant_id=? LIMIT 1').get(restaurantId),
     db.prepare('SELECT 1 AS ok FROM products WHERE restaurant_id=? AND is_beverage=1 LIMIT 1').get(restaurantId)
@@ -429,7 +439,7 @@ async function seedDrinksAndInclusions(restaurantId) {
       await db.prepare(`
         INSERT OR IGNORE INTO inclusion_items (id, restaurant_id, name, price_pyg, applies_to, active, sort_order)
         VALUES (?, ?, ?, ?, ?, 1, ?)
-      `).run(randomUUID(), restaurantId, inc.name, inc.price_pyg, inc.applies_to, inc.sort_order);
+      `).run(randomUUID(), restaurantId, inc.name, convertPygToTarget(inc.price_pyg), inc.applies_to, inc.sort_order);
       const savedInc = await db.prepare('SELECT id FROM inclusion_items WHERE restaurant_id=? AND name=?').get(restaurantId, inc.name);
       if (savedInc?.id) inclusionMap.set(inc.name, savedInc.id);
     }
@@ -464,8 +474,8 @@ async function seedDrinksAndInclusions(restaurantId) {
           prodId = randomUUID();
           const ins = await db.prepare(`
             INSERT OR IGNORE INTO products (id, restaurant_id, category_id, name, description, price, currency_code, preparation_time_target_min, availability_status, active, sales_count, allows_inclusions, is_beverage, beverage_type)
-            VALUES (?, ?, ?, ?, ?, ?, 'PYG', 5, 'available', 1, 0, ?, 1, ?)
-          `).run(prodId, restaurantId, catId, item.name, item.desc, item.price, item.allows_inclusions ? 1 : 0, typeGroup.type);
+            VALUES (?, ?, ?, ?, ?, ?, ?, 5, 'available', 1, 0, ?, 1, ?)
+          `).run(prodId, restaurantId, catId, item.name, item.desc, convertPygToTarget(item.price), targetCurrency, item.allows_inclusions ? 1 : 0, typeGroup.type);
           if (!ins?.changes) {
             prod = await db.prepare('SELECT id FROM products WHERE restaurant_id=? AND name=?').get(restaurantId, item.name);
             prodId = prod?.id;
@@ -3882,9 +3892,9 @@ async function generateUniqueRestaurantSlug(name) {
     if (resId) {
       await db.prepare('DELETE FROM reservation_tables WHERE reservation_id=? AND table_id=?').run(resId, sourceTable.id);
       await db.prepare('INSERT OR IGNORE INTO reservation_tables (reservation_id, table_id) VALUES (?,?)').run(resId, targetTable.id);
-      await db.prepare('UPDATE table_orders SET table_id=? WHERE reservation_id=?').run(targetTable.id, resId);
+      await db.prepare('UPDATE table_orders SET table_id=? WHERE reservation_id=? AND paid_at IS NULL').run(targetTable.id, resId);
     }
-    await db.prepare('UPDATE table_orders SET table_id=? WHERE table_id=?').run(targetTable.id, sourceTable.id);
+    await db.prepare('UPDATE table_orders SET table_id=? WHERE table_id=? AND paid_at IS NULL').run(targetTable.id, sourceTable.id);
     try { await transferTableSession(db, { restaurantId: sourceTable.restaurant_id, fromTableId: sourceTable.id, toTableId: targetTable.id }); } catch {}
 
     return json(res, 200, {
@@ -4019,13 +4029,54 @@ async function generateUniqueRestaurantSlug(name) {
       reservation = await db.prepare('SELECT id, customer_name, customer_phone, adults_count, reservation_date, reservation_time, status, deposit_status, deposit_amount FROM reservations WHERE id=?').get(table.current_reservation_id);
     }
 
-    const orders = await db.prepare(`
-      SELECT o.id, o.origin, o.status, o.created_at
-      FROM table_orders o
-      WHERE (o.table_id=? OR (o.reservation_id IS NOT NULL AND o.reservation_id=?))
-        AND o.status <> 'cancelled'
-      ORDER BY o.created_at ASC
-    `).all(table.id, table.current_reservation_id || '');
+    const activeSess = await db.prepare(`
+      SELECT id FROM table_sessions
+      WHERE restaurant_id=? AND table_id=? AND status IN ('open','bill_requested')
+      ORDER BY occupied_at DESC LIMIT 1
+    `).get(table.restaurant_id, table.id);
+
+    const hasActiveTableContext = Boolean(
+      activeSess?.id ||
+      table.current_reservation_id ||
+      table.current_status === 'occupied' ||
+      table.current_status === 'bill_requested'
+    );
+
+    let orders = [];
+    if (hasActiveTableContext) {
+      if (activeSess?.id && table.current_reservation_id) {
+        orders = await db.prepare(`
+          SELECT o.id, o.origin, o.status, o.created_at
+          FROM table_orders o
+          WHERE o.restaurant_id=? AND o.status <> 'cancelled' AND o.paid_at IS NULL
+            AND (o.table_session_id=? OR o.reservation_id=?)
+          ORDER BY o.created_at ASC
+        `).all(table.restaurant_id, activeSess.id, table.current_reservation_id);
+      } else if (activeSess?.id) {
+        orders = await db.prepare(`
+          SELECT o.id, o.origin, o.status, o.created_at
+          FROM table_orders o
+          WHERE o.restaurant_id=? AND o.status <> 'cancelled' AND o.paid_at IS NULL
+            AND o.table_session_id=?
+          ORDER BY o.created_at ASC
+        `).all(table.restaurant_id, activeSess.id);
+      } else if (table.current_reservation_id) {
+        orders = await db.prepare(`
+          SELECT o.id, o.origin, o.status, o.created_at
+          FROM table_orders o
+          WHERE o.restaurant_id=? AND o.status <> 'cancelled' AND o.paid_at IS NULL
+            AND o.reservation_id=?
+          ORDER BY o.created_at ASC
+        `).all(table.restaurant_id, table.current_reservation_id);
+      } else {
+        orders = await db.prepare(`
+          SELECT o.id, o.origin, o.status, o.created_at
+          FROM table_orders o
+          WHERE o.restaurant_id=? AND o.table_id=? AND o.status <> 'cancelled' AND o.paid_at IS NULL
+          ORDER BY o.created_at ASC
+        `).all(table.restaurant_id, table.id);
+      }
+    }
 
     let items = [];
     for (const ord of orders) {
@@ -4120,6 +4171,16 @@ async function generateUniqueRestaurantSlug(name) {
 
     if (table.current_reservation_id) {
       await db.prepare("UPDATE reservations SET status='completed', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(table.current_reservation_id);
+    }
+    if (activeSess?.id && table.current_reservation_id) {
+      await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE restaurant_id=? AND (table_session_id=? OR reservation_id=? OR table_id=?) AND paid_at IS NULL")
+        .run(paymentId, table.restaurant_id, activeSess.id, table.current_reservation_id, table.id);
+    } else if (activeSess?.id) {
+      await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE restaurant_id=? AND (table_session_id=? OR table_id=?) AND paid_at IS NULL")
+        .run(paymentId, table.restaurant_id, activeSess.id, table.id);
+    } else {
+      await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE table_id=? AND paid_at IS NULL")
+        .run(paymentId, table.id);
     }
     await db.prepare("UPDATE table_orders SET status='delivered' WHERE table_id=? AND status IN ('pending','preparing','ready')").run(table.id);
     await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL, draft_cart_json=NULL WHERE id=?").run(table.id);
@@ -4624,6 +4685,16 @@ async function generateUniqueRestaurantSlug(name) {
 
     if (table.current_reservation_id) {
       await db.prepare("UPDATE reservations SET status='completed', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(table.current_reservation_id);
+    }
+    if (activeSess?.id && table.current_reservation_id) {
+      await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE restaurant_id=? AND (table_session_id=? OR reservation_id=? OR table_id=?) AND paid_at IS NULL")
+        .run(paymentId, table.restaurant_id, activeSess.id, table.current_reservation_id, table.id);
+    } else if (activeSess?.id) {
+      await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE restaurant_id=? AND (table_session_id=? OR table_id=?) AND paid_at IS NULL")
+        .run(paymentId, table.restaurant_id, activeSess.id, table.id);
+    } else {
+      await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE table_id=? AND paid_at IS NULL")
+        .run(paymentId, table.id);
     }
     await db.prepare("UPDATE table_orders SET status='delivered' WHERE table_id=? AND status IN ('pending','preparing','ready')").run(table.id);
     await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL, draft_cart_json=NULL WHERE id=?").run(table.id);
@@ -6062,6 +6133,8 @@ await addColumnIfMissingOn('waiter_calls', 'waiter_id', 'TEXT');
 await addColumnIfMissingOn('waiter_calls', 'waiter_name', 'TEXT');
 await addColumnIfMissingOn('table_orders', 'delivered_at', 'TEXT');
 await addColumnIfMissingOn('table_orders', 'delivered_by', 'TEXT');
+await addColumnIfMissingOn('table_orders', 'paid_at', 'TEXT');
+await addColumnIfMissingOn('table_orders', 'payment_id', 'TEXT');
 await ensureVisitReportsTable(db);
 
 const legacyIngredientCategories=await db.prepare(`SELECT DISTINCT i.restaurant_id,i.category_id,COALESCE(c.name,'Sem categoria') AS name FROM ingredients i LEFT JOIN ingredient_categories c ON c.id=i.category_id WHERE i.restaurant_category_id IS NULL`).all();
