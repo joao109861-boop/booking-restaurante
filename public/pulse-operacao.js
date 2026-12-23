@@ -184,14 +184,20 @@ function renderDashboard(data) {
   $('kpiIodAtualBar').style.width = `${Math.max(4, Math.min(100, kpis.iod_atual))}%`;
   $('kpiIodAtualBar').style.backgroundColor = pulse.color;
 
+  const reservedCount = Number(kpis.mesas_reservadas || 0);
   $('kpiIodProjetadoVal').textContent = `${kpis.iod_projetado}%`;
-  $('kpiIodProjetadoSub').textContent = `${kpis.mesas_reservadas} mesas reservadas/comprometidas`;
+  $('kpiIodProjetadoSub').textContent = reservedCount === 1
+    ? '1 mesa reservada/comprometida'
+    : `${reservedCount} mesas reservadas/comprometidas`;
   $('kpiIodProjetadoBadge').textContent = kpis.iod_projetado > 80 ? 'Alta demanda' : (kpis.iod_projetado > 50 ? 'Intenso' : 'Normal');
   $('kpiIodProjetadoBar').style.width = `${Math.max(4, Math.min(100, kpis.iod_projetado))}%`;
   $('kpiIodProjetadoBar').style.backgroundColor = kpis.iod_projetado > 80 ? '#7c3aed' : (kpis.iod_projetado > 50 ? '#dc2626' : '#d97706');
 
-  $('kpiMesasLivresVal').textContent = kpis.mesas_disponiveis;
-  $('kpiMesasLivresSub').textContent = `${kpis.mesas_disponiveis} mesas prontas para novo cliente`;
+  const availCount = Number(kpis.mesas_disponiveis || 0);
+  $('kpiMesasLivresVal').textContent = availCount;
+  $('kpiMesasLivresSub').textContent = availCount === 1
+    ? '1 mesa pronta para novo cliente'
+    : `${availCount} mesas prontas para novo cliente`;
   $('kpiScarcityMessage').textContent = `Status: ${pulse.scarcity_message}`;
   $('kpiScarcityMessage').className = `kpi-hint ${pulse.scarcity_level || 'available'}`;
 

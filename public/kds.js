@@ -150,7 +150,7 @@ async function loadRestaurants() {
       const opt = document.createElement('option');
       opt.value = r.id;
       opt.dataset.slug = r.slug || '';
-      opt.textContent = `${r.name} (${r.neighborhood || r.city || 'Assunção'})`;
+      opt.textContent = `${r.name} (${r.city || r.neighborhood || 'Assunção'})`;
       sel.appendChild(opt);
     });
 
