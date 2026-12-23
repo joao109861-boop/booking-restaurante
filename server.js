@@ -4773,18 +4773,20 @@ async function generateUniqueRestaurantSlug(name) {
     const table = await db.prepare('SELECT * FROM restaurant_tables WHERE id=? AND restaurant_id=?').get(tableId, restId);
     if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
 
+    const activeSess = await db.prepare("SELECT id FROM table_sessions WHERE restaurant_id=? AND table_id=? AND status IN ('open','bill_requested','paid','cleaning') ORDER BY occupied_at DESC LIMIT 1").get(restId, table.id);
+
     if (table.current_reservation_id) {
       await db.prepare("UPDATE reservations SET status='completed', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(table.current_reservation_id);
     }
     if (activeSess?.id && table.current_reservation_id) {
-      await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE restaurant_id=? AND (table_session_id=? OR reservation_id=? OR table_id=?) AND paid_at IS NULL")
-        .run(paymentId, table.restaurant_id, activeSess.id, table.current_reservation_id, table.id);
+      await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP) WHERE restaurant_id=? AND (table_session_id=? OR reservation_id=? OR table_id=?) AND paid_at IS NULL")
+        .run(table.restaurant_id, activeSess.id, table.current_reservation_id, table.id);
     } else if (activeSess?.id) {
-      await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE restaurant_id=? AND (table_session_id=? OR table_id=?) AND paid_at IS NULL")
-        .run(paymentId, table.restaurant_id, activeSess.id, table.id);
+      await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP) WHERE restaurant_id=? AND (table_session_id=? OR table_id=?) AND paid_at IS NULL")
+        .run(table.restaurant_id, activeSess.id, table.id);
     } else {
-      await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE table_id=? AND paid_at IS NULL")
-        .run(paymentId, table.id);
+      await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP) WHERE table_id=? AND paid_at IS NULL")
+        .run(table.id);
     }
     await db.prepare("UPDATE table_orders SET status='delivered' WHERE table_id=? AND status IN ('pending','preparing','ready')").run(table.id);
     await db.prepare("UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL, draft_cart_json=NULL WHERE id=?").run(table.id);
