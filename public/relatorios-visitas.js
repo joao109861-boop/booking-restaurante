@@ -34,8 +34,11 @@ function formatDateTime(raw) {
 
 function formatMoney(currency, amount) {
   const num = Number(amount || 0);
-  const code = currency || 'PYG';
-  if (code === 'PYG') return `₲ ${Math.round(num).toLocaleString('pt-BR')}`;
+  const code = String(currency || 'PYG').toUpperCase();
+  if (code === 'BRL') {
+    return `R$ ${num.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  if (code === 'PYG') return `GS ${Math.round(num).toLocaleString('pt-BR')}`;
   return `${code} ${num.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
