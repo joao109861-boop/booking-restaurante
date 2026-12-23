@@ -1585,6 +1585,116 @@ async function resolveGuestCheckinRequest(approvalToken, decision, resolvedBy = 
   throw new Error('Decisão inválida. Utilize approve ou deny.');
 }
 
+async function computeTableCheckoutSummary(dbInstance, table, { includeDemoFallback = false } = {}) {
+  let reservation = null;
+  if (table.current_reservation_id) {
+    reservation = await dbInstance.prepare('SELECT id, customer_name, customer_phone, adults_count, reservation_date, reservation_time, status, deposit_status, deposit_amount FROM reservations WHERE id=?').get(table.current_reservation_id);
+  }
+
+  const activeSess = await dbInstance.prepare(`
+    SELECT id FROM table_sessions
+    WHERE restaurant_id=? AND table_id=? AND status IN ('open','bill_requested')
+    ORDER BY occupied_at DESC LIMIT 1
+  `).get(table.restaurant_id, table.id);
+
+  const hasActiveTableContext = Boolean(
+    activeSess?.id ||
+    table.current_reservation_id ||
+    table.current_status === 'occupied' ||
+    table.current_status === 'bill_requested'
+  );
+
+  let orders = [];
+  if (hasActiveTableContext) {
+    if (activeSess?.id && table.current_reservation_id) {
+      orders = await dbInstance.prepare(`
+        SELECT o.id, o.origin, o.status, o.created_at
+        FROM table_orders o
+        WHERE o.restaurant_id=? AND o.status <> 'cancelled' AND o.paid_at IS NULL
+          AND (o.table_session_id=? OR o.reservation_id=?)
+        ORDER BY o.created_at ASC
+      `).all(table.restaurant_id, activeSess.id, table.current_reservation_id);
+    } else if (activeSess?.id) {
+      orders = await dbInstance.prepare(`
+        SELECT o.id, o.origin, o.status, o.created_at
+        FROM table_orders o
+        WHERE o.restaurant_id=? AND o.status <> 'cancelled' AND o.paid_at IS NULL
+          AND o.table_session_id=?
+        ORDER BY o.created_at ASC
+      `).all(table.restaurant_id, activeSess.id);
+    } else if (table.current_reservation_id) {
+      orders = await dbInstance.prepare(`
+        SELECT o.id, o.origin, o.status, o.created_at
+        FROM table_orders o
+        WHERE o.restaurant_id=? AND o.status <> 'cancelled' AND o.paid_at IS NULL
+          AND o.reservation_id=?
+        ORDER BY o.created_at ASC
+      `).all(table.restaurant_id, table.current_reservation_id);
+    } else {
+      orders = await dbInstance.prepare(`
+        SELECT o.id, o.origin, o.status, o.created_at
+        FROM table_orders o
+        WHERE o.restaurant_id=? AND o.table_id=? AND o.status <> 'cancelled' AND o.paid_at IS NULL
+        ORDER BY o.created_at ASC
+      `).all(table.restaurant_id, table.id);
+    }
+  }
+
+  const items = [];
+  for (const ord of orders) {
+    const orderItems = await dbInstance.prepare(`
+      SELECT oi.id, oi.quantity, oi.unit_price, oi.notes, oi.options_summary, p.name AS product_name
+      FROM table_order_items oi
+      JOIN products p ON p.id=oi.product_id
+      WHERE oi.order_id=? AND COALESCE(oi.status, '') <> 'cancelled'
+    `).all(ord.id);
+    for (const it of orderItems) {
+      items.push({
+        id: it.id,
+        product_name: it.product_name,
+        quantity: it.quantity,
+        unit_price: it.unit_price,
+        total_price: it.quantity * it.unit_price,
+        notes: it.notes,
+        options_summary: it.options_summary
+      });
+    }
+  }
+
+  let totalAmount = items.reduce((sum, it) => sum + (it.total_price || 0), 0);
+  if (includeDemoFallback && totalAmount === 0 && (table.current_status === 'occupied' || table.current_status === 'bill_requested')) {
+    const sampleProduct = await dbInstance.prepare('SELECT name, price FROM products WHERE restaurant_id=? AND active=1 ORDER BY price DESC LIMIT 1').get(table.restaurant_id);
+    if (sampleProduct) {
+      items.push({
+        id: randomUUID(),
+        product_name: sampleProduct.name,
+        quantity: 1,
+        unit_price: sampleProduct.price,
+        total_price: sampleProduct.price,
+        notes: 'Consumo registrado na mesa',
+        options_summary: null
+      });
+      totalAmount = sampleProduct.price;
+    }
+  }
+
+  const depositPaidAmount = reservation?.deposit_status === 'paid'
+    ? Math.max(0, Number(reservation.deposit_amount || 0))
+    : 0;
+  const netTotalAmount = Math.max(0, totalAmount - depositPaidAmount);
+
+  return {
+    reservation,
+    activeSess,
+    hasActiveTableContext,
+    orders,
+    items,
+    totalAmount,
+    depositPaidAmount,
+    netTotalAmount
+  };
+}
+
 export async function handleRequest(req, res) { try {
   await ensureReady();
   const u=new URL(req.url,'http://localhost');
@@ -3944,9 +4054,50 @@ async function generateUniqueRestaurantSlug(name) {
       return json(res, 400, { error: 'Nenhum item informado para o pedido.' });
     }
 
+    if (table.current_status !== 'occupied' && table.current_status !== 'bill_requested') {
+      return json(res, 403, { error: 'A mesa precisa estar ocupada para registrar pedidos.' });
+    }
+
+    const validatedItems = [];
+    for (const item of d.items) {
+      const productId = typeof item?.product_id === 'string' ? item.product_id.trim() : '';
+      if (!productId) {
+        return json(res, 400, { error: 'Produto inválido ou indisponível para este restaurante.' });
+      }
+      const product = await db.prepare('SELECT id, name, price, preparation_time_target_min, active FROM products WHERE id=? AND restaurant_id=? AND active=1').get(productId, table.restaurant_id);
+      if (!product) {
+        return json(res, 400, { error: 'Produto inválido ou indisponível para este restaurante.' });
+      }
+
+      const qty = Number(item.quantity ?? 1);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
+        return json(res, 400, { error: 'Quantidade inválida para o item.' });
+      }
+
+      const catalogPrice = Number(product.price || 0);
+      const optionsSummary = item.options_summary?.trim() || null;
+      let effectivePrice = catalogPrice;
+      if (item.unit_price !== undefined && item.unit_price !== null && item.unit_price !== '') {
+        const clientPrice = Number(item.unit_price);
+        if (!Number.isFinite(clientPrice) || clientPrice < 0 || clientPrice + 0.01 < catalogPrice) {
+          return json(res, 400, { error: 'Preço do item inválido ou divergente do cardápio.' });
+        }
+        effectivePrice = (optionsSummary && clientPrice > catalogPrice) ? clientPrice : catalogPrice;
+      }
+
+      validatedItems.push({
+        product_id: product.id,
+        quantity: qty,
+        unit_price: effectivePrice,
+        notes: item.notes?.trim() || null,
+        options_summary: optionsSummary,
+        preparation_time_target_min: Number(product.preparation_time_target_min || item.preparation_time_target_min || 20)
+      });
+    }
+
     const orderId = randomUUID();
     const origin = d.origin || 'tablet';
-    const prepTime = d.items.reduce((acc, cur) => Math.max(acc, Number(cur.preparation_time_target_min || 20)), 20);
+    const prepTime = validatedItems.reduce((acc, cur) => Math.max(acc, Number(cur.preparation_time_target_min || 20)), 20);
     let tableSession = null;
     try {
       tableSession = await ensureActiveTableSession(db, {
@@ -3970,14 +4121,14 @@ async function generateUniqueRestaurantSlug(name) {
       VALUES (?,?,?,?,?,?,?,?,?,?,NULL)
     `).run(orderId, table.restaurant_id, table.id, table.current_reservation_id || null, tableSession?.id || null, tableSession?.waiter_id || null, table.current_reservation_id ? 'reservation' : 'dine_in', origin, 'pending', prepTime);
 
-    for (const item of d.items) {
+    for (const item of validatedItems) {
       const orderItemId = randomUUID();
       await db.prepare(`
         INSERT INTO table_order_items (id, order_id, product_id, quantity, unit_price, notes, options_summary)
         VALUES (?,?,?,?,?,?,?)
       `).run(
-        orderItemId, orderId, item.product_id, parseInt(item.quantity || '1', 10),
-        Number(item.unit_price || 0), item.notes?.trim() || null, item.options_summary?.trim() || null
+        orderItemId, orderId, item.product_id, item.quantity,
+        item.unit_price, item.notes, item.options_summary
       );
       await recordOperationalEvent(db, {
         event_type: 'order_item_created',
@@ -4025,111 +4176,16 @@ async function generateUniqueRestaurantSlug(name) {
     `).get(token, token);
     if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
 
-    let reservation = null;
-    if (table.current_reservation_id) {
-      reservation = await db.prepare('SELECT id, customer_name, customer_phone, adults_count, reservation_date, reservation_time, status, deposit_status, deposit_amount FROM reservations WHERE id=?').get(table.current_reservation_id);
-    }
-
-    const activeSess = await db.prepare(`
-      SELECT id FROM table_sessions
-      WHERE restaurant_id=? AND table_id=? AND status IN ('open','bill_requested')
-      ORDER BY occupied_at DESC LIMIT 1
-    `).get(table.restaurant_id, table.id);
-
-    const hasActiveTableContext = Boolean(
-      activeSess?.id ||
-      table.current_reservation_id ||
-      table.current_status === 'occupied' ||
-      table.current_status === 'bill_requested'
-    );
-
-    let orders = [];
-    if (hasActiveTableContext) {
-      if (activeSess?.id && table.current_reservation_id) {
-        orders = await db.prepare(`
-          SELECT o.id, o.origin, o.status, o.created_at
-          FROM table_orders o
-          WHERE o.restaurant_id=? AND o.status <> 'cancelled' AND o.paid_at IS NULL
-            AND (o.table_session_id=? OR o.reservation_id=?)
-          ORDER BY o.created_at ASC
-        `).all(table.restaurant_id, activeSess.id, table.current_reservation_id);
-      } else if (activeSess?.id) {
-        orders = await db.prepare(`
-          SELECT o.id, o.origin, o.status, o.created_at
-          FROM table_orders o
-          WHERE o.restaurant_id=? AND o.status <> 'cancelled' AND o.paid_at IS NULL
-            AND o.table_session_id=?
-          ORDER BY o.created_at ASC
-        `).all(table.restaurant_id, activeSess.id);
-      } else if (table.current_reservation_id) {
-        orders = await db.prepare(`
-          SELECT o.id, o.origin, o.status, o.created_at
-          FROM table_orders o
-          WHERE o.restaurant_id=? AND o.status <> 'cancelled' AND o.paid_at IS NULL
-            AND o.reservation_id=?
-          ORDER BY o.created_at ASC
-        `).all(table.restaurant_id, table.current_reservation_id);
-      } else {
-        orders = await db.prepare(`
-          SELECT o.id, o.origin, o.status, o.created_at
-          FROM table_orders o
-          WHERE o.restaurant_id=? AND o.table_id=? AND o.status <> 'cancelled' AND o.paid_at IS NULL
-          ORDER BY o.created_at ASC
-        `).all(table.restaurant_id, table.id);
-      }
-    }
-
-    let items = [];
-    for (const ord of orders) {
-      const orderItems = await db.prepare(`
-        SELECT oi.id, oi.quantity, oi.unit_price, oi.notes, oi.options_summary, p.name AS product_name
-        FROM table_order_items oi
-        JOIN products p ON p.id=oi.product_id
-        WHERE oi.order_id=? AND COALESCE(oi.status, '') <> 'cancelled'
-      `).all(ord.id);
-      for (const it of orderItems) {
-        items.push({
-          id: it.id,
-          product_name: it.product_name,
-          quantity: it.quantity,
-          unit_price: it.unit_price,
-          total_price: it.quantity * it.unit_price,
-          notes: it.notes,
-          options_summary: it.options_summary
-        });
-      }
-    }
-
-    let totalAmount = items.reduce((sum, it) => sum + (it.total_price || 0), 0);
-    if (totalAmount === 0 && (table.current_status === 'occupied' || table.current_status === 'bill_requested')) {
-      const sampleProduct = await db.prepare('SELECT name, price FROM products WHERE restaurant_id=? AND active=1 ORDER BY price DESC LIMIT 1').get(table.restaurant_id);
-      if (sampleProduct) {
-        items.push({
-          id: randomUUID(),
-          product_name: sampleProduct.name,
-          quantity: 1,
-          unit_price: sampleProduct.price,
-          total_price: sampleProduct.price,
-          notes: 'Consumo registrado na mesa',
-          options_summary: null
-        });
-        totalAmount = sampleProduct.price;
-      }
-    }
-
-    const depositPaidAmount = reservation?.deposit_status === 'paid'
-      ? Math.max(0, Number(reservation.deposit_amount || 0))
-      : 0;
-    const netTotalAmount = Math.max(0, totalAmount - depositPaidAmount);
+    const summary = await computeTableCheckoutSummary(db, table, { includeDemoFallback: true });
 
     return json(res, 200, {
       ok: true,
       table,
-      reservation,
-      items,
-      total_amount: totalAmount,
-      deposit_paid_amount: depositPaidAmount,
-      net_total_amount: netTotalAmount,
+      reservation: summary.reservation,
+      items: summary.items,
+      total_amount: summary.totalAmount,
+      deposit_paid_amount: summary.depositPaidAmount,
+      net_total_amount: summary.netTotalAmount,
       currency_code: table.currency_code || 'PYG'
     });
   }
@@ -4140,14 +4196,44 @@ async function generateUniqueRestaurantSlug(name) {
     const table = await db.prepare('SELECT * FROM restaurant_tables WHERE (qr_code_token=? OR id=?) AND active=1').get(token, token);
     if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
 
+    const summary = await computeTableCheckoutSummary(db, table, { includeDemoFallback: false });
+    if (!summary.hasActiveTableContext) {
+      return json(res, 409, { error: 'Mesa livre ou sem conta em aberto para fechamento.' });
+    }
+
     const d = await body(req);
-    const totalAmount = Number(d.total_amount || 0);
+    const payments = Array.isArray(d.payments) ? d.payments : [];
+    for (const p of payments) {
+      const amount = Number(p?.amount);
+      if (p?.amount === undefined || p?.amount === null || p?.amount === '' || !Number.isFinite(amount) || amount < 0) {
+        return json(res, 400, { error: 'Valor de pagamento inválido.' });
+      }
+    }
+    const paidSum = payments.reduce((sum, p) => sum + Number(p.amount), 0);
+    const requiredAmount = summary.netTotalAmount;
+    if (requiredAmount > 0 && (payments.length === 0 || paidSum + 0.01 < requiredAmount)) {
+      return json(res, 400, {
+        error: 'Valor pago insuficiente para quitar a conta da mesa.',
+        required_amount: requiredAmount,
+        paid_amount: paidSum
+      });
+    }
+    if (d.total_amount !== undefined && d.total_amount !== null && d.total_amount !== '') {
+      const claimedTotal = Number(d.total_amount);
+      if (!Number.isFinite(claimedTotal) || claimedTotal + 0.01 < requiredAmount) {
+        return json(res, 400, {
+          error: 'Total informado diverge do valor devido pela mesa.',
+          required_amount: requiredAmount
+        });
+      }
+    }
+
+    const totalAmount = summary.totalAmount > 0 ? summary.totalAmount : paidSum;
     const payersCount = Number(d.payers_count || 1);
     const splitType = d.split_type || 'equal';
-    const payments = Array.isArray(d.payments) ? d.payments : [];
 
     const paymentId = randomUUID();
-    const activeSess = await db.prepare("SELECT id FROM table_sessions WHERE restaurant_id=? AND table_id=? AND status IN ('open','bill_requested','paid') ORDER BY occupied_at DESC LIMIT 1").get(table.restaurant_id, table.id);
+    const activeSess = summary.activeSess;
     await db.prepare(`
       INSERT INTO table_payments (id, restaurant_id, table_id, reservation_id, table_session_id, total_amount, payers_count, split_type, payments_data, tip_amount)
       VALUES (?,?,?,?,?,?,?,?,?,?)
