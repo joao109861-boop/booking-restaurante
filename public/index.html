@@ -38,6 +38,52 @@
         <div class="editor-head"><div><p class="eyebrow" id="formStatusEyebrow">RASCUNHO</p><h2 id="formTitle">Novo restaurante</h2></div><div class="actions"><button type="button" id="editRestaurant" class="text-button" hidden>Editar</button><button type="button" id="deleteRestaurant" class="text-button danger" hidden>Excluir</button></div></div>
         <section class="form-section"><div class="section-title"><div><h3>Imagens e vídeo do local</h3><p class="help">Fachada, mesas montadas, estacionamento e outros ambientes. Até 10 imagens e 2 vídeos (pelo menos <strong>1 vídeo obrigatório</strong> para publicar e confirmar a existência do local).</p></div><button type="button" class="button small" id="addLocationMedia">+ Adicionar mídia</button></div><div id="locationMediaGallery" class="media-gallery" aria-live="polite"></div></section>
         <section class="form-section"><h3>Informações essenciais</h3><div class="grid two"><label>Nome do restaurante*<input name="name" required placeholder="Ex.: Casa Assunção"></label><label>Razão social<input name="legal_name" placeholder="Opcional"></label><label>Telefone<input name="phone" placeholder="+595981000000"></label><label>Link de rede social<input name="social_url" type="url" placeholder="https://"></label><label>Faixa de preço<select name="price_range"><option value="">Não informado</option><option value="1">$</option><option value="2">$$</option><option value="3">$$$</option><option value="4">$$$$</option></select></label><label>Moeda<select name="currency_code"><option value="PYG">PYG — Guarani</option></select></label><label class="wide">PIN de Logout dos Tablets (4 a 6 dígitos)<input name="tablet_logout_pin" type="password" inputmode="numeric" pattern="\d{4,6}" maxlength="6" autocomplete="new-password" placeholder="Ex.: 1234 (deixe vazio para manter)"><small id="tabletPinHint" class="help" style="margin:4px 0 0;display:block">Protege a desvinculação dos tablets nas mesas.</small></label></div></section>
+        <section class="form-section" id="dedicatedWaiterSection">
+          <h3>Garçom Exclusivo / Dedicado</h3>
+          <p class="help">Permita que clientes solicitem um garçom dedicado durante a reserva. A quantidade simultânea é validada contra os garçons ativos cadastrados.</p>
+          <div class="grid two">
+            <label>Disponibilizar Garçom Exclusivo?
+              <select name="dedicated_waiter_enabled">
+                <option value="0">Não</option>
+                <option value="1">Sim</option>
+              </select>
+            </label>
+            <label>Valor do serviço (na moeda do restaurante)
+              <input name="dedicated_waiter_price" type="number" min="0" step="0.01" placeholder="Ex.: 180000">
+            </label>
+            <label class="wide">Qtd. máxima simultânea de garçons exclusivos
+              <input name="dedicated_waiter_max_concurrent" type="number" min="0" step="1" placeholder="Ex.: 2">
+              <small id="dedicatedWaiterHint" class="help" style="margin:4px 0 0;display:block">O valor é cobrado na conta final da mesa (sem sinal antecipado).</small>
+            </label>
+          </div>
+        </section>
+        <section class="form-section" id="amenitiesSection">
+          <h3>Comodidades do local</h3>
+          <p class="help">Selecione exatamente o que o estabelecimento oferece. Essas opções alimentam os filtros da vitrine e o Concierge de IA.</p>
+          <div class="grid two">
+            <label style="display:flex;align-items:center;gap:8px;flex-direction:row;"><input type="checkbox" id="amenity_kids_area" name="amenity_kids_area" value="1"> 🧸 Área Kids</label>
+            <label style="display:flex;align-items:center;gap:8px;flex-direction:row;"><input type="checkbox" id="amenity_pet_friendly" name="amenity_pet_friendly" value="1"> 🐾 Área Pets (Pet Friendly)</label>
+            <label style="display:flex;align-items:center;gap:8px;flex-direction:row;"><input type="checkbox" id="amenity_valet_parking" name="amenity_valet_parking" value="1"> 🚗 Valet</label>
+            <label style="display:flex;align-items:center;gap:8px;flex-direction:row;"><input type="checkbox" id="amenity_parking_lot" name="amenity_parking_lot" value="1"> 🅿️ Estacionamento próprio</label>
+          </div>
+        </section>
+        <section class="form-section" id="eventsSection">
+          <h3>Eventos &amp; grupos especiais</h3>
+          <p class="help">Defina quais tipos de evento o restaurante aceita e a lotação máxima para aparecer nos filtros e orientar clientes e o Concierge de IA.</p>
+          <div class="grid two">
+            <label style="display:flex;align-items:center;gap:8px;flex-direction:row;"><input type="checkbox" name="accepts_corporate_events" value="1"> 🏢 Aceita eventos corporativos</label>
+            <label style="display:flex;align-items:center;gap:8px;flex-direction:row;"><input type="checkbox" name="accepts_birthday_events" value="1"> 🎂 Aceita aniversários</label>
+            <label style="display:flex;align-items:center;gap:8px;flex-direction:row;"><input type="checkbox" name="accepts_group_events" value="1"> 🥂 Aceita confraternizações</label>
+            <label style="display:flex;align-items:center;gap:8px;flex-direction:row;"><input type="checkbox" name="has_private_event_space" value="1"> 🚪 Possui espaço privativo / VIP</label>
+            <label style="display:flex;align-items:center;gap:8px;flex-direction:row;"><input type="checkbox" name="events_fixed_menu_available" value="1"> 📋 Oferece menu fechado / pacotes</label>
+            <label>Capacidade máxima para eventos (lugares)
+              <input name="events_max_capacity" type="number" min="0" step="1" placeholder="Ex.: 60">
+            </label>
+            <label class="wide">Infraestrutura e observações para eventos
+              <textarea name="events_notes" rows="2" placeholder="Ex.: Projetor, sistema de som, microfone, espaço para decoração..."></textarea>
+            </label>
+          </div>
+        </section>
         <section class="form-section" id="locationSection">
           <div class="section-title">
             <div>

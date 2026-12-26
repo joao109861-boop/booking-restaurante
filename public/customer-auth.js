@@ -11,6 +11,130 @@
   let pendingResolve = null;
   let deferredInstallPrompt = null;
   let activePromptReason = '';
+  const LAST_EMAIL_KEY = 'booking_last_login_email';
+  const promptDismissKey = userId => `booking_face_prompt_dismissed_${userId}`;
+
+  let faceApiPromise = null;
+  let faceStream = null;
+  let faceScanTimer = null;
+  let faceSessionSeq = 0;
+  let faceMode = null; // 'login' | 'enroll'
+  let faceActiveEmail = '';
+  let faceActiveChallengeId = null;
+  let faceEnrollOnSuccess = null;
+  let faceCloseTimer = null;
+
+  function loadFaceApi() {
+    if (window.faceapi && window.faceapi.nets?.faceRecognitionNet?.isLoaded) {
+      return Promise.resolve(window.faceapi);
+    }
+    if (!faceApiPromise) {
+      faceApiPromise = (async () => {
+        if (!window.faceapi) {
+          await new Promise((resolve, reject) => {
+            const existing = document.querySelector('script[data-face-api="1"]');
+            if (existing) {
+              existing.addEventListener('load', () => resolve(), { once: true });
+              existing.addEventListener('error', () => reject(new Error('Falha ao carregar o motor de reconhecimento facial.')), { once: true });
+              return;
+            }
+            const s = document.createElement('script');
+            s.src = '/vendor/face-api.js';
+            s.async = true;
+            s.dataset.faceApi = '1';
+            s.onload = () => resolve();
+            s.onerror = () => reject(new Error('Falha ao carregar o motor de reconhecimento facial (/vendor/face-api.js).'));
+            document.head.appendChild(s);
+          });
+        }
+        const api = window.faceapi;
+        if (!api) throw new Error('Motor de reconhecimento facial indisponível.');
+        await Promise.all([
+          api.nets.tinyFaceDetector.isLoaded ? Promise.resolve() : api.nets.tinyFaceDetector.loadFromUri('/models'),
+          api.nets.faceLandmark68TinyNet.isLoaded ? Promise.resolve() : api.nets.faceLandmark68TinyNet.loadFromUri('/models'),
+          api.nets.faceRecognitionNet.isLoaded ? Promise.resolve() : api.nets.faceRecognitionNet.loadFromUri('/models')
+        ]);
+        return api;
+      })().catch(err => {
+        faceApiPromise = null;
+        throw err;
+      });
+    }
+    return faceApiPromise;
+  }
+
+  function stopFaceCamera() {
+    faceSessionSeq += 1;
+    if (faceScanTimer) {
+      clearTimeout(faceScanTimer);
+      faceScanTimer = null;
+    }
+    if (faceCloseTimer) {
+      clearTimeout(faceCloseTimer);
+      faceCloseTimer = null;
+    }
+    if (faceStream) {
+      try {
+        faceStream.getTracks().forEach(t => t.stop());
+      } catch {}
+      faceStream = null;
+    }
+    const video = modalEl?.querySelector('#custFaceVideo');
+    if (video) {
+      try {
+        video.pause();
+        video.srcObject = null;
+      } catch {}
+    }
+  }
+
+  function rememberLoginEmail(email) {
+    try {
+      const clean = String(email || '').trim().toLowerCase();
+      if (clean) localStorage.setItem(LAST_EMAIL_KEY, clean);
+    } catch {}
+  }
+
+  function getRememberedEmail() {
+    try {
+      return localStorage.getItem(LAST_EMAIL_KEY) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function isFacePromptDismissed(userId) {
+    if (!userId) return true;
+    try {
+      return localStorage.getItem(promptDismissKey(userId)) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function dismissFacePromptForever(userId) {
+    if (!userId) return;
+    try {
+      localStorage.setItem(promptDismissKey(userId), '1');
+    } catch {}
+  }
+
+  function formatCameraError(err) {
+    const name = err?.name || '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      return 'Permissão da câmera negada. Libere o acesso à câmera no navegador e tente novamente.';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return 'Nenhuma câmera encontrada neste dispositivo.';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return 'A câmera está em uso por outro aplicativo. Feche-o e tente novamente.';
+    }
+    if (name === 'SecurityError') {
+      return 'O acesso à câmera exige conexão segura (HTTPS ou localhost).';
+    }
+    return err?.message || 'Não foi possível abrir a câmera.';
+  }
 
   // ---------------------------------------------------------------- Base64URL <-> ArrayBuffer (WebAuthn)
   function b64urlToBuf(str) {
@@ -240,11 +364,46 @@
           </label>
           <button type="button" class="cust-link-btn" id="custShowForgotBtn">Esqueci minha senha</button>
           <button type="submit" class="button" id="custLoginSubmit">Entrar</button>
-          <div id="custPasskeyWrap" hidden>
+          <div id="custFaceLoginWrap">
             <div class="cust-divider">ou</div>
-            <button type="button" class="cust-passkey-btn" id="custPasskeyLoginBtn">Entrar com Face ID / Biometria (Passkey)</button>
+            <button type="button" class="cust-passkey-btn" id="custFaceLoginBtn">Entrar com Reconhecimento Facial</button>
           </div>
         </form>
+
+        <div id="custFaceInviteView" class="cust-face-invite-box" hidden>
+          <p class="cust-face-invite-text">
+            Entre nas próximas visitas em segundos usando apenas a câmera do seu celular ou computador.
+          </p>
+          <p class="cust-face-privacy-note">
+            <strong>Privacidade (LGPD):</strong> nenhuma foto é enviada ou salva. Guardamos apenas um vetor numérico criptográfico de 128 dimensões para comparação 1:1 com o seu e-mail.
+          </p>
+          <label class="cust-check cust-face-lgpd-label">
+            <input type="checkbox" id="custFaceLgpdCheck">
+            <span>Autorizo o uso da minha biometria facial exclusivamente para login na minha conta (LGPD).</span>
+          </label>
+          <div class="cust-face-invite-actions">
+            <button type="button" class="button" id="custFaceStartEnrollBtn">Ativar com a câmera</button>
+            <button type="button" class="cust-passkey-btn" id="custFaceSkipEnrollBtn">Agora não</button>
+          </div>
+          <button type="button" class="cust-link-btn" id="custFaceDismissForeverBtn">Não perguntar novamente</button>
+        </div>
+
+        <div id="custFaceCameraView" class="cust-face-camera-view" hidden>
+          <div class="cust-face-stage" id="custFaceStage" data-state="idle">
+            <video id="custFaceVideo" playsinline muted autoplay></video>
+            <div class="cust-face-oval" aria-hidden="true"></div>
+          </div>
+          <div id="custFaceSteps" class="cust-face-steps" hidden>
+            <span class="cust-face-step" data-step="1">Amostra 1/3</span>
+            <span class="cust-face-step" data-step="2">Amostra 2/3</span>
+            <span class="cust-face-step" data-step="3">Amostra 3/3</span>
+          </div>
+          <p id="custFaceStatus" class="cust-face-status">Preparando câmera...</p>
+          <div class="cust-face-camera-actions">
+            <button type="button" class="button" id="custFaceRetryBtn" hidden>Tentar novamente</button>
+            <button type="button" class="cust-passkey-btn" id="custFaceCancelBtn">Voltar / Usar senha</button>
+          </div>
+        </div>
 
         <form id="custRegisterForm" class="cust-form-grid" hidden>
           <div class="cust-form-row-2">
@@ -284,9 +443,12 @@
     `;
     document.body.appendChild(modalEl);
 
-    modalEl.querySelector('#custModalClose').onclick = () => closeModal(null);
+    modalEl.querySelector('#custModalClose').onclick = () => closeModal(currentAccount && !modalEl.querySelector('#custFaceInviteView').hidden ? currentAccount : null);
     modalEl.addEventListener('click', ev => {
-      if (ev.target === modalEl) closeModal(null);
+      if (ev.target === modalEl) {
+        const isPostLogin = !modalEl.querySelector('#custFaceInviteView').hidden;
+        closeModal(isPostLogin ? currentAccount : null);
+      }
     });
 
     const tabBtns = modalEl.querySelectorAll('.cust-tab-btn');
@@ -294,15 +456,10 @@
       btn.onclick = () => switchTab(btn.dataset.tab);
     });
 
-    if (window.PublicKeyCredential) {
-      modalEl.querySelector('#custPasskeyWrap').hidden = false;
-    }
-
     modalEl.querySelector('#custShowForgotBtn').onclick = () => {
+      stopFaceCamera();
       clearModalAlert();
-      modalEl.querySelector('#custLoginForm').hidden = true;
-      modalEl.querySelector('#custRegisterForm').hidden = true;
-      modalEl.querySelector('#custForgotForm').hidden = false;
+      showModalView('forgot');
       modalEl.querySelector('#custForgotEmail').value = modalEl.querySelector('#custLoginEmail').value || '';
     };
 
@@ -312,6 +469,7 @@
       ev.preventDefault();
       clearModalAlert();
       const btn = modalEl.querySelector('#custLoginSubmit');
+      const email = modalEl.querySelector('#custLoginEmail').value.trim();
       btn.disabled = true;
       try {
         const res = await fetch('/api/customer/auth/login', {
@@ -319,13 +477,14 @@
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
           body: JSON.stringify({
-            email: modalEl.querySelector('#custLoginEmail').value.trim(),
+            email,
             password: modalEl.querySelector('#custLoginPassword').value
           })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Falha ao entrar.');
-        onAuthSuccess(data.account);
+        rememberLoginEmail(email);
+        onAuthSuccess(data.account, { faceRecognitionEnabled: Boolean(data.face_recognition_enabled) });
       } catch (err) {
         showModalAlert(err.message, 'error');
       } finally {
@@ -337,6 +496,7 @@
       ev.preventDefault();
       clearModalAlert();
       const btn = modalEl.querySelector('#custRegSubmit');
+      const email = modalEl.querySelector('#custRegEmail').value.trim();
       btn.disabled = true;
       try {
         const res = await fetch('/api/customer/auth/register', {
@@ -346,7 +506,7 @@
           body: JSON.stringify({
             first_name: modalEl.querySelector('#custRegFirst').value.trim(),
             last_name: modalEl.querySelector('#custRegLast').value.trim(),
-            email: modalEl.querySelector('#custRegEmail').value.trim(),
+            email,
             password: modalEl.querySelector('#custRegPass').value,
             lgpd_accepted: modalEl.querySelector('#custRegLgpd').checked,
             marketing_opt_in: modalEl.querySelector('#custRegMkt').checked
@@ -354,7 +514,8 @@
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Falha ao cadastrar.');
-        onAuthSuccess(data.account);
+        rememberLoginEmail(email);
+        onAuthSuccess(data.account, { faceRecognitionEnabled: Boolean(data.face_recognition_enabled) });
       } catch (err) {
         showModalAlert(err.message, 'error');
       } finally {
@@ -379,38 +540,340 @@
       }
     };
 
-    modalEl.querySelector('#custPasskeyLoginBtn').onclick = async () => {
+    modalEl.querySelector('#custFaceLoginBtn').onclick = () => {
+      startFaceLoginFlow();
+    };
+
+    modalEl.querySelector('#custFaceStartEnrollBtn').onclick = () => {
       clearModalAlert();
-      try {
-        const email = modalEl.querySelector('#custLoginEmail').value.trim();
-        const optRes = await fetch('/api/customer/passkeys/login/options', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          body: JSON.stringify({ email })
-        });
-        const optData = await optRes.json();
-        if (!optRes.ok) throw new Error(optData.error || 'Falha ao iniciar Passkey.');
-        const assertion = await webauthnGet(optData.options);
-        const verRes = await fetch('/api/customer/passkeys/login/verify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          body: JSON.stringify({ challenge_id: optData.challenge_id, response: assertion })
-        });
-        const verData = await verRes.json();
-        if (!verRes.ok) throw new Error(verData.error || 'Passkey não reconhecida.');
-        onAuthSuccess(verData.account);
-      } catch (err) {
-        if (err?.name === 'AbortError' || err?.name === 'NotAllowedError') {
-          showModalAlert('Autenticação biométrica cancelada.', 'error');
+      const lgpd = modalEl.querySelector('#custFaceLgpdCheck');
+      if (!lgpd.checked) {
+        showModalAlert('Marque a autorização LGPD biométrica antes de abrir a câmera.', 'error');
+        return;
+      }
+      startFaceEnrollFlow();
+    };
+
+    modalEl.querySelector('#custFaceSkipEnrollBtn').onclick = () => {
+      stopFaceCamera();
+      closeModal(currentAccount);
+    };
+
+    modalEl.querySelector('#custFaceDismissForeverBtn').onclick = () => {
+      if (currentAccount?.user_id) dismissFacePromptForever(currentAccount.user_id);
+      stopFaceCamera();
+      closeModal(currentAccount);
+    };
+
+    modalEl.querySelector('#custFaceRetryBtn').onclick = () => {
+      if (faceMode === 'enroll') {
+        startFaceEnrollFlow();
+      } else {
+        startFaceLoginFlow();
+      }
+    };
+
+    modalEl.querySelector('#custFaceCancelBtn').onclick = () => {
+      const wasEnroll = faceMode === 'enroll';
+      stopFaceCamera();
+      clearModalAlert();
+      if (wasEnroll) {
+        if (currentAccount && !faceEnrollOnSuccess) {
+          closeModal(currentAccount);
         } else {
-          showModalAlert(err.message || 'Não foi possível autenticar com Passkey.', 'error');
+          showFaceInviteView();
         }
+      } else {
+        switchTab('login');
       }
     };
 
     return modalEl;
+  }
+
+  function showModalView(view) {
+    ensureModal();
+    const tabs = modalEl.querySelector('.cust-tabs');
+    tabs.hidden = !(view === 'login' || view === 'register');
+    modalEl.querySelector('#custLoginForm').hidden = view !== 'login';
+    modalEl.querySelector('#custRegisterForm').hidden = view !== 'register';
+    modalEl.querySelector('#custForgotForm').hidden = view !== 'forgot';
+    modalEl.querySelector('#custFaceInviteView').hidden = view !== 'face-invite';
+    modalEl.querySelector('#custFaceCameraView').hidden = view !== 'face-camera';
+  }
+
+  function setFaceCameraUi({ state = 'idle', status = '', showRetry = false, isEnroll = false, samplesDone = 0 } = {}) {
+    const stage = modalEl.querySelector('#custFaceStage');
+    stage.dataset.state = state;
+    modalEl.querySelector('#custFaceStatus').textContent = status;
+    modalEl.querySelector('#custFaceRetryBtn').hidden = !showRetry;
+    modalEl.querySelector('#custFaceCancelBtn').textContent = isEnroll ? 'Cancelar' : 'Voltar / Usar senha';
+    const stepsWrap = modalEl.querySelector('#custFaceSteps');
+    stepsWrap.hidden = !isEnroll;
+    if (isEnroll) {
+      stepsWrap.querySelectorAll('.cust-face-step').forEach(el => {
+        const idx = Number(el.dataset.step);
+        el.classList.toggle('done', idx <= samplesDone);
+      });
+    }
+  }
+
+  function showFaceInviteView({ isStandalone = false } = {}) {
+    ensureModal();
+    stopFaceCamera();
+    clearModalAlert();
+    showModalView('face-invite');
+    modalEl.querySelector('#custModalTitle').textContent = 'Ativar Reconhecimento Facial?';
+    modalEl.querySelector('#custModalSub').textContent = 'Proteja e agilize seus próximos acessos com a câmera.';
+    modalEl.querySelector('#custFaceLgpdCheck').checked = false;
+    modalEl.querySelector('#custFaceSkipEnrollBtn').textContent = isStandalone ? 'Cancelar' : 'Agora não';
+    modalEl.querySelector('#custFaceDismissForeverBtn').hidden = isStandalone;
+    modalEl.hidden = false;
+  }
+
+  async function openStreamAndLoadModels(seq) {
+    const api = await loadFaceApi();
+    if (seq !== faceSessionSeq) return null;
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false
+    });
+    if (seq !== faceSessionSeq) {
+      stream.getTracks().forEach(t => t.stop());
+      return null;
+    }
+    faceStream = stream;
+    const video = modalEl.querySelector('#custFaceVideo');
+    video.srcObject = stream;
+    await video.play();
+    return { api, video };
+  }
+
+  async function startFaceLoginFlow() {
+    ensureModal();
+    clearModalAlert();
+    const emailInput = modalEl.querySelector('#custLoginEmail');
+    const email = (emailInput.value || faceActiveEmail || '').trim();
+    if (!email) {
+      showModalView('login');
+      showModalAlert('Digite seu e-mail acima antes de abrir a câmera.', 'error');
+      emailInput.focus();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showModalAlert('Câmera indisponível neste navegador (verifique se está em HTTPS).', 'error');
+      return;
+    }
+
+    faceMode = 'login';
+    faceActiveEmail = email;
+    rememberLoginEmail(email);
+
+    let startData;
+    try {
+      const startRes = await fetch('/api/customer/face/login/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ email })
+      });
+      startData = await startRes.json();
+      if (!startRes.ok) {
+        showModalAlert(startData.error || 'Não foi possível iniciar o reconhecimento facial.', 'error');
+        return;
+      }
+    } catch (err) {
+      showModalAlert(err.message || 'Falha de conexão ao iniciar o reconhecimento facial.', 'error');
+      return;
+    }
+
+    faceActiveChallengeId = startData.challenge_id;
+    stopFaceCamera();
+    const seq = faceSessionSeq;
+    showModalView('face-camera');
+    modalEl.querySelector('#custModalTitle').textContent = 'Reconhecimento Facial';
+    modalEl.querySelector('#custModalSub').textContent = `Validando conta: ${email}`;
+    setFaceCameraUi({ state: 'idle', status: 'Carregando modelos e abrindo câmera...', showRetry: false, isEnroll: false });
+
+    try {
+      const ready = await openStreamAndLoadModels(seq);
+      if (!ready || seq !== faceSessionSeq) return;
+      const { api, video } = ready;
+      const detectorOpts = new api.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
+      setFaceCameraUi({ state: 'scanning', status: 'Posicione seu rosto dentro do contorno...', showRetry: false, isEnroll: false });
+
+      const scanOnce = async () => {
+        if (seq !== faceSessionSeq) return;
+        try {
+          if (video.readyState < 2) {
+            faceScanTimer = setTimeout(scanOnce, 250);
+            return;
+          }
+          const detections = await api.detectAllFaces(video, detectorOpts).withFaceLandmarks(true).withFaceDescriptor();
+          if (seq !== faceSessionSeq) return;
+
+          if (!detections || detections.length === 0) {
+            setFaceCameraUi({ state: 'scanning', status: 'Posicione seu rosto dentro do contorno...', isEnroll: false });
+            faceScanTimer = setTimeout(scanOnce, 350);
+            return;
+          }
+          if (detections.length > 1) {
+            setFaceCameraUi({ state: 'error', status: 'Mantenha apenas 1 rosto visível na câmera.', isEnroll: false });
+            faceScanTimer = setTimeout(scanOnce, 450);
+            return;
+          }
+
+          const descriptor = Array.from(detections[0].descriptor);
+          stopFaceCamera();
+          setFaceCameraUi({ state: 'detected', status: 'Verificando identidade...', isEnroll: false });
+
+          const verRes = await fetch('/api/customer/face/login/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ challenge_id: faceActiveChallengeId, descriptor })
+          });
+          const verData = await verRes.json();
+          if (!verRes.ok) {
+            setFaceCameraUi({ state: 'error', status: verData.error || 'Rosto não reconhecido.', showRetry: true, isEnroll: false });
+            showModalAlert(verData.error || 'Rosto não reconhecido.', 'error');
+            return;
+          }
+
+          rememberLoginEmail(email);
+          setFaceCameraUi({ state: 'success', status: 'Rosto confirmado! Entrando...', isEnroll: false });
+          onAuthSuccess(verData.account, { faceRecognitionEnabled: true, skipFacePrompt: true });
+        } catch (err) {
+          stopFaceCamera();
+          const msg = err?.message || 'Erro durante a leitura facial.';
+          setFaceCameraUi({ state: 'error', status: msg, showRetry: true, isEnroll: false });
+          showModalAlert(msg, 'error');
+        }
+      };
+
+      faceScanTimer = setTimeout(scanOnce, 300);
+    } catch (err) {
+      stopFaceCamera();
+      const msg = formatCameraError(err);
+      setFaceCameraUi({ state: 'error', status: msg, showRetry: true, isEnroll: false });
+      showModalAlert(msg, 'error');
+    }
+  }
+
+  async function startFaceEnrollFlow() {
+    ensureModal();
+    clearModalAlert();
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showModalAlert('Câmera indisponível neste navegador (verifique se está em HTTPS).', 'error');
+      return;
+    }
+
+    faceMode = 'enroll';
+    stopFaceCamera();
+    const seq = faceSessionSeq;
+    showModalView('face-camera');
+    modalEl.querySelector('#custModalTitle').textContent = 'Cadastrar Rosto';
+    modalEl.querySelector('#custModalSub').textContent = 'Centralize o rosto no contorno. Capturaremos 3 leituras rápidas.';
+    setFaceCameraUi({ state: 'idle', status: 'Carregando modelos e abrindo câmera...', showRetry: false, isEnroll: true, samplesDone: 0 });
+
+    try {
+      const ready = await openStreamAndLoadModels(seq);
+      if (!ready || seq !== faceSessionSeq) return;
+      const { api, video } = ready;
+      const detectorOpts = new api.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
+      const samples = [];
+      let lastCaptureAt = 0;
+      setFaceCameraUi({ state: 'scanning', status: 'Posicione seu rosto dentro do contorno...', isEnroll: true, samplesDone: 0 });
+
+      const scanEnroll = async () => {
+        if (seq !== faceSessionSeq) return;
+        try {
+          if (video.readyState < 2) {
+            faceScanTimer = setTimeout(scanEnroll, 250);
+            return;
+          }
+          const detections = await api.detectAllFaces(video, detectorOpts).withFaceLandmarks(true).withFaceDescriptor();
+          if (seq !== faceSessionSeq) return;
+
+          if (!detections || detections.length === 0) {
+            setFaceCameraUi({ state: 'scanning', status: `Posicione seu rosto dentro do contorno... (${samples.length}/3)`, isEnroll: true, samplesDone: samples.length });
+            faceScanTimer = setTimeout(scanEnroll, 350);
+            return;
+          }
+          if (detections.length > 1) {
+            setFaceCameraUi({ state: 'error', status: 'Mantenha apenas 1 rosto visível na câmera.', isEnroll: true, samplesDone: samples.length });
+            faceScanTimer = setTimeout(scanEnroll, 450);
+            return;
+          }
+
+          const now = Date.now();
+          if (samples.length > 0 && now - lastCaptureAt < 500) {
+            faceScanTimer = setTimeout(scanEnroll, 200);
+            return;
+          }
+
+          samples.push(Array.from(detections[0].descriptor));
+          lastCaptureAt = now;
+          setFaceCameraUi({
+            state: 'detected',
+            status: samples.length < 3 ? `Capturando amostra ${samples.length + 1} de 3... mantenha o rosto parado.` : 'Salvando leitura facial...',
+            isEnroll: true,
+            samplesDone: samples.length
+          });
+
+          if (samples.length < 3) {
+            faceScanTimer = setTimeout(scanEnroll, 550);
+            return;
+          }
+
+          stopFaceCamera();
+          const res = await fetch('/api/customer/face/enroll', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({
+              descriptors: samples,
+              lgpd_accepted: true,
+              device_label: navigator.platform || 'Câmera do navegador'
+            })
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            setFaceCameraUi({ state: 'error', status: data.error || 'Falha ao cadastrar rosto.', showRetry: true, isEnroll: true, samplesDone: 0 });
+            showModalAlert(data.error || 'Falha ao cadastrar rosto.', 'error');
+            return;
+          }
+
+          setFaceCameraUi({ state: 'success', status: 'Reconhecimento Facial ativado com sucesso!', isEnroll: true, samplesDone: 3 });
+          showModalAlert('Reconhecimento Facial ativado! Nas próximas vezes, informe seu e-mail e clique em "Entrar com Reconhecimento Facial".', 'success');
+          if (typeof faceEnrollOnSuccess === 'function') {
+            const cb = faceEnrollOnSuccess;
+            faceEnrollOnSuccess = null;
+            try { await cb(data.face_recognition); } catch {}
+          }
+          faceCloseTimer = setTimeout(() => {
+            closeModal(currentAccount);
+          }, 1100);
+        } catch (err) {
+          stopFaceCamera();
+          const msg = err?.message || 'Erro durante o cadastro facial.';
+          setFaceCameraUi({ state: 'error', status: msg, showRetry: true, isEnroll: true, samplesDone: 0 });
+          showModalAlert(msg, 'error');
+        }
+      };
+
+      faceScanTimer = setTimeout(scanEnroll, 350);
+    } catch (err) {
+      stopFaceCamera();
+      const msg = formatCameraError(err);
+      setFaceCameraUi({ state: 'error', status: msg, showRetry: true, isEnroll: true, samplesDone: 0 });
+      showModalAlert(msg, 'error');
+    }
+  }
+
+  function openFaceEnrollModal({ onSuccess } = {}) {
+    faceEnrollOnSuccess = typeof onSuccess === 'function' ? onSuccess : null;
+    showFaceInviteView({ isStandalone: true });
   }
 
   function showModalAlert(msg, type = 'error') {
@@ -429,12 +892,15 @@
 
   function switchTab(tab) {
     ensureModal();
+    stopFaceCamera();
     clearModalAlert();
     const isReg = tab === 'register';
     modalEl.querySelectorAll('.cust-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-    modalEl.querySelector('#custLoginForm').hidden = isReg;
-    modalEl.querySelector('#custRegisterForm').hidden = !isReg;
-    modalEl.querySelector('#custForgotForm').hidden = true;
+    showModalView(isReg ? 'register' : 'login');
+    if (!isReg) {
+      const loginEmail = modalEl.querySelector('#custLoginEmail');
+      if (loginEmail && !loginEmail.value) loginEmail.value = getRememberedEmail();
+    }
     modalEl.querySelector('#custModalTitle').textContent = isReg ? 'Criar conta' : 'Entrar na sua conta';
     modalEl.querySelector('#custModalSub').textContent = activePromptReason
       || (isReg ? 'Cadastro rápido: e-mail, nome, sobrenome e senha.' : 'Acesse reservas, favoritos, Modo Viagem e avisos.');
@@ -448,6 +914,8 @@
   }
 
   function closeModal(result) {
+    stopFaceCamera();
+    faceEnrollOnSuccess = null;
     if (modalEl) modalEl.hidden = true;
     activePromptReason = '';
     if (pendingResolve) {
@@ -457,10 +925,20 @@
     }
   }
 
-  function onAuthSuccess(account) {
+  function onAuthSuccess(account, { faceRecognitionEnabled = true, skipFacePrompt = false } = {}) {
     currentAccount = account || null;
     renderTopbarSlot();
     window.dispatchEvent(new CustomEvent('customer-auth:changed', { detail: currentAccount }));
+    const canOfferFace = !skipFacePrompt
+      && !faceRecognitionEnabled
+      && Boolean(currentAccount?.user_id)
+      && Boolean(navigator.mediaDevices?.getUserMedia)
+      && !isFacePromptDismissed(currentAccount.user_id);
+    if (canOfferFace) {
+      faceEnrollOnSuccess = null;
+      showFaceInviteView({ isStandalone: false });
+      return;
+    }
     closeModal(currentAccount);
   }
 
@@ -498,6 +976,7 @@
     getAccount: () => currentAccount,
     refresh,
     openModal,
+    openFaceEnrollModal,
     closeModal,
     require,
     logout,

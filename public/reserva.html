@@ -28,10 +28,13 @@
 
     <!-- Cabeçalho do Restaurante e Comodidades -->
     <header class="res-restaurant-header" id="resHeader">
-      <div class="res-restaurant-title-box">
-        <h1 id="restaurantName">Carregando restaurante...</h1>
-        <p id="restaurantAddress" class="res-address">...</p>
-      </div>
+        <div class="res-restaurant-title-box">
+          <h1 id="restaurantName">Carregando restaurante...</h1>
+          <p id="restaurantAddress" class="res-address">...</p>
+          <button type="button" class="btn-special-request-trigger" id="btnOpenSpecialRequest">
+            <span aria-hidden="true">✨</span> Reserva Especial / Corporativa / Mesa Personalizada
+          </button>
+        </div>
       <!-- Comodidades Oficiais com Ícones -->
       <div class="res-amenities-badges" id="restaurantAmenities">
         <div class="res-amenity-badge" title="Espaço com brinquedos e monitores infantis">
@@ -144,7 +147,14 @@
           </div>
 
           <div class="res-summary-hint">
-            <strong>Estimativa Total:</strong> <span id="summaryGuestCount">2 pessoas</span>. Escolha sua mesa ideal no layout oficial do restaurante (até <span id="summaryMaxCapacity">2</span> lugares).
+            <strong>Estimativa Total:</strong> <span id="summaryGuestCount">2 pessoas</span>. Escolha sua mesa ideal no layout oficial do restaurante (até <span id="summaryMaxCapacity">2</span> lugares). <small style="color:#64748b;display:block;margin-top:4px;">Bebês (0–2) não consomem lugar na capacidade da mesa.</small>
+          </div>
+          <div id="overCapacityBannerStep1" class="over-capacity-banner" hidden>
+            <div>
+              <strong>Grupo maior que a capacidade disponível para reserva instantânea</strong>
+              <p id="overCapacityTextStep1">Solicite um atendimento personalizado e o restaurante retornará para definir a montagem ideal.</p>
+            </div>
+            <button type="button" class="button primary small" data-open-special-request>✨ Solicitar Reserva Especial / Corporativa</button>
           </div>
 
           <div class="res-actions-bar">
@@ -173,6 +183,14 @@
           <!-- Carregado dinamicamente com Áreas, Tipos de Mesas e Layout com Zoom -->
         </div>
 
+        <div id="overCapacityBannerStep2" class="over-capacity-banner" hidden style="margin-top:1rem;">
+          <div>
+            <strong>As mesas selecionadas/livres não comportam seu grupo</strong>
+            <p id="overCapacityTextStep2">Selecione mais mesas disponíveis ou envie uma Solicitação Especial / Corporativa sem travar mesas.</p>
+          </div>
+          <button type="button" class="button primary small" data-open-special-request>✨ Solicitar Reserva Especial / Corporativa</button>
+        </div>
+
         <div class="selected-table-details" id="selectedTableDetails" hidden style="margin-top: 1.25rem;">
           <div class="table-info-card">
             <div class="info-badge" id="selTableBadge">Mesa Selecionada</div>
@@ -198,6 +216,23 @@
           <h3>Recursos Especiais com Estoque Garantido</h3>
           <div class="resources-grid" id="specialResourcesList">
             <!-- Recursos carregados da API -->
+          </div>
+        </div>
+
+        <div class="res-dedicated-waiter-box" id="dedicatedWaiterCard">
+          <div class="grouping-header">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h3 style="margin:0;">⭐ Garçom Exclusivo / Dedicado</h3>
+                <span id="dedicatedWaiterBadge" class="dw-badge unavailable">Verificando disponibilidade...</span>
+              </div>
+              <p id="dedicatedWaiterDesc" class="help" style="margin:4px 0 0;">Consultando disponibilidade para o horário escolhido.</p>
+            </div>
+            <label class="switch-label" id="dedicatedWaiterSwitchWrap">
+              <input type="checkbox" id="chkDedicatedWaiter" disabled>
+              <span class="switch-custom"></span>
+              <span id="dedicatedWaiterToggleLabel">Solicitar</span>
+            </label>
           </div>
         </div>
 
@@ -556,6 +591,119 @@
         <button type="button" class="dish-lightbox-nav prev" id="btnLightboxPrev" aria-label="Foto anterior">‹</button>
         <img id="dishLightboxImg" src="" alt="Foto ampliada do prato">
         <button type="button" class="dish-lightbox-nav next" id="btnLightboxNext" aria-label="Próxima foto">›</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SOLICITAÇÃO ESPECIAL / CORPORATIVA / MESA PERSONALIZADA -->
+  <div id="specialRequestModal" class="sr-modal" hidden role="dialog" aria-modal="true" aria-labelledby="srModalTitle">
+    <div class="sr-modal-backdrop" data-sr-close></div>
+    <div class="sr-modal-dialog">
+      <div class="sr-modal-header">
+        <div>
+          <span class="sr-eyebrow">ATENDIMENTO PERSONALIZADO</span>
+          <h2 id="srModalTitle">Reserva Especial / Corporativa / Mesa Personalizada</h2>
+        </div>
+        <button type="button" class="sr-modal-close" id="btnCloseSpecialRequest" aria-label="Fechar modal">×</button>
+      </div>
+
+      <form id="specialRequestForm" class="sr-modal-body">
+        <div id="srFeedback"></div>
+        <div id="srEventPolicyBanner" class="over-capacity-banner" style="margin:0 0 0.85rem;background:#eff6ff;border-color:#93c5fd;color:#1e3a8a;" hidden>
+          <div>
+            <strong id="srEventPolicyTitle">Política de Eventos do Restaurante</strong>
+            <p id="srEventPolicyText"></p>
+          </div>
+        </div>
+        <p class="help" style="margin-top:0;">Envie sua solicitação com a localização desejada no salão. <strong>Nenhuma mesa é bloqueada automaticamente</strong> — o restaurante retornará diretamente para definir detalhes, montagem e valores.</p>
+
+        <div class="sr-type-grid" role="radiogroup" aria-label="Tipo de solicitação">
+          <label class="sr-type-card active">
+            <input type="radio" name="srType" value="especial" checked>
+            <strong>🎉 Reserva Especial</strong>
+            <small>Aniversário, jantar comemorativo ou grupo grande</small>
+          </label>
+          <label class="sr-type-card">
+            <input type="radio" name="srType" value="corporativa">
+            <strong>🏢 Reserva Corporativa</strong>
+            <small>Reunião, confraternização de empresa ou evento</small>
+          </label>
+          <label class="sr-type-card">
+            <input type="radio" name="srType" value="mesa_personalizada">
+            <strong>🗺 Mesa Personalizada</strong>
+            <small>Posição específica ou configuração sob medida</small>
+          </label>
+        </div>
+
+        <div class="sr-grid-2">
+          <div class="field"><label for="srDate">Data desejada *</label><input type="date" id="srDate" required></div>
+          <div class="field"><label for="srTime">Horário desejado *</label><input type="time" id="srTime" value="20:00" required></div>
+        </div>
+
+        <div class="sr-grid-3">
+          <div class="field"><label for="srAdults">Adultos *</label><input type="number" id="srAdults" min="1" max="400" value="10" required></div>
+          <div class="field"><label for="srChildren">Crianças (2–12)</label><input type="number" id="srChildren" min="0" max="100" value="0"></div>
+          <div class="field"><label for="srBabies">Bebês (0–2)</label><input type="number" id="srBabies" min="0" max="50" value="0"></div>
+        </div>
+
+        <div class="sr-grid-2">
+          <div class="field"><label for="srCompany">Empresa / Ocasião</label><input type="text" id="srCompany" placeholder="Ex.: Jantar da equipe ACME / Aniversário 40 anos"></div>
+          <div class="field"><label for="srContactPref">Preferência de retorno</label>
+            <select id="srContactPref">
+              <option value="whatsapp">WhatsApp</option>
+              <option value="telefone">Ligação telefônica</option>
+              <option value="email">E-mail</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="sr-location-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <strong style="font-size:0.92rem;color:#0f172a;">📍 Localização desejada no mapa (opcional — apenas preferência)</strong>
+            <button type="button" class="button ghost small" id="btnSrClearMap">Limpar seleção do mapa</button>
+          </div>
+          <div class="sr-grid-2" style="margin-bottom:8px;">
+            <div class="field" style="margin:0;">
+              <label for="srAreaSelect">Área / Ambiente preferido</label>
+              <select id="srAreaSelect"><option value="">Sem preferência de ambiente</option></select>
+            </div>
+            <div class="field" style="margin:0;">
+              <label>Preferência registrada</label>
+              <div id="srMapSummary" class="sr-map-summary">Clique no mapa ou em mesas de referência abaixo.</div>
+            </div>
+          </div>
+          <div id="srMapWrap" class="sr-map-wrap" hidden>
+            <div id="srMapCanvas" class="sr-map-canvas">
+              <img id="srMapImg" src="" alt="Planta do salão para preferência de localização">
+              <div id="srMapTables"></div>
+              <div id="srMapPin" class="sr-map-pin" hidden>📍</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="srNotes">Observações e necessidades especiais</label>
+          <textarea id="srNotes" rows="3" placeholder="Ex.: Projetor, menu fechado, decoração, mesas juntas em formato U, restrições alimentares..."></textarea>
+        </div>
+
+        <div class="sr-modal-actions">
+          <button type="button" class="button ghost" data-sr-close>Cancelar</button>
+          <button type="submit" class="button primary" id="btnSubmitSpecialRequest">Enviar Solicitação ao Restaurante</button>
+        </div>
+      </form>
+
+      <div id="srSuccessPane" class="sr-modal-body" hidden>
+        <div class="sr-success-box">
+          <div class="success-icon" style="margin:0 auto 10px;">✓</div>
+          <h3>Solicitação Enviada com Sucesso!</h3>
+          <p>Protocolo: <strong id="srProtocolCode">SOL-000000</strong></p>
+          <p id="srSuccessSummary" class="help"></p>
+          <p class="help">Você pode acompanhar o retorno do restaurante a qualquer momento em <strong>Minha Conta → Minhas Reservas</strong>.</p>
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:14px;">
+            <a href="/conta.html" class="button primary small">Ver em Minhas Reservas</a>
+            <button type="button" class="button secondary small" data-sr-close>Fechar</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>

@@ -1629,6 +1629,31 @@ function render(data) {
     head.append(amenBox);
   }
 
+  // Bloco Eventos & Estrutura + Garçom Exclusivo
+  const eventTags = [];
+  if (Number(data.accepts_corporate_events || 0) === 1) eventTags.push('🏢 Eventos Corporativos');
+  if (Number(data.accepts_birthday_events || 0) === 1) eventTags.push('🎂 Aniversários');
+  if (Number(data.accepts_group_events || 0) === 1) eventTags.push('🥂 Confraternizações');
+  if (Number(data.has_private_event_space || 0) === 1) eventTags.push('🚪 Espaço Privativo / VIP');
+  if (Number(data.events_fixed_menu_available || 0) === 1) eventTags.push('📋 Menu fechado / pacotes');
+  if (eventTags.length || Number(data.events_max_capacity || 0) > 0 || data.dedicated_waiter?.enabled) {
+    const evtCard = el('div', 'detail-events-box');
+    evtCard.style.cssText = 'margin-top:0.75rem;padding:0.85rem 1rem;border-radius:12px;border:1px solid #cbd5e1;background:#f8fafc;';
+    const parts = [];
+    if (eventTags.length) parts.push(`<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;">${eventTags.map(t => `<span style="background:#e0f2fe;color:#075985;padding:2px 9px;border-radius:999px;font-size:0.8rem;font-weight:700;">${t}</span>`).join('')}</div>`);
+    if (Number(data.events_max_capacity || 0) > 0) parts.push(`<div style="font-size:0.85rem;color:#334155;">👥 Capacidade máxima para eventos: <strong>${data.events_max_capacity} lugares</strong></div>`);
+    if (data.events_notes) parts.push(`<div style="font-size:0.83rem;color:#475569;margin-top:3px;">${data.events_notes}</div>`);
+    if (data.dedicated_waiter?.enabled) {
+      const dwStatus = data.dedicated_waiter.available
+        ? `<span style="color:#166534;font-weight:700;">⭐ Garçom Exclusivo Disponível</span> (${Math.round(data.dedicated_waiter.price || 0).toLocaleString('pt-BR')} ${data.dedicated_waiter.currency_code || data.currency_code || 'PYG'})`
+        : `<span style="color:#991b1b;font-weight:700;">Garçom Exclusivo Indisponível no momento</span>`;
+      parts.push(`<div style="font-size:0.84rem;margin-top:5px;">${dwStatus}</div>`);
+    }
+    parts.push(`<div style="margin-top:8px;"><a href="/reserva.html?slug=${encodeURIComponent(data.slug)}&special=1" class="button small primary" style="text-decoration:none;display:inline-flex;align-items:center;gap:6px;">✨ Solicitar Evento / Reserva Especial</a></div>`);
+    evtCard.innerHTML = parts.join('');
+    head.append(evtCard);
+  }
+
   // Ações do cliente (Favoritar + Fornecedores)
   const partnersBox = el('div', 'detail-partners-action');
   partnersBox.style.cssText = 'margin-top:0.75rem;display:flex;gap:10px;flex-wrap:wrap;align-items:center;';

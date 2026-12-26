@@ -77,6 +77,29 @@
               </select>
             </div>
           </div>
+          <div class="filter-row" style="margin-top:8px;">
+            <label>Eventos
+              <select id="filterEventType">
+                <option value="">Todos os tipos</option>
+                <option value="corporate">🏢 Corporativos</option>
+                <option value="birthday">🎂 Aniversários</option>
+                <option value="group">🥂 Confraternizações</option>
+                <option value="private_space">🚪 Espaço Privativo / VIP</option>
+              </select>
+            </label>
+            <label>Capacidade mín. evento
+              <select id="filterMinEventCap">
+                <option value="">Qualquer</option>
+                <option value="10">10+ pessoas</option>
+                <option value="20">20+ pessoas</option>
+                <option value="40">40+ pessoas</option>
+                <option value="60">60+ pessoas</option>
+              </select>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;flex-direction:row;align-self:end;min-height:38px;cursor:pointer;"><input type="checkbox" id="filterDedicatedWaiter"> ⭐ Garçom Exclusivo</label>
+            <label style="display:flex;align-items:center;gap:6px;flex-direction:row;align-self:end;min-height:38px;cursor:pointer;"><input type="checkbox" id="filterKidsArea"> 🧸 Área Kids</label>
+            <label style="display:flex;align-items:center;gap:6px;flex-direction:row;align-self:end;min-height:38px;cursor:pointer;"><input type="checkbox" id="filterPetFriendly"> 🐾 Área Pets</label>
+          </div>
           <div id="locationContextBar" class="location-context-bar">
             <span id="activeOriginPill" class="location-origin-pill">📍 Obtendo sua localização...</span>
             <div class="location-origin-controls">

@@ -341,3 +341,159 @@
   .cust-form-row-2 { grid-template-columns: 1fr; }
   .cust-auth-name { display: none; }
 }
+
+/* Reconhecimento Facial (1:1 via câmera) */
+.cust-face-invite-box {
+  display: grid;
+  gap: 12px;
+}
+.cust-face-invite-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: #2F2E2E;
+}
+.cust-face-privacy-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f4ede2;
+  border: 1px solid #dfd5c4;
+  font-size: 12.2px;
+  line-height: 1.42;
+  color: #0F2A26;
+}
+.cust-face-lgpd-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: #2F2E2E;
+  cursor: pointer;
+}
+.cust-face-invite-actions,
+.cust-face-camera-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.cust-face-camera-actions:has(#custFaceRetryBtn[hidden]) {
+  grid-template-columns: 1fr;
+}
+.cust-face-camera-view {
+  display: grid;
+  gap: 12px;
+}
+.cust-face-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #0F2A26;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 2px solid #cfc8bb;
+}
+.cust-face-stage video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+  display: block;
+}
+.cust-face-oval {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: 52%;
+  height: 76%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 3px dashed rgba(255, 255, 255, .72);
+  box-shadow: 0 0 0 999px rgba(15, 42, 38, .38);
+  pointer-events: none;
+  transition: border-color .2s, border-style .2s;
+}
+.cust-face-stage[data-state="scanning"] .cust-face-oval {
+  border-color: #f4a261;
+  border-style: dashed;
+}
+.cust-face-stage[data-state="detected"] .cust-face-oval,
+.cust-face-stage[data-state="success"] .cust-face-oval {
+  border-color: #2ecc71;
+  border-style: solid;
+}
+.cust-face-stage[data-state="error"] .cust-face-oval {
+  border-color: #e74c3c;
+  border-style: solid;
+}
+.cust-face-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.cust-face-step {
+  text-align: center;
+  padding: 5px 6px;
+  border-radius: 999px;
+  background: #f1ece2;
+  color: #5b564f;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.cust-face-step.done {
+  background: #e6f6ea;
+  color: #157f3d;
+  border: 1px solid #b7ebc6;
+}
+.cust-face-status {
+  margin: 0;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: #0F2A26;
+}
+
+/* Bloco Reconhecimento Facial em /conta.html */
+.face-rec-status {
+  margin: 8px 0 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  background: #f5f2eb;
+  border: 1px solid #ded8cb;
+  color: #2F2E2E;
+}
+.face-rec-status.active {
+  background: #e6f6ea;
+  border-color: #b7ebc6;
+  color: #157f3d;
+}
+.face-rec-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.security-advanced {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid #e2dbcf;
+  border-radius: 10px;
+  background: #faf7f2;
+}
+.security-advanced > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 650;
+  color: #5b564f;
+}
+.security-advanced[open] > summary {
+  margin-bottom: 10px;
+}
+
+@media (max-width: 520px) {
+  .cust-face-invite-actions,
+  .cust-face-camera-actions {
+    grid-template-columns: 1fr;
+  }
+}

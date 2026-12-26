@@ -227,8 +227,30 @@ function renderIdentity(meData) {
   $('profWaOpt').checked = Boolean(acc.profiles?.customer?.whatsapp_opt_in);
   $('profMktOpt').checked = Boolean(acc.profiles?.customer?.marketing_opt_in);
 
+  renderFaceRecognition(meData.face_recognition || { enabled: false });
   renderPasskeys(meData.passkeys || []);
   renderMetrics(meData.metrics || {});
+}
+
+function renderFaceRecognition(face) {
+  const statusEl = $('faceRecognitionStatus');
+  const activateBtn = $('activateFaceBtn');
+  const removeBtn = $('removeFaceBtn');
+  if (!statusEl || !activateBtn || !removeBtn) return;
+
+  if (face?.enabled) {
+    const createdDate = face.created_at ? String(face.created_at).slice(0, 10) : '';
+    const lastUsed = face.last_used_at ? String(face.last_used_at).slice(0, 16).replace('T', ' ') : 'ainda não utilizado';
+    statusEl.className = 'face-rec-status active';
+    statusEl.innerHTML = `<strong>Ativo</strong> · ${Number(face.samples_count || 3)} leituras${createdDate ? ` · cadastrado em ${escapeHtml(createdDate)}` : ''}<br><small>Último uso: ${escapeHtml(lastUsed)} · ${escapeHtml(face.device_label || 'Câmera do navegador')}</small>`;
+    activateBtn.textContent = 'Recadastrar rosto';
+    removeBtn.hidden = false;
+  } else {
+    statusEl.className = 'face-rec-status';
+    statusEl.innerHTML = '<strong>Não ativado.</strong> Clique abaixo para autorizar a LGPD biométrica e cadastrar seu rosto pela câmera.';
+    activateBtn.textContent = 'Ativar Reconhecimento Facial';
+    removeBtn.hidden = true;
+  }
 }
 
 function renderPasskeys(list) {
@@ -387,12 +409,59 @@ function renderReservations(list) {
   el.innerHTML = list.map(r => `
     <div class="stack-item">
       <div>
-        <strong>${escapeHtml(r.restaurant_name)}</strong>
+        <strong>${escapeHtml(r.restaurant_name)}${r.dedicated_waiter_requested ? ' · ⭐ Garçom Exclusivo' : ''}</strong>
         <small>${escapeHtml(r.reservation_date)} às ${escapeHtml(r.reservation_time)} · Status: ${escapeHtml(r.status)}</small>
       </div>
       <a class="button small ghost" style="color:#0F2A26;border-color:#0F2A26" href="/reserva.html?slug=${encodeURIComponent(r.restaurant_slug)}&id=${encodeURIComponent(r.id)}">Abrir</a>
     </div>
   `).join('');
+}
+
+function renderInquiries(list) {
+  const el = $('inquiriesList');
+  if (!el) return;
+  if (!list.length) {
+    el.innerHTML = '<p class="empty-hint">Nenhuma solicitação especial ou corporativa enviada.</p>';
+    return;
+  }
+  const typeLabels = {
+    encaixe: 'Encaixe',
+    especial: 'Reserva Especial',
+    corporativa: 'Reserva Corporativa',
+    mesa_personalizada: 'Mesa Personalizada'
+  };
+  const statusLabels = {
+    pending: 'Aguardando retorno',
+    in_progress: 'Em atendimento',
+    accepted: 'Confirmada',
+    suggested_alternative: 'Alternativa sugerida',
+    declined: 'Recusada'
+  };
+  const statusColors = {
+    pending: '#b45309',
+    in_progress: '#1d4ed8',
+    accepted: '#15803d',
+    suggested_alternative: '#7c3aed',
+    declined: '#b91c1c'
+  };
+  el.innerHTML = list.map(i => {
+    const locParts = [i.desired_area_name, i.desired_table_codes].filter(Boolean).join(' · ');
+    const proto = i.protocol_code || `SOL-${String(i.id).slice(0, 6).toUpperCase()}`;
+    const stLabel = statusLabels[i.status] || i.status;
+    const stColor = statusColors[i.status] || '#334155';
+    return `
+      <div class="stack-item" style="align-items:flex-start;">
+        <div>
+          <strong>${escapeHtml(typeLabels[i.request_type] || 'Solicitação')} · ${escapeHtml(i.restaurant_name)}</strong>
+          <small style="display:block;">Protocolo: <strong>${escapeHtml(proto)}</strong> · ${escapeHtml(i.reservation_date)} às ${escapeHtml(i.reservation_time)} · ${escapeHtml(i.party_size)} pessoa(s)</small>
+          ${i.company_or_occasion ? `<small style="display:block;">Ocasião/Empresa: ${escapeHtml(i.company_or_occasion)}</small>` : ''}
+          ${locParts ? `<small style="display:block;">Preferência: ${escapeHtml(locParts)}</small>` : ''}
+          ${i.response_message ? `<small style="display:block;color:#0F2A26;margin-top:4px;">Retorno: ${escapeHtml(i.response_message)}</small>` : ''}
+        </div>
+        <span style="font-size:0.78rem;font-weight:700;color:${stColor};white-space:nowrap;">${escapeHtml(stLabel)}</span>
+      </div>
+    `;
+  }).join('');
 }
 
 function renderFavorites(list) {
@@ -500,6 +569,7 @@ async function loadAccountData() {
     renderPreferences(prefs.preferences || []);
     renderLocations(locs);
     renderReservations(resv.reservations || []);
+    renderInquiries(resv.inquiries || []);
     renderFavorites(favs.favorites || []);
     await loadNotificationsAndEmails();
   } catch {
@@ -548,6 +618,35 @@ $('changePasswordForm').onsubmit = async ev => {
     showNotice(err.message, true);
   }
 };
+
+const activateFaceBtn = $('activateFaceBtn');
+if (activateFaceBtn) {
+  activateFaceBtn.onclick = () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showNotice('Câmera indisponível neste navegador (verifique se está em HTTPS).', true);
+      return;
+    }
+    window.CustomerAuth.openFaceEnrollModal({
+      onSuccess: async () => {
+        showNotice('Reconhecimento Facial ativado com sucesso!');
+        await loadAccountData();
+      }
+    });
+  };
+}
+
+const removeFaceBtn = $('removeFaceBtn');
+if (removeFaceBtn) {
+  removeFaceBtn.onclick = async () => {
+    try {
+      await api('/api/customer/face', { method: 'DELETE' });
+      showNotice('Reconhecimento Facial removido da sua conta.');
+      await loadAccountData();
+    } catch (err) {
+      showNotice(err.message || 'Não foi possível remover o reconhecimento facial.', true);
+    }
+  };
+}
 
 $('addPasskeyBtn').onclick = async () => {
   if (!window.PublicKeyCredential) {

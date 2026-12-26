@@ -109,19 +109,23 @@
           <article class="account-card">
             <h2>Segurança, Passkey &amp; Biometria</h2>
             <div class="security-block">
-              <h3>Passkeys (Face ID / Digital / Windows Hello)</h3>
-              <p class="help">Entre sem senha usando a biometria nativa do seu celular ou computador.</p>
-              <div id="passkeyList" class="passkey-list"></div>
-              <button type="button" class="button secondary small" id="addPasskeyBtn">+ Ativar Face ID / Passkey neste aparelho</button>
+              <h3>Reconhecimento Facial (Câmera)</h3>
+              <p class="help">Entre rapidamente informando seu e-mail e olhando para a câmera. Nenhuma foto é salva — apenas o vetor matemático criptográfico (LGPD).</p>
+              <div id="faceRecognitionStatus" class="face-rec-status">Verificando status...</div>
+              <div class="face-rec-actions">
+                <button type="button" class="button secondary small" id="activateFaceBtn">Ativar Reconhecimento Facial</button>
+                <button type="button" class="text-button danger" id="removeFaceBtn" hidden>Remover reconhecimento facial</button>
+              </div>
             </div>
 
-            <div class="security-block future-face-box">
-              <div class="future-face-head">
-                <strong>Reconhecimento Facial (KYC)</strong>
-                <span class="badge-soon">Em breve</span>
+            <details class="security-advanced">
+              <summary>Opções avançadas: Passkey / Windows Hello</summary>
+              <div class="security-block" style="border:0;padding:0;margin:0">
+                <p class="help">Opcional: utilize a biometria nativa do sistema operacional (Face ID, Touch ID, Windows Hello).</p>
+                <div id="passkeyList" class="passkey-list"></div>
+                <button type="button" class="button secondary small" id="addPasskeyBtn">+ Ativar Face ID / Passkey neste aparelho</button>
               </div>
-              <p class="help" style="margin:4px 0 0">A estrutura de fatores biométricos do seu <code>user_id</code> já está preparada para verificação facial por câmera nas próximas etapas.</p>
-            </div>
+            </details>
 
             <div class="security-block">
               <h3>Alterar senha</h3>
@@ -246,6 +250,8 @@
           <article class="account-card">
             <h2>Minhas Reservas</h2>
             <div id="reservationsList" class="stack-list"></div>
+            <h3 style="margin:20px 0 10px;font-size:1rem;color:#0F2A26;">Solicitações Especiais / Corporativas</h3>
+            <div id="inquiriesList" class="stack-list"></div>
           </article>
           <article class="account-card">
             <h2>Restaurantes Favoritos</h2>

@@ -28,7 +28,16 @@ const state = {
   selectedResources: {}, // { resource_id: quantity }
   groupingRequested: false,
   groupingTarget: '',
+  dedicatedWaiterRequested: false,
+  dedicatedWaiter: null,
+  maxAvailableCombinedCapacity: 0,
   specialNotes: '',
+  specialReq: {
+    tableIds: [],
+    tableCodes: [],
+    mapX: null,
+    mapY: null
+  },
   menuProducts: [],
   cartDishes: [], // [{ product, quantity, notes }]
   dishSearchQuery: '',
@@ -196,22 +205,29 @@ async function ensureTableAssigned() {
     if (!res.ok) return;
 
     state.tables = data.tables || [];
+    state.dedicatedWaiter = data.dedicated_waiter || null;
+    state.maxAvailableCombinedCapacity = Number(data.max_available_combined_capacity || 0);
+    if (!state.dedicatedWaiter?.available) {
+      state.dedicatedWaiterRequested = false;
+    }
 
     // 1. Se vieram mesas pré-selecionadas na URL (ex: vindas do layout de detalhe.html)
     if (preselectedTableIds.length > 0 && state.selectedTables.length === 0) {
       state.selectedTables = state.tables.filter(t => preselectedTableIds.includes(t.id) && t.status_color === 'green');
     }
 
-    // 2. Se nenhuma mesa estiver selecionada, seleciona a melhor mesa livre por padrão
+    // 2. Se nenhuma mesa estiver selecionada, seleciona a melhor mesa livre por padrão (bebês não ocupam lugar)
     if (state.selectedTables.length === 0 && state.tables.length > 0) {
-      const totalGuests = state.adults + state.children + state.babies;
+      const seatedGuests = state.adults + state.children;
       const available = state.tables.filter(t => t.status_color === 'green');
       const sorted = [...available].sort((a, b) => (a.capacity_max || 4) - (b.capacity_max || 4));
-      const bestFit = sorted.find(t => (t.capacity_max || 4) >= totalGuests) || sorted[sorted.length - 1] || state.tables[0];
-      if (bestFit && bestFit.status_color === 'green') {
+      const bestFit = sorted.find(t => (t.capacity_max || 4) >= seatedGuests) || sorted[sorted.length - 1] || null;
+      if (bestFit && bestFit.status_color === 'green' && (bestFit.capacity_max || 4) >= seatedGuests) {
         state.selectedTables = [bestFit];
       }
     }
+    updateOverCapacityBanners();
+    renderDedicatedWaiterCard();
   } catch (err) {
     console.warn('Erro ao verificar disponibilidade de mesas:', err);
   }
@@ -441,6 +457,66 @@ function updateSelectedTablesDetailsUI() {
 
   const btn3 = $('btnGoToStep3');
   if (btn3) btn3.textContent = `Avançar com ${state.selectedTables.length === 1 ? 'esta Mesa' : state.selectedTables.length + ' Mesas'} →`;
+  updateOverCapacityBanners();
+}
+
+function updateOverCapacityBanners() {
+  const seatedGuests = state.adults + state.children;
+  const maxCombined = state.maxAvailableCombinedCapacity || 0;
+  const selectedCap = state.selectedTables.reduce((sum, t) => sum + Number(t.capacity_max || 0), 0);
+
+  const b1 = $('overCapacityBannerStep1');
+  if (b1) {
+    const show1 = maxCombined > 0 && seatedGuests > maxCombined;
+    b1.hidden = !show1;
+    if (show1 && $('overCapacityTextStep1')) {
+      $('overCapacityTextStep1').textContent = `Você solicitou ${seatedGuests} lugar(es) (adultos + crianças), mas a capacidade combinada disponível agora é de ${maxCombined} lugares. Envie uma Solicitação Especial / Corporativa para o restaurante organizar o espaço.`;
+    }
+  }
+
+  const b2 = $('overCapacityBannerStep2');
+  if (b2) {
+    const show2 = (maxCombined > 0 && seatedGuests > maxCombined) || (state.selectedTables.length > 0 && seatedGuests > selectedCap);
+    b2.hidden = !show2;
+    if (show2 && $('overCapacityTextStep2')) {
+      $('overCapacityTextStep2').textContent = seatedGuests > maxCombined && maxCombined > 0
+        ? `A capacidade livre total (${maxCombined} lugares) é menor que seu grupo (${seatedGuests}). Envie uma Solicitação Especial / Corporativa.`
+        : `As mesas selecionadas somam ${selectedCap} lugares, mas seu grupo precisa de ${seatedGuests}. Selecione mais mesas ou envie uma Solicitação Especial.`;
+    }
+  }
+}
+
+function renderDedicatedWaiterCard() {
+  const badge = $('dedicatedWaiterBadge');
+  const desc = $('dedicatedWaiterDesc');
+  const chk = $('chkDedicatedWaiter');
+  const lbl = $('dedicatedWaiterToggleLabel');
+  if (!badge || !desc || !chk) return;
+
+  const dw = state.dedicatedWaiter;
+  if (dw && dw.available) {
+    const formattedPrice = formatCurrency(dw.price, dw.currency_code || state.restaurant?.currency_code || 'PYG');
+    badge.className = 'dw-badge available';
+    badge.textContent = `Garçom Exclusivo Disponível — ${formattedPrice}`;
+    desc.textContent = `Atendimento exclusivo dedicado à sua mesa (${dw.remaining} vaga(s) neste horário). Valor cobrado na conta final da mesa, sem sinal antecipado.`;
+    chk.disabled = false;
+    chk.checked = Boolean(state.dedicatedWaiterRequested);
+    if (lbl) lbl.textContent = state.dedicatedWaiterRequested ? 'Selecionado' : 'Solicitar';
+  } else {
+    state.dedicatedWaiterRequested = false;
+    chk.checked = false;
+    chk.disabled = true;
+    badge.className = 'dw-badge unavailable';
+    badge.textContent = 'Garçom Exclusivo Indisponível';
+    desc.textContent = dw?.reason || 'Serviço indisponível para o horário selecionado.';
+    if (lbl) lbl.textContent = 'Indisponível';
+  }
+
+  chk.onchange = e => {
+    if (chk.disabled) return;
+    state.dedicatedWaiterRequested = e.target.checked;
+    if (lbl) lbl.textContent = state.dedicatedWaiterRequested ? 'Selecionado' : 'Solicitar';
+  };
 }
 
 // Passo 3: Recursos Especiais com Estoque Garantido
@@ -503,6 +579,7 @@ function renderSpecialResources() {
   $('groupingTargetCode').oninput = e => { state.groupingTarget = e.target.value; };
   $('specialNotes').value = state.specialNotes;
   $('specialNotes').oninput = e => { state.specialNotes = e.target.value; };
+  renderDedicatedWaiterCard();
 }
 
 function escapeHtml(value) {
@@ -867,6 +944,9 @@ function renderStep5Summary() {
       specials.push(`${qty}x ${resObj ? resObj.name : 'Recurso'}`);
     }
   }
+  if (state.dedicatedWaiterRequested && state.dedicatedWaiter?.available) {
+    specials.push(`⭐ Garçom Exclusivo (${formatCurrency(state.dedicatedWaiter.price, state.dedicatedWaiter.currency_code || state.restaurant?.currency_code)} — cobrado na conta final, sem sinal)`);
+  }
   if (state.groupingRequested) {
     specials.push(`Agrupamento: "${state.groupingTarget || 'Solicitado'}"`);
   }
@@ -935,6 +1015,7 @@ async function submitReservation() {
     table_ids: state.selectedTables.map(t => t.id),
     grouping_requested: state.groupingRequested,
     grouping_target_table_code: state.groupingTarget,
+    dedicated_waiter_requested: Boolean(state.dedicatedWaiterRequested && state.dedicatedWaiter?.available),
     special_notes: state.specialNotes,
     resources: resourcesPayload,
     advance_dishes: advanceDishesPayload,
@@ -957,7 +1038,14 @@ async function submitReservation() {
       window.CustomerAuth?.openModal?.('login', data.error);
       return;
     }
-    if (!res.ok) throw new Error(data.error || 'Não foi possível confirmar a reserva.');
+    if (!res.ok) {
+      if (data.code === 'OVER_CAPACITY') {
+        notice(`${escapeHtml(data.error)} <button type="button" class="button small primary" style="margin-left:8px;" id="btnNoticeOpenSpecial">Solicitar Reserva Especial</button>`);
+        $('btnNoticeOpenSpecial')?.addEventListener('click', () => openSpecialRequestModal());
+        return;
+      }
+      throw new Error(data.error || 'Não foi possível confirmar a reserva.');
+    }
 
     state.confirmedReservation = data.reservation;
     const assigned = (data.tables && data.tables[0]) || state.selectedTables[0] || { table_code: 'Mesa Confirmada', area_name: 'Salão' };
@@ -1213,7 +1301,7 @@ function setupStep6Success(reservation, table) {
     try {
       btnOnTheWay.disabled = true;
       btnOnTheWay.textContent = 'Enviando aviso de deslocamento...';
-      const r = await fetch(`/api/public/reservations/${reservation.id}/on-the-way`, { method: 'POST' });
+      const r = await fetch(`/api/public/reservations/${reservation.id}/on-the-way`, { method: 'POST', credentials: 'same-origin' });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || 'Erro ao notificar.');
 
@@ -1454,6 +1542,245 @@ async function openGuestInviteScreen(reservationId) {
   }
 }
 
+// --- MODAL DE SOLICITAÇÃO ESPECIAL / CORPORATIVA / MESA PERSONALIZADA ---
+function updateSrMapSummary() {
+  const el = $('srMapSummary');
+  if (!el) return;
+  const parts = [];
+  if (state.specialReq.tableCodes.length) {
+    parts.push(`Mesas ref.: ${state.specialReq.tableCodes.join(', ')}`);
+  }
+  if (state.specialReq.mapX != null && state.specialReq.mapY != null) {
+    parts.push(`Pino: (${Math.round(state.specialReq.mapX)}%, ${Math.round(state.specialReq.mapY)}%)`);
+  }
+  el.textContent = parts.length ? parts.join(' · ') : 'Clique no mapa ou em mesas de referência abaixo.';
+}
+
+function renderSpecialRequestMap() {
+  const areaSel = $('srAreaSelect');
+  if (areaSel) {
+    areaSel.innerHTML = '<option value="">Sem preferência de ambiente</option>';
+    (state.restaurant?.areas || []).forEach(a => {
+      const opt = document.createElement('option');
+      opt.value = a.id;
+      opt.textContent = a.name;
+      areaSel.appendChild(opt);
+    });
+  }
+
+  const wrap = $('srMapWrap');
+  const img = $('srMapImg');
+  const tablesBox = $('srMapTables');
+  const pin = $('srMapPin');
+  if (!wrap || !img || !tablesBox) return;
+
+  if (!state.restaurant?.layout_image_url) {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  img.src = state.restaurant.layout_image_url;
+  tablesBox.innerHTML = '';
+
+  if (pin) {
+    if (state.specialReq.mapX != null && state.specialReq.mapY != null) {
+      pin.hidden = false;
+      pin.style.left = `${state.specialReq.mapX}%`;
+      pin.style.top = `${state.specialReq.mapY}%`;
+    } else {
+      pin.hidden = true;
+    }
+  }
+
+  (state.restaurant?.tables || []).forEach(t => {
+    if (t.layout_x == null || t.layout_y == null) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const isSel = state.specialReq.tableIds.includes(t.id);
+    btn.className = `sr-map-table-dot${isSel ? ' selected' : ''}`;
+    btn.style.left = `${t.layout_x}%`;
+    btn.style.top = `${t.layout_y}%`;
+    btn.textContent = t.table_code;
+    btn.title = `Marcar ${t.table_code} como referência`;
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const idx = state.specialReq.tableIds.indexOf(t.id);
+      if (idx >= 0) {
+        state.specialReq.tableIds.splice(idx, 1);
+        state.specialReq.tableCodes.splice(idx, 1);
+      } else {
+        state.specialReq.tableIds.push(t.id);
+        state.specialReq.tableCodes.push(t.table_code);
+      }
+      renderSpecialRequestMap();
+      updateSrMapSummary();
+    });
+    tablesBox.appendChild(btn);
+  });
+}
+
+async function openSpecialRequestModal() {
+  const modal = $('specialRequestModal');
+  if (!modal) return;
+  $('srFeedback').innerHTML = '';
+  $('specialRequestForm').hidden = false;
+  $('srSuccessPane').hidden = true;
+  $('srDate').value = $('resDate')?.value || state.date;
+  $('srTime').value = $('resTime')?.value || state.time;
+  $('srAdults').value = Math.max(1, state.adults || 2);
+  $('srChildren').value = Math.max(0, state.children || 0);
+  $('srBabies').value = Math.max(0, state.babies || 0);
+  renderSpecialRequestMap();
+  updateSrMapSummary();
+  updateSrEventPolicyBanner();
+  modal.hidden = false;
+}
+
+function updateSrEventPolicyBanner() {
+  const banner = $('srEventPolicyBanner');
+  const title = $('srEventPolicyTitle');
+  const text = $('srEventPolicyText');
+  if (!banner || !title || !text || !state.restaurant) return;
+  const r = state.restaurant;
+  const accepted = [];
+  if (Number(r.accepts_corporate_events || 0) === 1) accepted.push('Corporativos');
+  if (Number(r.accepts_birthday_events || 0) === 1) accepted.push('Aniversários');
+  if (Number(r.accepts_group_events || 0) === 1) accepted.push('Confraternizações');
+  if (Number(r.has_private_event_space || 0) === 1) accepted.push('Espaço Privativo/VIP');
+  const maxCap = Number(r.events_max_capacity || 0);
+  const reqAdults = Math.max(1, parseInt($('srAdults')?.value || '1', 10));
+  const reqChildren = Math.max(0, parseInt($('srChildren')?.value || '0', 10));
+  const reqTotal = reqAdults + reqChildren;
+
+  if (!accepted.length && maxCap === 0) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  const exceeds = maxCap > 0 && reqTotal > maxCap;
+  banner.style.background = exceeds ? '#fffbeb' : '#eff6ff';
+  banner.style.borderColor = exceeds ? '#f59e0b' : '#93c5fd';
+  banner.style.color = exceeds ? '#78350f' : '#1e3a8a';
+  title.textContent = exceeds
+    ? `Atenção: grupo acima da lotação sugerida (${maxCap} lugares)`
+    : 'Política de Eventos do Restaurante';
+  const parts = [];
+  if (accepted.length) parts.push(`Aceita: ${accepted.join(', ')}`);
+  if (maxCap > 0) parts.push(`Lotação máx. eventos: ${maxCap} lugares`);
+  if (r.events_notes) parts.push(r.events_notes);
+  if (exceeds) parts.push('Você ainda pode enviar a solicitação para consulta da gerência.');
+  text.textContent = parts.join(' · ');
+}
+
+function closeSpecialRequestModal() {
+  const modal = $('specialRequestModal');
+  if (modal) modal.hidden = true;
+}
+
+function initSpecialRequestModal() {
+  $('btnOpenSpecialRequest')?.addEventListener('click', openSpecialRequestModal);
+  document.querySelectorAll('[data-open-special-request]').forEach(btn => {
+    btn.addEventListener('click', openSpecialRequestModal);
+  });
+  $('btnCloseSpecialRequest')?.addEventListener('click', closeSpecialRequestModal);
+  document.querySelectorAll('[data-sr-close]').forEach(el => {
+    el.addEventListener('click', closeSpecialRequestModal);
+  });
+
+  document.querySelectorAll('.sr-type-card input[name="srType"]').forEach(radio => {
+    radio.addEventListener('change', () => {
+      document.querySelectorAll('.sr-type-card').forEach(c => c.classList.remove('active'));
+      radio.closest('.sr-type-card')?.classList.add('active');
+    });
+  });
+
+  $('srMapCanvas')?.addEventListener('click', e => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+    const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+    state.specialReq.mapX = Number(x.toFixed(2));
+    state.specialReq.mapY = Number(y.toFixed(2));
+    renderSpecialRequestMap();
+    updateSrMapSummary();
+  });
+
+  $('srAdults')?.addEventListener('input', updateSrEventPolicyBanner);
+  $('srChildren')?.addEventListener('input', updateSrEventPolicyBanner);
+  $('btnSrClearMap')?.addEventListener('click', () => {
+    state.specialReq.tableIds = [];
+    state.specialReq.tableCodes = [];
+    state.specialReq.mapX = null;
+    state.specialReq.mapY = null;
+    if ($('srAreaSelect')) $('srAreaSelect').value = '';
+    renderSpecialRequestMap();
+    updateSrMapSummary();
+  });
+
+  $('specialRequestForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    $('srFeedback').innerHTML = '';
+
+    const acc = await window.CustomerAuth?.require?.('Entre ou crie sua conta para enviar uma Solicitação Especial / Corporativa.');
+    if (!acc) return;
+
+    const reqType = document.querySelector('input[name="srType"]:checked')?.value || 'especial';
+    const areaSel = $('srAreaSelect');
+    const selectedAreaOpt = areaSel?.selectedOptions?.[0];
+    const adults = Math.max(1, parseInt($('srAdults').value || '1', 10));
+    const children = Math.max(0, parseInt($('srChildren').value || '0', 10));
+    const babies = Math.max(0, parseInt($('srBabies').value || '0', 10));
+
+    const payload = {
+      request_type: reqType,
+      reservation_date: $('srDate').value,
+      reservation_time: $('srTime').value,
+      adults_count: adults,
+      children_count: children,
+      babies_count: babies,
+      party_size: adults + children + babies,
+      company_or_occasion: $('srCompany').value.trim(),
+      preferred_contact: $('srContactPref').value,
+      desired_area_id: areaSel?.value || null,
+      desired_area_name: areaSel?.value ? (selectedAreaOpt?.textContent || null) : null,
+      desired_table_ids: state.specialReq.tableIds,
+      desired_table_codes: state.specialReq.tableCodes.join(', ') || null,
+      desired_map_x: state.specialReq.mapX,
+      desired_map_y: state.specialReq.mapY,
+      notes: $('srNotes').value.trim()
+    };
+
+    const btn = $('btnSubmitSpecialRequest');
+    btn.disabled = true;
+    btn.textContent = 'Enviando...';
+    try {
+      const res = await fetch(`/api/public/restaurants/${encodeURIComponent(state.slug)}/availability-inquiries`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (res.status === 401 && data.code === 'LOGIN_REQUIRED') {
+        window.CustomerAuth?.openModal?.('login', data.error);
+        return;
+      }
+      if (!res.ok) throw new Error(data.error || 'Erro ao enviar solicitação.');
+
+      const inq = data.inquiry;
+      $('srProtocolCode').textContent = inq.protocol_code || `SOL-${String(inq.id).slice(0, 6).toUpperCase()}`;
+      $('srSuccessSummary').textContent = `${inq.reservation_date} às ${inq.reservation_time} · ${inq.party_size} pessoa(s)${inq.desired_area_name ? ` · ${inq.desired_area_name}` : ''}.`;
+      $('specialRequestForm').hidden = true;
+      $('srSuccessPane').hidden = false;
+    } catch (err) {
+      $('srFeedback').innerHTML = `<div class="notice error">${escapeHtml(err.message)}</div>`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Enviar Solicitação ao Restaurante';
+    }
+  });
+}
+
 // Inicialização Geral da Página
 async function init() {
   initGuestCounters();
@@ -1475,7 +1802,15 @@ async function init() {
 
   $('btnGoToStep3').onclick = () => {
     if (!state.selectedTables.length) {
-      notice('Por favor, selecione ao menos uma mesa no layout para prosseguir.');
+      notice('Por favor, selecione ao menos uma mesa no layout para prosseguir ou envie uma Solicitação Especial / Corporativa.');
+      updateOverCapacityBanners();
+      return;
+    }
+    const seatedGuests = state.adults + state.children;
+    const selectedCap = state.selectedTables.reduce((sum, t) => sum + Number(t.capacity_max || 0), 0);
+    if (seatedGuests > selectedCap) {
+      notice(`As mesas selecionadas comportam ${selectedCap} lugar(es) para ${seatedGuests} adulto(s)/criança(s). Selecione mais mesas ou envie uma Solicitação Especial / Corporativa.`);
+      updateOverCapacityBanners();
       return;
     }
     notice('');
@@ -1524,6 +1859,7 @@ async function init() {
   }
 
   $('btnCloseDishLightbox')?.addEventListener('click', closeDishLightbox);
+  initSpecialRequestModal();
   $('btnLightboxPrev')?.addEventListener('click', () => stepDishLightbox(-1));
   $('btnLightboxNext')?.addEventListener('click', () => stepDishLightbox(1));
   document.querySelectorAll('[data-lightbox-close]').forEach(el => {
@@ -1627,6 +1963,9 @@ async function init() {
 
   try {
     await loadRestaurantForReservation();
+    if (urlParams.get('special') === '1') {
+      openSpecialRequestModal();
+    }
   } catch (err) {
     notice(err.message);
   }

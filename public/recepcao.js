@@ -430,14 +430,48 @@ function renderAlerts() {
 
     if (alert.type === 'concierge_inquiry' && alert.inquiry_id) {
       banner.className = 'alert-banner alert-device-request';
+      const isSpecial = alert.request_type && alert.request_type !== 'encaixe';
+      const badgeText = alert.request_type_label || (isSpecial ? 'Solicitação Especial' : 'Encaixe');
+      const statusBadge = alert.status === 'in_progress'
+        ? '<span style="background:#dbeafe;color:#1d4ed8;padding:2px 8px;border-radius:999px;font-size:0.72rem;font-weight:700;">Em atendimento</span>'
+        : '<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:999px;font-size:0.72rem;font-weight:700;">Pendente</span>';
+      const cleanPhone = String(alert.customer_phone || '').replace(/\D/g, '');
+      const waLink = cleanPhone
+        ? `<a href="https://wa.me/${cleanPhone}" target="_blank" rel="noopener noreferrer" class="button small" style="background:#16a34a;color:#fff;text-decoration:none;">💬 WhatsApp</a>`
+        : '';
+      const locInfo = [
+        alert.desired_area_name ? `Área: ${esc(alert.desired_area_name)}` : '',
+        alert.desired_table_codes ? `Mesas ref.: ${esc(alert.desired_table_codes)}` : '',
+        (alert.desired_map_x != null && alert.desired_map_y != null) ? `Pino no mapa: (${Math.round(alert.desired_map_x)}%, ${Math.round(alert.desired_map_y)}%)` : ''
+      ].filter(Boolean).join(' · ');
+      const guestBreakdown = `${alert.adults_count || alert.party_size || 1} ad.${alert.children_count ? `, ${alert.children_count} cr.` : ''}${alert.babies_count ? `, ${alert.babies_count} bb.` : ''}`;
+      banner.style.flexDirection = 'column';
+      banner.style.alignItems = 'stretch';
+      banner.style.gap = '8px';
       banner.innerHTML = `
-        <span>🤖 <strong>${alert.message}</strong></span>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="button small" style="background:#16a34a;color:#fff;border:0;" data-inquiry-accept="${alert.inquiry_id}">✓ Aceitar encaixe</button>
-          <button type="button" class="button small" data-inquiry-suggest="${alert.inquiry_id}">🕒 Sugerir horário</button>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>${isSpecial ? '✨' : '🤖'} <strong>${esc(badgeText)}</strong> · <code>${esc(alert.protocol_code || '')}</code> ${statusBadge}</span>
+          <span style="font-size:0.82rem;color:#334155;">${esc(alert.reservation_date)} às <strong>${esc(alert.reservation_time)}</strong> · ${esc(guestBreakdown)}</span>
+        </div>
+        <div style="font-size:0.86rem;color:#1e293b;line-height:1.45;">
+          <strong>${esc(alert.customer_name || 'Cliente autenticado')}</strong>
+          ${alert.company_or_occasion ? ` · <em>${esc(alert.company_or_occasion)}</em>` : ''}
+          <br>
+          Contato preferencial: <strong>${esc(alert.preferred_contact || 'whatsapp')}</strong>
+          ${alert.customer_phone ? ` · ${esc(alert.customer_phone)}` : ''}
+          ${alert.customer_email ? ` · ${esc(alert.customer_email)}` : ''}
+          ${locInfo ? `<br>📍 ${locInfo}` : ''}
+          ${alert.notes ? `<br>📝 ${esc(alert.notes)}` : ''}
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          ${waLink}
+          ${alert.status !== 'in_progress' ? `<button type="button" class="button small" style="background:#2563eb;color:#fff;border:0;" data-inquiry-progress="${alert.inquiry_id}">📞 Em atendimento</button>` : ''}
+          <button type="button" class="button small" style="background:#16a34a;color:#fff;border:0;" data-inquiry-accept="${alert.inquiry_id}">✓ Confirmar</button>
+          <button type="button" class="button small" data-inquiry-suggest="${alert.inquiry_id}">🕒 Sugerir alternativa</button>
           <button type="button" class="button small ghost" data-inquiry-decline="${alert.inquiry_id}">✕ Recusar</button>
         </div>
       `;
+      banner.querySelector('[data-inquiry-progress]')?.addEventListener('click', () => respondConciergeInquiryFromReception(alert.inquiry_id, 'in_progress'));
       banner.querySelector('[data-inquiry-accept]').onclick = () => respondConciergeInquiryFromReception(alert.inquiry_id, 'accept');
       banner.querySelector('[data-inquiry-suggest]').onclick = () => respondConciergeInquiryFromReception(alert.inquiry_id, 'suggest');
       banner.querySelector('[data-inquiry-decline]').onclick = () => respondConciergeInquiryFromReception(alert.inquiry_id, 'decline');
@@ -498,10 +532,12 @@ async function respondConciergeInquiryFromReception(inquiryId, action) {
     suggestedTime = (window.prompt('Informe o horário alternativo sugerido (ex.: 21:00):', '') || '').trim();
     if (!suggestedTime) return;
     responseMessage = `Recepção sugeriu horário alternativo às ${suggestedTime}.`;
+  } else if (action === 'in_progress') {
+    responseMessage = 'Solicitação em atendimento pela recepção. Entraremos em contato em breve.';
   } else if (action === 'accept') {
-    responseMessage = 'Encaixe confirmado pela recepção.';
+    responseMessage = 'Solicitação confirmada pela recepção.';
   } else {
-    responseMessage = 'Sem disponibilidade de encaixe neste turno.';
+    responseMessage = 'Sem disponibilidade para esta solicitação neste turno.';
   }
   try {
     const res = await fetch(`/api/restaurants/${encodeURIComponent(state.restaurantId)}/availability-inquiries/${encodeURIComponent(inquiryId)}/respond`, {
@@ -1028,16 +1064,18 @@ function renderTableActionsDynamicSections() {
       const guestName = reservation?.customer_name || summaryTable.customer_name || 'Cliente agendado';
       const resTime = reservation?.reservation_time || summaryTable.reservation_time || '';
       const peopleCount = reservation?.adults_count ? ` · ${reservation.adults_count} ad.` : '';
+      const dwTag = (reservation?.dedicated_waiter_requested || summaryTable.dedicated_waiter_requested) ? ' <span class="pill" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:0.72rem;padding:2px 8px;">⭐ Garçom Exclusivo</span>' : '';
       bodyHtml = `
-        <p class="rec-actions-meta"><strong>Reserva:</strong> ${esc(guestName)}${resTime ? ` às ${esc(resTime)}` : ''}${esc(peopleCount)}</p>
+        <p class="rec-actions-meta"><strong>Reserva:</strong> ${esc(guestName)}${resTime ? ` às ${esc(resTime)}` : ''}${esc(peopleCount)}${dwTag}</p>
         <div class="rec-actions-btn-row">
           <button type="button" class="button secondary small" id="taReleaseBtn">Cancelar / Liberar Mesa</button>
         </div>
       `;
     } else {
+      const dwTag = (reservation?.dedicated_waiter_requested || summaryTable.dedicated_waiter_requested) ? ' <span class="pill" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:0.72rem;padding:2px 8px;">⭐ Garçom Exclusivo</span>' : '';
       const guestLine = reservation?.customer_name
-        ? `<p class="rec-actions-meta"><strong>Cliente:</strong> ${esc(reservation.customer_name)}</p>`
-        : '<p class="rec-actions-meta">Mesa em atendimento presencial.</p>';
+        ? `<p class="rec-actions-meta"><strong>Cliente:</strong> ${esc(reservation.customer_name)}${dwTag}</p>`
+        : `<p class="rec-actions-meta">Mesa em atendimento presencial.${dwTag}</p>`;
       bodyHtml = `
         ${guestLine}
         <div class="rec-actions-btn-row">
@@ -1486,6 +1524,7 @@ function renderReservations() {
         <button type="button" class="button small" style="background:#16a34a;color:#fff;border:0;" data-confirm-deposit="${r.id}">✓ Confirmar Sinal</button>
       </div>` : ''}
       ${depositPaid ? `<div style="margin-top:0.35rem;font-size:0.78rem;color:#15803d;font-weight:700;">✓ Sinal pago: ₲ ${Math.round(r.deposit_amount).toLocaleString('pt-BR')}</div>` : ''}
+      ${r.dedicated_waiter_requested ? `<div style="margin-top:0.35rem;display:inline-flex;align-items:center;gap:4px;font-size:0.76rem;color:#92400e;background:#fef3c7;border:1px solid #fcd34d;padding:2px 8px;border-radius:999px;font-weight:700;">⭐ Garçom Exclusivo</div>` : ''}
       ${r.grouping_requested ? `<div class="res-item-grouping">Agrupamento: ${r.grouping_target_table_code || 'Solicitado'}</div>` : ''}
       ${showDelayActions ? `<div class="res-quick-actions">
         <button type="button" class="button ghost small" data-extend-grace="${r.id}">+15 min</button>

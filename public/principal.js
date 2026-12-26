@@ -19,6 +19,11 @@ const state = {
   neighborhood: '',
   cuisines: new Set(),
   pulse: '',
+  eventType: '',
+  minEventCap: '',
+  dedicatedWaiter: false,
+  kidsArea: false,
+  petFriendly: false,
   origin: null,
   savedLocations: { loggedIn: false, travelModeEnabled: false, home: null, travels: [] },
   radiusKm: '',
@@ -105,6 +110,42 @@ function getActiveFilterItems() {
       }
     });
   }
+  const eventLabels = {
+    corporate: 'Corporativo',
+    birthday: 'Aniversários',
+    group: 'Confraternizações',
+    private_space: 'Espaço Privativo'
+  };
+  if (state.eventType) {
+    items.push({
+      label: `Evento: ${eventLabels[state.eventType] || state.eventType}`,
+      remove: () => { state.eventType = ''; if ($('filterEventType')) $('filterEventType').value = ''; load(false); }
+    });
+  }
+  if (state.minEventCap) {
+    items.push({
+      label: `Evento ${state.minEventCap}+ lug.`,
+      remove: () => { state.minEventCap = ''; if ($('filterMinEventCap')) $('filterMinEventCap').value = ''; load(false); }
+    });
+  }
+  if (state.dedicatedWaiter) {
+    items.push({
+      label: 'Garçom Exclusivo',
+      remove: () => { state.dedicatedWaiter = false; if ($('filterDedicatedWaiter')) $('filterDedicatedWaiter').checked = false; load(false); }
+    });
+  }
+  if (state.kidsArea) {
+    items.push({
+      label: 'Área Kids',
+      remove: () => { state.kidsArea = false; if ($('filterKidsArea')) $('filterKidsArea').checked = false; load(false); }
+    });
+  }
+  if (state.petFriendly) {
+    items.push({
+      label: 'Área Pets',
+      remove: () => { state.petFriendly = false; if ($('filterPetFriendly')) $('filterPetFriendly').checked = false; load(false); }
+    });
+  }
   return items;
 }
 
@@ -113,11 +154,21 @@ function clearAllFilters() {
   state.neighborhood = '';
   state.pulse = '';
   state.radiusKm = '';
+  state.eventType = '';
+  state.minEventCap = '';
+  state.dedicatedWaiter = false;
+  state.kidsArea = false;
+  state.petFriendly = false;
   state.cuisines.clear();
   if ($('filterCity')) $('filterCity').value = '';
   if ($('filterNeighborhood')) $('filterNeighborhood').value = '';
   if ($('filterPulse')) $('filterPulse').value = '';
   if ($('filterRadius')) $('filterRadius').value = '';
+  if ($('filterEventType')) $('filterEventType').value = '';
+  if ($('filterMinEventCap')) $('filterMinEventCap').value = '';
+  if ($('filterDedicatedWaiter')) $('filterDedicatedWaiter').checked = false;
+  if ($('filterKidsArea')) $('filterKidsArea').checked = false;
+  if ($('filterPetFriendly')) $('filterPetFriendly').checked = false;
   $('cuisineChips')?.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', 'false'));
   updateActiveFiltersUi();
   load(false);
@@ -468,6 +519,12 @@ function card(item) {
   if (item.cuisines && item.cuisines.length) {
     for (const name of item.cuisines) tags.append(el('span', '', name));
   }
+  if (Number(item.accepts_corporate_events || 0) === 1) tags.append(el('span', '', '🏢 Corporativo'));
+  if (Number(item.accepts_birthday_events || 0) === 1) tags.append(el('span', '', '🎂 Aniversários'));
+  if (Number(item.events_max_capacity || 0) > 0) tags.append(el('span', '', `👥 até ${item.events_max_capacity}`));
+  if (item.dedicated_waiter_available) tags.append(el('span', '', '⭐ Garçom Exclusivo'));
+  if (Array.isArray(item.amenity_keys) && item.amenity_keys.includes('kids_area')) tags.append(el('span', '', '🧸 Kids'));
+  if (Array.isArray(item.amenity_keys) && item.amenity_keys.includes('pet_friendly')) tags.append(el('span', '', '🐾 Pets'));
   footer.append(tags);
 
   const button = el('a', 'button secondary card-detail-button', 'Ver detalhes');
@@ -490,6 +547,11 @@ async function load(refreshFilters = true) {
   if (state.city) params.set('city', state.city);
   if (state.neighborhood) params.set('neighborhood', state.neighborhood);
   if (state.pulse) params.set('pulse', state.pulse);
+  if (state.eventType) params.set('event_type', state.eventType);
+  if (state.minEventCap) params.set('min_event_capacity', state.minEventCap);
+  if (state.dedicatedWaiter) params.set('dedicated_waiter', '1');
+  if (state.kidsArea) params.set('kids_area', '1');
+  if (state.petFriendly) params.set('pet_friendly', '1');
   if (state.cuisines.size) params.set('cuisines', [...state.cuisines].join(','));
   if (state.origin) {
     params.set('lat', state.origin.lat);
@@ -561,6 +623,11 @@ $('searchText').addEventListener('input', event => {
 $('filterCity').addEventListener('change', event => { state.city = event.target.value; state.neighborhood = ''; updateActiveFiltersUi(); load(false); });
 $('filterNeighborhood').addEventListener('change', event => { state.neighborhood = event.target.value; updateActiveFiltersUi(); load(false); });
 $('filterPulse')?.addEventListener('change', event => { state.pulse = event.target.value; updateActiveFiltersUi(); load(false); });
+$('filterEventType')?.addEventListener('change', event => { state.eventType = event.target.value; updateActiveFiltersUi(); load(false); });
+$('filterMinEventCap')?.addEventListener('change', event => { state.minEventCap = event.target.value; updateActiveFiltersUi(); load(false); });
+$('filterDedicatedWaiter')?.addEventListener('change', event => { state.dedicatedWaiter = Boolean(event.target.checked); updateActiveFiltersUi(); load(false); });
+$('filterKidsArea')?.addEventListener('change', event => { state.kidsArea = Boolean(event.target.checked); updateActiveFiltersUi(); load(false); });
+$('filterPetFriendly')?.addEventListener('change', event => { state.petFriendly = Boolean(event.target.checked); updateActiveFiltersUi(); load(false); });
 $('nearMe').addEventListener('click', async () => {
   if (state.origin) {
     state.origin = null;
