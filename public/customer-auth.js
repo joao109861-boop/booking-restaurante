@@ -709,7 +709,7 @@
             faceScanTimer = setTimeout(scanOnce, 250);
             return;
           }
-          const detections = await api.detectAllFaces(video, detectorOpts).withFaceLandmarks(true).withFaceDescriptor();
+          const detections = await api.detectAllFaces(video, detectorOpts).withFaceLandmarks(true).withFaceDescriptors();
           if (seq !== faceSessionSeq) return;
 
           if (!detections || detections.length === 0) {
@@ -792,7 +792,7 @@
             faceScanTimer = setTimeout(scanEnroll, 250);
             return;
           }
-          const detections = await api.detectAllFaces(video, detectorOpts).withFaceLandmarks(true).withFaceDescriptor();
+          const detections = await api.detectAllFaces(video, detectorOpts).withFaceLandmarks(true).withFaceDescriptors();
           if (seq !== faceSessionSeq) return;
 
           if (!detections || detections.length === 0) {

@@ -139,9 +139,12 @@
   display: none !important;
 }
 .cust-modal-card {
+  box-sizing: border-box;
   width: min(100%, 440px);
+  min-width: 0;
   max-height: 92vh;
   overflow-y: auto;
+  overflow-x: hidden;
   background: #fffdf9;
   border: 1px solid #ded8cb;
   border-radius: 18px;
@@ -252,6 +255,8 @@
   font-size: 13px;
   font-weight: 600;
   margin-bottom: 10px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .cust-alert.error {
   background: #fce9e7;
@@ -384,6 +389,7 @@
 .cust-face-camera-view {
   display: grid;
   gap: 12px;
+  min-width: 0;
 }
 .cust-face-stage {
   position: relative;
@@ -451,6 +457,8 @@
   font-size: 13px;
   font-weight: 600;
   color: #0F2A26;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Bloco Reconhecimento Facial em /conta.html */
