@@ -28,7 +28,12 @@ import {
   recordProductPriceHistory
 } from './lib/analytics/sessions.js';
 import { getRealPulseOperationalData } from './lib/analytics/modules/overview.js';
-import { calibrateOrderItemPrepTime, calibrateOrderPrepTimes } from './lib/prep-time-calibration.js';
+import {
+  calibrateOrderItemPrepTime,
+  calibrateOrderPrepTimes,
+  ensurePrepTimeSamplesSchema,
+  resetInflatedDemoBeveragePrepTimes
+} from './lib/prep-time-calibration.js';
 import { ensureVisitReportsTable, unlinkLocalVisitReportPdf } from './lib/reports/visit-report-service.js';
 import { renderVisitReportPdfBuffer } from './lib/reports/visit-report-pdf.js';
 import { ensureAgentTracesTable, deleteAgentTracesForVisit } from './lib/agents/agent-trace.js';
@@ -84,6 +89,10 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 if (existsSync(join(root, '.env.local'))) { dotenv.config({ path: join(root, '.env.local'), override: false }); }
 let db = null;
 let initPromise = null;
+const CURRENT_SCHEMA_VERSION = '2026-12-26-v2';
+const NO_SHOW_SWEEP_THROTTLE_MS = 60_000;
+const PUBLIC_CACHE_HEADERS = { 'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=60' };
+let lastGlobalNoShowSweepMs = 0;
 
 async function ensureReady() {
   if (!initPromise) {
@@ -116,6 +125,9 @@ async function addIngredientColumn(name, definition) {
 }
 async function addRestaurantColumn(name, definition) {
   if (!(await db.prepare('PRAGMA table_info(restaurants)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE restaurants ADD COLUMN ${name} ${definition}`);
+}
+async function addReservationColumn(name, definition) {
+  if (!(await db.prepare('PRAGMA table_info(reservations)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE reservations ADD COLUMN ${name} ${definition}`);
 }
 async function addRestaurantTableColumn(name, definition) {
   if (!(await db.prepare('PRAGMA table_info(restaurant_tables)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE restaurant_tables ADD COLUMN ${name} ${definition}`);
@@ -162,6 +174,14 @@ async function getRestaurantPulseSettings(restaurantId) {
 }
 
 async function runNoShowSweep(restaurantId = null) {
+  const isGlobal = restaurantId === null || restaurantId === undefined;
+  if (isGlobal) {
+    const now = Date.now();
+    if (lastGlobalNoShowSweepMs > 0 && (now - lastGlobalNoShowSweepMs) < NO_SHOW_SWEEP_THROTTLE_MS) {
+      return { checked: 0, releasedCount: 0, releasedTablesCount: 0, throttled: true };
+    }
+    lastGlobalNoShowSweepMs = now;
+  }
   try {
     return await processNoShowReservations(db, {
       restaurantId,
@@ -380,6 +400,38 @@ async function calculateRestaurantPulse(restaurantId, queryDate = null, queryTim
 
 async function getPulseOperationalData(restaurantId, period = 'today') {
   return await getRealPulseOperationalData(db, restaurantId, period, calculateRestaurantPulse);
+}
+
+async function upsertRestaurantAmenities(dbInstance, restaurantId, amenitiesInput) {
+  const catalog = [
+    { amenity_key: 'kids_area', name: 'Área Kids', icon_key: 'kids_area', description: 'Espaço com brinquedos educativos e monitores infantis' },
+    { amenity_key: 'pet_friendly', name: 'Área Pets', icon_key: 'pet_friendly', description: 'Ambiente pet friendly acolhedor com água fresca e petiscos' },
+    { amenity_key: 'valet_parking', name: 'Valet', icon_key: 'valet_parking', description: 'Serviço de manobrista oficial na recepção' },
+    { amenity_key: 'parking_lot', name: 'Estacionamento', icon_key: 'parking_lot', description: 'Estacionamento privativo e monitorado no próprio local' }
+  ];
+  const activeSet = new Set();
+  if (Array.isArray(amenitiesInput)) {
+    for (const item of amenitiesInput) {
+      if (typeof item === 'string') activeSet.add(item);
+      else if (item?.amenity_key && item.active !== false && item.active !== 0) activeSet.add(item.amenity_key);
+    }
+  } else if (amenitiesInput && typeof amenitiesInput === 'object') {
+    for (const [key, val] of Object.entries(amenitiesInput)) {
+      if (val === true || val === 1 || val === '1' || val === 'true') activeSet.add(key);
+    }
+  }
+  for (const def of catalog) {
+    const isActive = activeSet.has(def.amenity_key) ? 1 : 0;
+    const existing = await dbInstance.prepare('SELECT id FROM restaurant_amenities WHERE restaurant_id=? AND amenity_key=?').get(restaurantId, def.amenity_key);
+    if (existing?.id) {
+      await dbInstance.prepare('UPDATE restaurant_amenities SET active=?, name=?, updated_at=CURRENT_TIMESTAMP WHERE id=?').run(isActive, def.name, existing.id);
+    } else {
+      await dbInstance.prepare(`
+        INSERT INTO restaurant_amenities (id, restaurant_id, amenity_key, name, icon_key, description, is_free, active)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+      `).run(randomUUID(), restaurantId, def.amenity_key, def.name, def.icon_key, def.description, isActive);
+    }
+  }
 }
 
 async function seedAmenitiesAndResources(restaurantId) {
@@ -634,7 +686,7 @@ async function enrichImportedPizzaIngredients(restaurantId) {
     if (reference) await update.run(usageUnit(reference.content_unit),reference.code,reference.category_id,reference.specification,reference.purchase_unit,reference.content_quantity,reference.content_unit,ingredient.id);
   }
 }
-function json(res, status, body) { res.writeHead(status, {'Content-Type':'application/json; charset=utf-8'}); res.end(JSON.stringify(body)); }
+function json(res, status, body, extraHeaders = {}) { res.writeHead(status, {'Content-Type':'application/json; charset=utf-8', ...extraHeaders}); res.end(JSON.stringify(body)); }
 async function body(req) {
   if (req.body !== undefined && req.body !== null) {
     if (typeof req.body === 'string') return req.body ? JSON.parse(req.body) : {};
@@ -760,16 +812,64 @@ function normalizeRestaurant(r, existing = null) {
   if (value.phone && !/^\+[1-9]\d{7,14}$/.test(value.phone.replace(/[\s()-]/g,''))) throw new Error('Telefone deve estar no padrão internacional, por exemplo +595981000000.');
   if (value.social_url && !/^https?:\/\//.test(value.social_url)) throw new Error('O link social deve começar com http:// ou https://.');
   const locationData = validateAndPrepareLocation(value, existing);
-  return { ...value, ...locationData };
+  const rawDwEnabled = value.dedicated_waiter_enabled ?? existing?.dedicated_waiter_enabled ?? 0;
+  const dedicated_waiter_enabled = (rawDwEnabled === true || rawDwEnabled === 1 || rawDwEnabled === '1' || rawDwEnabled === 'true') ? 1 : 0;
+  const rawDwPrice = value.dedicated_waiter_price !== undefined && value.dedicated_waiter_price !== '' && value.dedicated_waiter_price !== null
+    ? Number(value.dedicated_waiter_price)
+    : Number(existing?.dedicated_waiter_price || 0);
+  if (!Number.isFinite(rawDwPrice) || rawDwPrice < 0) throw new Error('Valor do garçom exclusivo deve ser maior ou igual a zero.');
+  const rawDwMax = value.dedicated_waiter_max_concurrent !== undefined && value.dedicated_waiter_max_concurrent !== '' && value.dedicated_waiter_max_concurrent !== null
+    ? Number(value.dedicated_waiter_max_concurrent)
+    : Number(existing?.dedicated_waiter_max_concurrent || 0);
+  if (!Number.isInteger(rawDwMax) || rawDwMax < 0) throw new Error('Quantidade máxima simultânea de garçons exclusivos inválida.');
+  const toFlag = (v, fallback = 0) => {
+    if (v === undefined || v === null || v === '') return fallback ? 1 : 0;
+    return (v === true || v === 1 || v === '1' || v === 'true') ? 1 : 0;
+  };
+  const accepts_corporate_events = toFlag(value.accepts_corporate_events, existing?.accepts_corporate_events ?? 0);
+  const accepts_birthday_events = toFlag(value.accepts_birthday_events, existing?.accepts_birthday_events ?? 0);
+  const accepts_group_events = toFlag(value.accepts_group_events, existing?.accepts_group_events ?? 0);
+  const has_private_event_space = toFlag(value.has_private_event_space, existing?.has_private_event_space ?? 0);
+  const events_fixed_menu_available = toFlag(value.events_fixed_menu_available, existing?.events_fixed_menu_available ?? 0);
+  const rawEventsMax = value.events_max_capacity !== undefined && value.events_max_capacity !== '' && value.events_max_capacity !== null
+    ? Number(value.events_max_capacity)
+    : Number(existing?.events_max_capacity || 0);
+  if (!Number.isInteger(rawEventsMax) || rawEventsMax < 0) throw new Error('Capacidade máxima para eventos inválida.');
+  const events_notes = value.events_notes !== undefined
+    ? (String(value.events_notes || '').trim().slice(0, 600) || null)
+    : (existing?.events_notes ?? null);
+  return {
+    ...value,
+    ...locationData,
+    dedicated_waiter_enabled,
+    dedicated_waiter_price: rawDwPrice,
+    dedicated_waiter_max_concurrent: rawDwMax,
+    accepts_corporate_events,
+    accepts_birthday_events,
+    accepts_group_events,
+    has_private_event_space,
+    events_max_capacity: rawEventsMax,
+    events_fixed_menu_available,
+    events_notes
+  };
 }
 async function profile(id) {
   const restaurantRow = await db.prepare('SELECT * FROM restaurants WHERE id=?').get(id); if (!restaurantRow) return null;
   const { tablet_logout_pin_hash, ...restSafe } = restaurantRow;
-  const restaurant = { ...restSafe, has_tablet_logout_pin: Boolean(tablet_logout_pin_hash) };
+  let activeWaitersCount = 0;
+  try {
+    const wc = await db.prepare('SELECT COUNT(*) AS cnt FROM waiters WHERE restaurant_id=? AND active=1').get(id);
+    activeWaitersCount = Number(wc?.cnt || 0);
+  } catch {}
+  const restaurant = {
+    ...restSafe,
+    has_tablet_logout_pin: Boolean(tablet_logout_pin_hash),
+    active_waiters_count: activeWaitersCount
+  };
   const q = async (table, order='created_at') => await db.prepare(`SELECT * FROM ${table} WHERE restaurant_id=? ORDER BY ${order}`).all(id);
   const optionGroups=await db.prepare('SELECT g.*,c.name AS category_name FROM product_option_groups g JOIN product_categories c ON c.id=g.category_id AND c.restaurant_id=g.restaurant_id WHERE g.restaurant_id=? ORDER BY c.sort_order,g.sort_order,g.name').all(id);
   const optionValues=await db.prepare('SELECT v.* FROM product_option_values v JOIN product_option_groups g ON g.id=v.group_id WHERE g.restaurant_id=? ORDER BY g.sort_order,v.sort_order,v.name').all(id);
-  return { restaurant, cuisines: await db.prepare('SELECT c.* FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id=? ORDER BY c.name').all(id), hours: await q('restaurant_hours','weekday, opens_at'), areas: await q('dining_areas','name'), tables: await q('restaurant_tables','table_code'), categories: await q('product_categories','sort_order, name'), products: await q('products','name'), images: await q('product_images','sort_order'), locationMedia: await q('restaurant_media','sort_order'), ingredientCategories: await q('restaurant_ingredient_categories','sort_order, name'), ingredients: await q('ingredients','name'), recipes: await q('recipe_items'), optionGroups, optionValues, inclusionItems: await q('inclusion_items', 'sort_order, name'), productInclusions: await db.prepare('SELECT pi.* FROM product_inclusions pi JOIN products p ON p.id=pi.product_id WHERE p.restaurant_id=?').all(id), catalogImports:(await db.prepare('SELECT catalog_code FROM restaurant_catalog_imports WHERE restaurant_id=?').all(id)).map(item=>item.catalog_code) };
+  return { restaurant, cuisines: await db.prepare('SELECT c.* FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id=? ORDER BY c.name').all(id), hours: await q('restaurant_hours','weekday, opens_at'), areas: await q('dining_areas','name'), tables: await q('restaurant_tables','table_code'), categories: await q('product_categories','sort_order, name'), products: await q('products','name'), images: await q('product_images','sort_order'), locationMedia: await q('restaurant_media','sort_order'), ingredientCategories: await q('restaurant_ingredient_categories','sort_order, name'), ingredients: await q('ingredients','name'), recipes: await q('recipe_items'), optionGroups, optionValues, amenities: await db.prepare('SELECT amenity_key, name, active FROM restaurant_amenities WHERE restaurant_id=? ORDER BY amenity_key').all(id), inclusionItems: await q('inclusion_items', 'sort_order, name'), productInclusions: await db.prepare('SELECT pi.* FROM product_inclusions pi JOIN products p ON p.id=pi.product_id WHERE p.restaurant_id=?').all(id), catalogImports:(await db.prepare('SELECT catalog_code FROM restaurant_catalog_imports WHERE restaurant_id=?').all(id)).map(item=>item.catalog_code) };
 }
 function completeness(p) {
   const missing=[]; const r=p.restaurant;
@@ -789,6 +889,16 @@ async function upsertAll(p, id) {
   const nextPinHash = rawPin ? hashPassword(rawPin) : null;
   const r=normalizeRestaurant(p.restaurant || {}, existing);
   const restaurantId=existing ? id : randomUUID();
+  if (r.dedicated_waiter_enabled === 1 && existing) {
+    let activeWaitersCount = 0;
+    try {
+      const wc = await db.prepare('SELECT COUNT(*) AS cnt FROM waiters WHERE restaurant_id=? AND active=1').get(restaurantId);
+      activeWaitersCount = Number(wc?.cnt || 0);
+    } catch {}
+    if (activeWaitersCount > 0 && r.dedicated_waiter_max_concurrent > activeWaitersCount) {
+      throw new Error(`A quantidade máxima simultânea de garçons exclusivos (${r.dedicated_waiter_max_concurrent}) não pode ultrapassar os ${activeWaitersCount} garçons ativos cadastrados.`);
+    }
+  }
   const layoutUpload=p.layoutImageData ? await saveUpload(p.layoutImageData,'image') : null;
   if (layoutUpload && layoutUpload.mediaType!=='image') throw new Error('O layout do restaurante deve ser uma imagem.');
   validateMediaLimits(p.images || []);
@@ -805,11 +915,15 @@ async function upsertAll(p, id) {
     await db.prepare(`INSERT INTO restaurants (
       id,slug,name,legal_name,phone,social_url,address,city,neighborhood,lat,lng,price_range,status,timezone,currency_code,
       country_code,country,administrative_area,district,street,street_number,address_complement,address_reference,postal_code,formatted_address,
-      location_source,location_provider,geocoding_status,geocoding_confidence,location_confirmed,location_confirmed_at,location_confirmed_by,location_updated_at
+      location_source,location_provider,geocoding_status,geocoding_confidence,location_confirmed,location_confirmed_at,location_confirmed_by,location_updated_at,
+      dedicated_waiter_enabled,dedicated_waiter_price,dedicated_waiter_max_concurrent,
+      accepts_corporate_events,accepts_birthday_events,accepts_group_events,has_private_event_space,events_max_capacity,events_fixed_menu_available,events_notes
     ) VALUES (
       @id,@slug,@name,@legal_name,@phone,@social_url,@address,@city,@neighborhood,@lat,@lng,@price_range,@status,@timezone,@currency_code,
       @country_code,@country,@administrative_area,@district,@street,@street_number,@address_complement,@address_reference,@postal_code,@formatted_address,
-      @location_source,@location_provider,@geocoding_status,@geocoding_confidence,@location_confirmed,@location_confirmed_at,@location_confirmed_by,@location_updated_at
+      @location_source,@location_provider,@geocoding_status,@geocoding_confidence,@location_confirmed,@location_confirmed_at,@location_confirmed_by,@location_updated_at,
+      @dedicated_waiter_enabled,@dedicated_waiter_price,@dedicated_waiter_max_concurrent,
+      @accepts_corporate_events,@accepts_birthday_events,@accepts_group_events,@has_private_event_space,@events_max_capacity,@events_fixed_menu_available,@events_notes
     ) ON CONFLICT(id) DO UPDATE SET
       slug=excluded.slug,name=excluded.name,legal_name=excluded.legal_name,phone=excluded.phone,social_url=excluded.social_url,
       address=excluded.address,city=excluded.city,neighborhood=excluded.neighborhood,lat=excluded.lat,lng=excluded.lng,
@@ -819,7 +933,11 @@ async function upsertAll(p, id) {
       postal_code=excluded.postal_code,formatted_address=excluded.formatted_address,location_source=excluded.location_source,location_provider=excluded.location_provider,
       geocoding_status=excluded.geocoding_status,geocoding_confidence=excluded.geocoding_confidence,location_confirmed=excluded.location_confirmed,
       location_confirmed_at=excluded.location_confirmed_at,location_confirmed_by=excluded.location_confirmed_by,location_updated_at=excluded.location_updated_at,
-      updated_at=CURRENT_TIMESTAMP`).run({id:restaurantId, legal_name:null, phone:null, social_url:null, address:null, city:null, neighborhood:null, lat:null, lng:null, price_range:null, status:'draft', timezone:'America/Asuncion', currency_code:'PYG', ...r});
+      dedicated_waiter_enabled=excluded.dedicated_waiter_enabled,dedicated_waiter_price=excluded.dedicated_waiter_price,dedicated_waiter_max_concurrent=excluded.dedicated_waiter_max_concurrent,
+      accepts_corporate_events=excluded.accepts_corporate_events,accepts_birthday_events=excluded.accepts_birthday_events,accepts_group_events=excluded.accepts_group_events,
+      has_private_event_space=excluded.has_private_event_space,events_max_capacity=excluded.events_max_capacity,
+      events_fixed_menu_available=excluded.events_fixed_menu_available,events_notes=excluded.events_notes,
+      updated_at=CURRENT_TIMESTAMP`).run({id:restaurantId, legal_name:null, phone:null, social_url:null, address:null, city:null, neighborhood:null, lat:null, lng:null, price_range:null, status:'draft', timezone:'America/Asuncion', currency_code:'PYG', dedicated_waiter_enabled:0, dedicated_waiter_price:0, dedicated_waiter_max_concurrent:0, accepts_corporate_events:0, accepts_birthday_events:0, accepts_group_events:0, has_private_event_space:0, events_max_capacity:0, events_fixed_menu_available:0, events_notes:null, ...r});
     if (layoutUpload) await db.prepare('UPDATE restaurants SET layout_image_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(layoutUpload.path,restaurantId);
     if (nextPinHash) {
       await db.prepare('UPDATE restaurants SET tablet_logout_pin_hash=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(nextPinHash, restaurantId);
@@ -1018,6 +1136,9 @@ async function upsertAll(p, id) {
       await db.prepare('INSERT INTO restaurant_media (id,restaurant_id,media_url,media_type,sort_order) VALUES (?,?,?,?,?)').run(media.id||randomUUID(),restaurantId,url,mediaType,Number(media.sort_order||0));
     }
     for (const item of p.recipes || []) await db.prepare('INSERT INTO recipe_items (id,restaurant_id,product_id,ingredient_id,option_group,quantity,kind,extra_price,notes) VALUES (?,?,?,?,?,?,?,?,?)').run(item.id||randomUUID(),restaurantId,item.product_id,item.ingredient_id,item.option_group||null,Number(item.quantity),item.kind||'fixed',Number(item.extra_price||0),item.notes||null);
+    if (p.amenities !== undefined) {
+      await upsertRestaurantAmenities(db, restaurantId, p.amenities);
+    }
     });
   }; await save();
   try {
@@ -1050,6 +1171,11 @@ async function publicRestaurants(params) {
   const neighborhood = slugify(params.get('neighborhood') || '');
   const cuisineSlugs = (params.get('cuisines') || '').split(',').map(slugify).filter(Boolean);
   const pulseFilter = params.get('pulse') || '';
+  const eventTypeFilter = String(params.get('event_type') || '').trim().toLowerCase();
+  const minEventCapacity = Math.max(0, parseInt(params.get('min_event_capacity') || '0', 10) || 0);
+  const dedicatedWaiterOnly = ['1', 'true', 'yes'].includes(String(params.get('dedicated_waiter') || '').toLowerCase());
+  const kidsAreaOnly = ['1', 'true', 'yes'].includes(String(params.get('kids_area') || '').toLowerCase());
+  const petFriendlyOnly = ['1', 'true', 'yes'].includes(String(params.get('pet_friendly') || '').toLowerCase());
   const experienceSlug = normalizeExperienceSlug(params.get('experience') || '');
   const minExpScore = Number(params.get('min_experience_score') || '0') || 0;
   const queryDate = params.get('date') || null;
@@ -1062,22 +1188,72 @@ async function publicRestaurants(params) {
   const radiusKm = rawRadius !== null && rawRadius > 0 ? rawRadius : null;
   const bbox = hasOrigin && radiusKm ? getBoundingBox(lat, lng, radiusKm) : null;
 
-  const all = await db.prepare("SELECT id,name,slug,city,neighborhood,country_code,country,administrative_area,formatted_address,price_range,lat,lng,location_confirmed,timezone FROM restaurants WHERE status='published'").all();
+  const all = await db.prepare("SELECT id,name,slug,city,neighborhood,country_code,country,administrative_area,formatted_address,price_range,currency_code,lat,lng,location_confirmed,timezone,dedicated_waiter_enabled,dedicated_waiter_price,dedicated_waiter_max_concurrent,accepts_corporate_events,accepts_birthday_events,accepts_group_events,has_private_event_space,events_max_capacity,events_fixed_menu_available,events_notes FROM restaurants WHERE status='published'").all();
+  const cuisinesByRest = new Map();
+  const hoursByRest = new Map();
+  const coverByRest = new Map();
+  const amenitiesByRest = new Map();
+  const waiterCountByRest = new Map();
+  const productsByRest = new Map();
+
+  if (all.length > 0) {
+    const restIds = all.map(r => r.id);
+    const placeholders = restIds.map(() => '?').join(',');
+    const [cuisineRows, hourRows, coverRows, amenityRowsAll, waiterRows, productRows] = await Promise.all([
+      db.prepare(`SELECT rc.restaurant_id, c.name, c.slug FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id IN (${placeholders}) ORDER BY c.name`).all(...restIds),
+      db.prepare(`SELECT restaurant_id, weekday, opens_at, closes_at, is_closed FROM restaurant_hours WHERE restaurant_id IN (${placeholders})`).all(...restIds),
+      db.prepare(`SELECT restaurant_id, media_url FROM restaurant_media WHERE restaurant_id IN (${placeholders}) AND media_type='image' ORDER BY restaurant_id, sort_order, created_at`).all(...restIds),
+      db.prepare(`SELECT restaurant_id, amenity_key, name FROM restaurant_amenities WHERE restaurant_id IN (${placeholders}) AND active=1 ORDER BY amenity_key`).all(...restIds),
+      db.prepare(`SELECT restaurant_id, COUNT(*) AS cnt FROM waiters WHERE restaurant_id IN (${placeholders}) AND active=1 GROUP BY restaurant_id`).all(...restIds).catch(() => []),
+      db.prepare(`
+        SELECT p.restaurant_id, p.id, p.name, p.description, p.price, p.currency_code, p.sales_count, c.name AS category_name,
+          (SELECT pi.image_url FROM product_images pi WHERE pi.product_id=p.id AND pi.media_type='image' AND pi.moderation_status='approved' ORDER BY pi.is_primary DESC, pi.sort_order LIMIT 1) AS image_url
+        FROM products p
+        JOIN product_categories c ON c.id=p.category_id AND c.restaurant_id=p.restaurant_id
+        WHERE p.restaurant_id IN (${placeholders}) AND p.active=1
+        ORDER BY p.sales_count DESC, p.name ASC
+      `).all(...restIds)
+    ]);
+
+    for (const row of cuisineRows) {
+      if (!cuisinesByRest.has(row.restaurant_id)) cuisinesByRest.set(row.restaurant_id, []);
+      cuisinesByRest.get(row.restaurant_id).push({ name: row.name, slug: row.slug });
+    }
+    for (const row of hourRows) {
+      if (!hoursByRest.has(row.restaurant_id)) hoursByRest.set(row.restaurant_id, []);
+      hoursByRest.get(row.restaurant_id).push(row);
+    }
+    for (const row of coverRows) {
+      if (!coverByRest.has(row.restaurant_id)) coverByRest.set(row.restaurant_id, row.media_url);
+    }
+    for (const row of amenityRowsAll) {
+      if (!amenitiesByRest.has(row.restaurant_id)) amenitiesByRest.set(row.restaurant_id, []);
+      amenitiesByRest.get(row.restaurant_id).push({ amenity_key: row.amenity_key, name: row.name });
+    }
+    for (const row of waiterRows) {
+      waiterCountByRest.set(row.restaurant_id, Number(row.cnt || 0));
+    }
+    for (const row of productRows) {
+      if (!productsByRest.has(row.restaurant_id)) productsByRest.set(row.restaurant_id, []);
+      productsByRest.get(row.restaurant_id).push(row);
+    }
+  }
+
   const items = await Promise.all(all.map(async restaurant => {
-    const cuisines = await db.prepare('SELECT c.name,c.slug FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id=? ORDER BY c.name').all(restaurant.id);
-    const hours = await db.prepare('SELECT weekday,opens_at,closes_at,is_closed FROM restaurant_hours WHERE restaurant_id=?').all(restaurant.id);
-    const cover = await db.prepare("SELECT media_url FROM restaurant_media WHERE restaurant_id=? AND media_type='image' ORDER BY sort_order,created_at LIMIT 1").get(restaurant.id);
+    const cuisines = cuisinesByRest.get(restaurant.id) || [];
+    const hours = hoursByRest.get(restaurant.id) || [];
+    const coverUrl = coverByRest.get(restaurant.id) || null;
+    const amenityRows = amenitiesByRest.get(restaurant.id) || [];
+    const amenityKeys = amenityRows.map(a => a.amenity_key);
+    const activeWaitersCnt = waiterCountByRest.get(restaurant.id) || 0;
+    const dedicatedWaiterAvailable = Boolean(
+      Number(restaurant.dedicated_waiter_enabled || 0) === 1 &&
+      Math.min(Number(restaurant.dedicated_waiter_max_concurrent || 0), activeWaitersCnt) > 0
+    );
     const hasCoords = restaurant.lat !== null && restaurant.lng !== null && isValidCoordinatePair(restaurant.lat, restaurant.lng);
     const { timezone, ...rest } = restaurant;
 
-    const allProducts = await db.prepare(`
-      SELECT p.id, p.name, p.description, p.price, p.currency_code, p.sales_count, c.name AS category_name,
-        (SELECT pi.image_url FROM product_images pi WHERE pi.product_id=p.id AND pi.media_type='image' AND pi.moderation_status='approved' ORDER BY pi.is_primary DESC, pi.sort_order LIMIT 1) AS image_url
-      FROM products p
-      JOIN product_categories c ON c.id=p.category_id AND c.restaurant_id=p.restaurant_id
-      WHERE p.restaurant_id=? AND p.active=1
-      ORDER BY p.sales_count DESC, p.name ASC
-    `).all(restaurant.id);
+    const allProducts = productsByRest.get(restaurant.id) || [];
 
     let matchedProducts = [];
     let nameOrCuisineMatches = false;
@@ -1105,13 +1281,16 @@ async function publicRestaurants(params) {
       ...rest,
       cuisines: cuisines.map(item => item.name),
       cuisine_slugs: cuisines.map(item => item.slug),
-      cover_url: cover?.media_url || null,
+      cover_url: coverUrl,
       open_now: isOpenNow(hours, timezone),
       distance_km: dist !== null ? Math.round(dist * 10) / 10 : null,
       matched_dishes: toBasicDishList(displayedProducts),
       matched_dish_count: text ? matchedProducts.length : 0,
       menu_price_visibility: 'table_only',
       has_query_match: !text || nameOrCuisineMatches || matchedProducts.length > 0,
+      amenities: amenityRows,
+      amenity_keys: amenityKeys,
+      dedicated_waiter_available: dedicatedWaiterAvailable,
       pulse,
       experience_scores: expProfile.slice(0, 4).map(({ slug, name, score, classification, confidence }) => ({ slug, name, score, classification, confidence })),
       experience_match
@@ -1140,6 +1319,14 @@ async function publicRestaurants(params) {
       const requiredScore = minExpScore > 0 ? minExpScore : 50;
       if (!item.experience_match || Number(item.experience_match.score || 0) < requiredScore) return false;
     }
+    if (eventTypeFilter === 'corporate' && Number(item.accepts_corporate_events || 0) !== 1) return false;
+    if (eventTypeFilter === 'birthday' && Number(item.accepts_birthday_events || 0) !== 1) return false;
+    if (eventTypeFilter === 'group' && Number(item.accepts_group_events || 0) !== 1) return false;
+    if (eventTypeFilter === 'private_space' && Number(item.has_private_event_space || 0) !== 1) return false;
+    if (minEventCapacity > 0 && Number(item.events_max_capacity || 0) < minEventCapacity) return false;
+    if (dedicatedWaiterOnly && !item.dedicated_waiter_available) return false;
+    if (kidsAreaOnly && !item.amenity_keys.includes('kids_area')) return false;
+    if (petFriendlyOnly && !item.amenity_keys.includes('pet_friendly')) return false;
     return true;
   });
 
@@ -1256,7 +1443,7 @@ async function buildMenuForRestaurant(restaurantId) {
 }
 
 async function publicRestaurantDetail(slug, { menuMode = 'basic' } = {}) {
-  const r=await db.prepare("SELECT id,name,slug,phone,social_url,address,city,neighborhood,country_code,country,administrative_area,district,street,street_number,address_complement,address_reference,postal_code,formatted_address,location_confirmed,lat,lng,price_range,currency_code,timezone,layout_image_url FROM restaurants WHERE slug=? AND status='published'").get(slug);
+  const r=await db.prepare("SELECT id,name,slug,phone,social_url,address,city,neighborhood,country_code,country,administrative_area,district,street,street_number,address_complement,address_reference,postal_code,formatted_address,location_confirmed,lat,lng,price_range,currency_code,timezone,layout_image_url,dedicated_waiter_enabled,dedicated_waiter_price,dedicated_waiter_max_concurrent,accepts_corporate_events,accepts_birthday_events,accepts_group_events,has_private_event_space,events_max_capacity,events_fixed_menu_available,events_notes FROM restaurants WHERE slug=? AND status='published'").get(slug);
   if (!r) return null;
   const id=r.id;
   const hours=await db.prepare('SELECT weekday,opens_at,closes_at,is_closed,notes FROM restaurant_hours WHERE restaurant_id=? ORDER BY weekday,opens_at').all(id);
@@ -1268,10 +1455,12 @@ async function publicRestaurantDetail(slug, { menuMode = 'basic' } = {}) {
 
   const pulse = await calculateRestaurantPulse(id);
   const experience_profile = await getRestaurantExperienceProfile(db, id, pulse);
+  const dedicated_waiter = await computeDedicatedWaiterAvailability(db, id);
 
   return {...publicData,
     id,
     pulse,
+    dedicated_waiter,
     experience_profile,
     cuisines:(await db.prepare('SELECT c.name FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id=? ORDER BY c.name').all(id)).map(item=>item.name),
     open_now:isOpenNow(hours,timezone), hours,
@@ -1288,7 +1477,7 @@ async function publicRestaurantDetail(slug, { menuMode = 'basic' } = {}) {
     pizza_catalog: pizzaConfiguratorCatalog
   };
 }
-const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.webmanifest':'application/manifest+json; charset=utf-8','.json':'application/json; charset=utf-8','.svg':'image/svg+xml','.ico':'image/x-icon','.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp','.gif':'image/gif','.mp4':'video/mp4','.webm':'video/webm','.mov':'video/quicktime'};
+const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.webmanifest':'application/manifest+json; charset=utf-8','.json':'application/json; charset=utf-8','.bin':'application/octet-stream','.svg':'image/svg+xml','.ico':'image/x-icon','.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp','.gif':'image/gif','.mp4':'video/mp4','.webm':'video/webm','.mov':'video/quicktime'};
 
 // --- MOTOR KDS: ESTAÇÕES, ROTEAMENTO, CURSOS E TAREFAS ---
 async function seedDefaultKdsStations(restaurantId) {
@@ -1585,10 +1774,91 @@ async function resolveGuestCheckinRequest(approvalToken, decision, resolvedBy = 
   throw new Error('Decisão inválida. Utilize approve ou deny.');
 }
 
+async function computeDedicatedWaiterAvailability(dbInstance, restaurantId, dateStr = null, timeStr = null, durationMin = 90) {
+  const rest = await dbInstance.prepare('SELECT dedicated_waiter_enabled, dedicated_waiter_price, dedicated_waiter_max_concurrent, currency_code FROM restaurants WHERE id=?').get(restaurantId);
+  const enabled = Number(rest?.dedicated_waiter_enabled || 0) === 1;
+  const price = Math.max(0, Number(rest?.dedicated_waiter_price || 0));
+  const configuredMax = Math.max(0, parseInt(rest?.dedicated_waiter_max_concurrent || '0', 10) || 0);
+  const currencyCode = rest?.currency_code || 'PYG';
+  let activeWaitersCount = 0;
+  try {
+    const row = await dbInstance.prepare('SELECT COUNT(*) AS cnt FROM waiters WHERE restaurant_id=? AND active=1').get(restaurantId);
+    activeWaitersCount = Number(row?.cnt || 0);
+  } catch {}
+  const effectiveMax = enabled ? Math.min(configuredMax, activeWaitersCount) : 0;
+  let usedCount = 0;
+  if (enabled && effectiveMax > 0 && dateStr && timeStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr) && /^\d{2}:\d{2}$/.test(timeStr)) {
+    const pulseSettings = await getRestaurantPulseSettings(restaurantId);
+    const cleaningBuffer = Number(pulseSettings?.cleaning_buffer_min ?? 15);
+    const [rH, rM] = timeStr.split(':').map(Number);
+    const reqStart = (rH * 60) + (rM || 0);
+    const reqEnd = reqStart + Math.max(15, Number(durationMin || 90));
+    const dwResvs = await dbInstance.prepare(`
+      SELECT reservation_time, expected_duration_min
+      FROM reservations
+      WHERE restaurant_id=? AND reservation_date=?
+        AND dedicated_waiter_requested=1
+        AND status IN ('pending','confirmed','on_the_way','checked_in')
+    `).all(restaurantId, dateStr);
+    for (const rv of dwResvs) {
+      const [bH, bM] = String(rv.reservation_time || '20:00').split(':').map(Number);
+      const bStart = (bH * 60) + (bM || 0);
+      const bEnd = bStart + (Number(rv.expected_duration_min) || 90);
+      if ((reqStart < bEnd + cleaningBuffer) && (reqEnd + cleaningBuffer > bStart)) {
+        usedCount += 1;
+      }
+    }
+  }
+  const remaining = Math.max(0, effectiveMax - usedCount);
+  const reason = !enabled
+    ? 'Serviço não oferecido por este restaurante.'
+    : activeWaitersCount === 0
+      ? 'Nenhum garçom ativo cadastrado no restaurante.'
+      : effectiveMax === 0
+        ? 'Limite de garçons exclusivos não configurado.'
+        : remaining <= 0
+          ? 'Todos os garçons exclusivos já estão reservados neste horário.'
+          : null;
+  return {
+    enabled,
+    available: enabled && effectiveMax > 0 && remaining > 0,
+    price,
+    currency_code: currencyCode,
+    configured_max_concurrent: configuredMax,
+    effective_max_concurrent: effectiveMax,
+    active_waiters_count: activeWaitersCount,
+    used_count: usedCount,
+    remaining,
+    reason
+  };
+}
+
+async function canAccessReservation(dbInstance, account, reservation) {
+  if (!account || !reservation) return false;
+  if (account.is_master) return true;
+  if (account.customer_id && reservation.customer_id && String(account.customer_id) === String(reservation.customer_id)) {
+    return true;
+  }
+  const accEmail = String(account.email || '').trim().toLowerCase();
+  const resEmail = String(reservation.customer_email || '').trim().toLowerCase();
+  if (accEmail && resEmail && accEmail === resEmail) {
+    return true;
+  }
+  if (account.user_id && reservation.restaurant_id) {
+    try {
+      const staffRole = await dbInstance.prepare(
+        'SELECT id FROM restaurant_user_roles WHERE user_id=? AND restaurant_id=? AND active=1 LIMIT 1'
+      ).get(account.user_id, reservation.restaurant_id);
+      if (staffRole?.id) return true;
+    } catch {}
+  }
+  return false;
+}
+
 async function computeTableCheckoutSummary(dbInstance, table, { includeDemoFallback = false } = {}) {
   let reservation = null;
   if (table.current_reservation_id) {
-    reservation = await dbInstance.prepare('SELECT id, customer_name, customer_phone, adults_count, reservation_date, reservation_time, status, deposit_status, deposit_amount FROM reservations WHERE id=?').get(table.current_reservation_id);
+    reservation = await dbInstance.prepare('SELECT id, customer_name, customer_phone, adults_count, reservation_date, reservation_time, status, deposit_status, deposit_amount, dedicated_waiter_requested, dedicated_waiter_price FROM reservations WHERE id=?').get(table.current_reservation_id);
   }
 
   const activeSess = await dbInstance.prepare(`
@@ -1661,6 +1931,19 @@ async function computeTableCheckoutSummary(dbInstance, table, { includeDemoFallb
     }
   }
 
+  if (reservation?.dedicated_waiter_requested && Number(reservation.dedicated_waiter_price || 0) > 0) {
+    const dwPrice = Number(reservation.dedicated_waiter_price);
+    items.push({
+      id: `dedicated-waiter-${reservation.id}`,
+      product_name: 'Serviço de Garçom Exclusivo',
+      quantity: 1,
+      unit_price: dwPrice,
+      total_price: dwPrice,
+      notes: 'Contratado na reserva',
+      options_summary: null
+    });
+  }
+
   let totalAmount = items.reduce((sum, it) => sum + (it.total_price || 0), 0);
   if (includeDemoFallback && totalAmount === 0 && (table.current_status === 'occupied' || table.current_status === 'bill_requested')) {
     const sampleProduct = await dbInstance.prepare('SELECT name, price FROM products WHERE restaurant_id=? AND active=1 ORDER BY price DESC LIMIT 1').get(table.restaurant_id);
@@ -1704,7 +1987,7 @@ export async function handleRequest(req, res) { try {
   }
   if (await handleTableDeviceRequest(db, req, res, u, { body, json })) return;
   if (await handleMireRequest(db, req, res, u, { body, json })) return;
-  if (await handleEstablishmentInquiryRequest(db, req, res, u, { body, json })) return;
+  if (await handleEstablishmentInquiryRequest(db, req, res, u, { body, json, getAuthenticatedAccount, createCustomerProfile })) return;
   if (u.pathname.startsWith('/api/customer/') || u.pathname.startsWith('/api/partner-accounts/')) {
     const handled = await handleCustomerRequest(req, res, u, { db, body, json });
     if (handled) return;
@@ -1850,11 +2133,13 @@ export async function handleRequest(req, res) { try {
       menuMode = account ? 'pre_reservation' : 'reservation_guest';
     }
     const detail=await publicRestaurantDetail(publicDetailMatch[1], { menuMode });
-    return detail ? json(res,200,detail) : json(res,404,{error:'Restaurante não encontrado.'});
+    return detail
+      ? json(res, 200, detail, menuMode === 'basic' ? PUBLIC_CACHE_HEADERS : {})
+      : json(res,404,{error:'Restaurante não encontrado.'});
   }
   if (u.pathname==='/api/public/restaurants' && req.method==='GET') {
     await runNoShowSweep();
-    return json(res,200,await publicRestaurants(u.searchParams));
+    return json(res, 200, await publicRestaurants(u.searchParams), PUBLIC_CACHE_HEADERS);
   }
 function sendJsonWithCookie(res, status, payload, cookieHeader) {
   const headers = { 'Content-Type': 'application/json; charset=utf-8' };
@@ -3197,6 +3482,7 @@ async function generateUniqueRestaurantSlug(name) {
     const children = parseInt(u.searchParams.get('children') || '0', 10);
     const babies = parseInt(u.searchParams.get('babies') || '0', 10);
     const totalGuests = adults + children + babies;
+    const seatedGuests = adults + children;
     const durationMin = parseInt(u.searchParams.get('duration_min') || '90', 10);
 
     const tables = await db.prepare(`
@@ -3212,6 +3498,8 @@ async function generateUniqueRestaurantSlug(name) {
 
     const reservedTableIds = new Set();
     if (date && time) {
+      const pulseSettings = await getRestaurantPulseSettings(restId);
+      const cleaningBuffer = Number(pulseSettings?.cleaning_buffer_min ?? 15);
       const [reqH, reqM] = time.split(':').map(Number);
       const reqStart = (reqH * 60) + (reqM || 0);
       const reqEnd = reqStart + durationMin;
@@ -3227,7 +3515,7 @@ async function generateUniqueRestaurantSlug(name) {
         const [h, m] = row.reservation_time.split(':').map(Number);
         const rStart = (h * 60) + (m || 0);
         const rEnd = rStart + (row.expected_duration_min || 90);
-        if (reqStart < rEnd && reqEnd > rStart) {
+        if ((reqStart < rEnd + cleaningBuffer) && (reqEnd + cleaningBuffer > rStart)) {
           reservedTableIds.add(row.table_id);
         }
       }
@@ -3235,7 +3523,7 @@ async function generateUniqueRestaurantSlug(name) {
 
     const availableTables = tables.map(table => {
       const isReserved = reservedTableIds.has(table.id) || table.current_status === 'occupied';
-      const fitsCapacity = totalGuests <= table.capacity_max;
+      const fitsCapacity = seatedGuests <= table.capacity_max;
       return {
         ...table,
         is_reserved_at_time: isReserved,
@@ -3245,6 +3533,11 @@ async function generateUniqueRestaurantSlug(name) {
       };
     });
 
+    const maxAvailableCombinedCapacity = availableTables
+      .filter(t => t.available)
+      .reduce((sum, t) => sum + Number(t.capacity_max || 0), 0);
+    const dedicatedWaiter = await computeDedicatedWaiterAvailability(db, restId, date, time, durationMin);
+
     const resources = await db.prepare(`SELECT id, resource_key, name, total_quantity FROM special_resources WHERE restaurant_id=? AND active=1 ORDER BY name`).all(restId);
     const amenities = await db.prepare(`SELECT amenity_key, name, icon_key, description, is_free FROM restaurant_amenities WHERE restaurant_id=? AND active=1 ORDER BY name`).all(restId);
 
@@ -3253,8 +3546,11 @@ async function generateUniqueRestaurantSlug(name) {
       date,
       time,
       total_guests: totalGuests,
+      seated_guests: seatedGuests,
+      max_available_combined_capacity: maxAvailableCombinedCapacity,
       duration_min: durationMin,
       tables: availableTables,
+      dedicated_waiter: dedicatedWaiter,
       special_resources: resources,
       amenities
     });
@@ -3273,7 +3569,7 @@ async function generateUniqueRestaurantSlug(name) {
     const customerId = account.customer_id || await createCustomerProfile(db, account.user_id);
 
     const slug = createReservationMatch[1];
-    const restaurant = await db.prepare("SELECT id, name, slug, currency_code FROM restaurants WHERE slug=? AND status='published'").get(slug);
+    const restaurant = await db.prepare("SELECT id, name, slug, currency_code, timezone FROM restaurants WHERE slug=? AND status='published'").get(slug);
     if (!restaurant) return json(res, 404, { error: 'Restaurante não encontrado.' });
     const restId = restaurant.id;
     await runNoShowSweep(restId);
@@ -3287,6 +3583,53 @@ async function generateUniqueRestaurantSlug(name) {
     if (!customerPhone) return json(res, 400, { error: 'Telefone do cliente é obrigatório.' });
     if (!d.reservation_date || !d.reservation_time) return json(res, 400, { error: 'Data e horário são obrigatórios.' });
 
+    const reservationDate = String(d.reservation_date).trim();
+    const reservationTime = String(d.reservation_time).trim();
+    const dateMatch = reservationDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const timeMatch = reservationTime.match(/^(\d{2}):(\d{2})$/);
+    if (!dateMatch || !timeMatch) {
+      return json(res, 400, { error: 'Data ou horário da reserva em formato inválido.', code: 'INVALID_RESERVATION_DATETIME' });
+    }
+    const reqYear = Number(dateMatch[1]);
+    const reqMonth = Number(dateMatch[2]);
+    const reqDay = Number(dateMatch[3]);
+    const checkDate = new Date(Date.UTC(reqYear, reqMonth - 1, reqDay));
+    if (
+      checkDate.getUTCFullYear() !== reqYear ||
+      checkDate.getUTCMonth() + 1 !== reqMonth ||
+      checkDate.getUTCDate() !== reqDay
+    ) {
+      return json(res, 400, { error: 'Data ou horário da reserva em formato inválido.', code: 'INVALID_RESERVATION_DATETIME' });
+    }
+    const reqHour = Number(timeMatch[1]);
+    const reqMin = Number(timeMatch[2]);
+    if (reqHour < 0 || reqHour > 23 || reqMin < 0 || reqMin > 59) {
+      return json(res, 400, { error: 'Data ou horário da reserva em formato inválido.', code: 'INVALID_RESERVATION_DATETIME' });
+    }
+
+    const tz = restaurant.timezone || 'America/Asuncion';
+    const localParts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(new Date());
+    const partMap = Object.fromEntries(localParts.map(p => [p.type, p.value]));
+    const todayStr = `${partMap.year}-${partMap.month}-${partMap.day}`;
+    const rawNowHour = Number(partMap.hour);
+    const nowMinutes = ((rawNowHour === 24 ? 0 : rawNowHour) * 60) + Number(partMap.minute);
+    const reqMinutes = (reqHour * 60) + reqMin;
+    const PAST_TIME_TOLERANCE_MIN = 15;
+    if (reservationDate < todayStr || (reservationDate === todayStr && reqMinutes < nowMinutes - PAST_TIME_TOLERANCE_MIN)) {
+      return json(res, 400, {
+        error: 'Não é possível criar reserva para uma data ou horário no passado.',
+        code: 'PAST_RESERVATION_DATE'
+      });
+    }
+
     const normalizedPhone = normalizePhone(customerPhone);
     if (normalizedPhone) {
       const waOpt = d.whatsapp_opt_in === false ? 0 : 1;
@@ -3298,45 +3641,108 @@ async function generateUniqueRestaurantSlug(name) {
       `).run(normalizedPhone, waOpt, customerId);
     }
 
-    const adults = parseInt(d.adults_count || '1', 10);
-    const children = parseInt(d.children_count || '0', 10);
-    const babies = parseInt(d.babies_count || '0', 10);
+    const adultsRaw = d.adults_count !== undefined && d.adults_count !== '' ? Number(d.adults_count) : 1;
+    const childrenRaw = d.children_count !== undefined && d.children_count !== '' ? Number(d.children_count) : 0;
+    const babiesRaw = d.babies_count !== undefined && d.babies_count !== '' ? Number(d.babies_count) : 0;
+    if (!Number.isInteger(adultsRaw) || adultsRaw < 1 || !Number.isInteger(childrenRaw) || childrenRaw < 0 || !Number.isInteger(babiesRaw) || babiesRaw < 0) {
+      return json(res, 400, { error: 'Quantidade de pessoas inválida. Informe ao menos 1 adulto e números inteiros não negativos.', code: 'INVALID_GUEST_COUNT' });
+    }
+    const adults = adultsRaw;
+    const children = childrenRaw;
+    const babies = babiesRaw;
     const maxExpected = parseInt(d.capacity_max_expected || (adults + children + babies), 10);
     const durationMin = parseInt(d.expected_duration_min || '90', 10);
 
-    let tableIds = Array.isArray(d.table_ids) ? d.table_ids.filter(Boolean) : [];
-    if (tableIds.length === 0) {
-      const totalGuests = adults + children + babies;
-      const allTables = await db.prepare(`
-        SELECT t.id, t.table_code, t.capacity_max, t.capacity_min
-        FROM restaurant_tables t
-        WHERE t.restaurant_id=? AND t.active=1
-        ORDER BY t.capacity_max ASC
-      `).all(restId);
+    const totalGuests = adults + children + babies;
+    const seatedGuests = adults + children;
+    const pulseSettings = await getRestaurantPulseSettings(restId);
+    const cleaningBuffer = Number(pulseSettings?.cleaning_buffer_min ?? 15);
+    const allTables = await db.prepare(`
+      SELECT t.id, t.table_code, t.capacity_max, t.capacity_min, t.current_status
+      FROM restaurant_tables t
+      WHERE t.restaurant_id=? AND t.active=1
+      ORDER BY t.capacity_max ASC
+    `).all(restId);
 
-      const [rH, rM] = (d.reservation_time || '20:00').split(':').map(Number);
-      const reqStart = (rH * 60) + (rM || 0);
-      const reqEnd = reqStart + durationMin;
+    const [rH, rM] = reservationTime.split(':').map(Number);
+    const reqStart = (rH * 60) + (rM || 0);
+    const reqEnd = reqStart + durationMin;
 
-      const busyTables = await db.prepare(`
-        SELECT rt.table_id, r.reservation_time, r.expected_duration_min
-        FROM reservations r
-        JOIN reservation_tables rt ON rt.reservation_id=r.id
-        WHERE r.restaurant_id=? AND r.reservation_date=? AND r.status IN ('pending','confirmed','on_the_way','checked_in')
-      `).all(restId, d.reservation_date);
+    const busyTables = await db.prepare(`
+      SELECT rt.table_id, r.reservation_time, r.expected_duration_min
+      FROM reservations r
+      JOIN reservation_tables rt ON rt.reservation_id=r.id
+      WHERE r.restaurant_id=? AND r.reservation_date=? AND r.status IN ('pending','confirmed','on_the_way','checked_in')
+    `).all(restId, reservationDate);
 
-      const busySet = new Set();
-      for (const b of busyTables) {
-        const [bH, bM] = (b.reservation_time || '20:00').split(':').map(Number);
-        const bStart = (bH * 60) + (bM || 0);
-        const bEnd = bStart + (b.expected_duration_min || 90);
-        if (reqStart < bEnd && reqEnd > bStart) {
-          busySet.add(b.table_id);
-        }
+    const busySet = new Set();
+    for (const b of busyTables) {
+      const [bH, bM] = (b.reservation_time || '20:00').split(':').map(Number);
+      const bStart = (bH * 60) + (bM || 0);
+      const bEnd = bStart + (b.expected_duration_min || 90);
+      if ((reqStart < bEnd + cleaningBuffer) && (reqEnd + cleaningBuffer > bStart)) {
+        busySet.add(b.table_id);
       }
+    }
 
+    let tableIds = [...new Set((Array.isArray(d.table_ids) ? d.table_ids : []).map(x => String(x || '').trim()).filter(Boolean))];
+    if (tableIds.length > 0) {
+      const validTableIds = new Set(allTables.map(t => t.id));
+      const hasInvalidTable = tableIds.some(tid => !validTableIds.has(tid));
+      if (hasInvalidTable) {
+        return json(res, 400, { error: 'Uma ou mais mesas selecionadas são inválidas ou estão inativas para este restaurante.' });
+      }
+      const conflictingTableIds = tableIds.filter(tid => busySet.has(tid));
+      if (conflictingTableIds.length > 0) {
+        await recordOperationalEvent(db, {
+          event_type: 'reservation_unavailable',
+          restaurant_id: restId,
+          metadata: {
+            reservation_date: reservationDate,
+            reservation_time: reservationTime,
+            guests: totalGuests,
+            conflicting_table_ids: conflictingTableIds
+          }
+        });
+        return json(res, 409, {
+          error: 'A mesa selecionada já está reservada para este horário (incluindo intervalo de preparo/limpeza). Escolha outra mesa ou horário.',
+          code: 'TABLE_ALREADY_BOOKED',
+          conflicting_table_ids: conflictingTableIds
+        });
+      }
+      const selectedTables = allTables.filter(t => tableIds.includes(t.id));
+      const totalCapacity = selectedTables.reduce((sum, t) => sum + Number(t.capacity_max || 0), 0);
+      if (seatedGuests > totalCapacity) {
+        await recordOperationalEvent(db, {
+          event_type: 'reservation_unavailable',
+          restaurant_id: restId,
+          metadata: { reservation_date: reservationDate, reservation_time: reservationTime, guests: totalGuests, seated_guests: seatedGuests, max_capacity: totalCapacity }
+        });
+        return json(res, 400, {
+          error: `A capacidade das mesas selecionadas é de ${totalCapacity} lugares (para ${seatedGuests} adulto(s)/criança(s)). Selecione mais mesas ou envie uma Solicitação Especial / Corporativa.`,
+          code: 'OVER_CAPACITY',
+          max_capacity: totalCapacity,
+          requested_seated_guests: seatedGuests
+        });
+      }
+    } else {
       const available = allTables.filter(t => !busySet.has(t.id));
-      const bestFit = available.find(t => t.capacity_max >= totalGuests) || available[0] || allTables[0];
+      const fittingAvailable = available.filter(t => Number(t.capacity_max || 0) >= seatedGuests);
+      const bestFit = fittingAvailable[0];
+      if (!bestFit && available.length > 0) {
+        const maxSingle = Math.max(...available.map(t => Number(t.capacity_max || 0)));
+        await recordOperationalEvent(db, {
+          event_type: 'reservation_unavailable',
+          restaurant_id: restId,
+          metadata: { reservation_date: reservationDate, reservation_time: reservationTime, guests: totalGuests, seated_guests: seatedGuests, max_capacity: maxSingle }
+        });
+        return json(res, 400, {
+          error: `Nenhuma mesa individual livre comporta ${seatedGuests} lugar(es). Capacidade máxima disponível por mesa: ${maxSingle}. Selecione múltiplas mesas ou envie uma Solicitação Especial / Corporativa.`,
+          code: 'OVER_CAPACITY',
+          max_capacity: maxSingle,
+          requested_seated_guests: seatedGuests
+        });
+      }
       if (bestFit) {
         tableIds = [bestFit.id];
       }
@@ -3346,9 +3752,12 @@ async function generateUniqueRestaurantSlug(name) {
       await recordOperationalEvent(db, {
         event_type: 'reservation_unavailable',
         restaurant_id: restId,
-        metadata: { reservation_date: d.reservation_date, reservation_time: d.reservation_time, guests: adults + children + babies }
+        metadata: { reservation_date: reservationDate, reservation_time: reservationTime, guests: totalGuests }
       });
-      return json(res, 400, { error: 'Nenhuma mesa disponível para a quantidade de pessoas e horário selecionados.' });
+      return json(res, 409, {
+        error: 'Nenhuma mesa disponível para a quantidade de pessoas e horário selecionados.',
+        code: 'TABLE_ALREADY_BOOKED'
+      });
     }
 
     // Preços autoritativos resolvidos no servidor a partir do catálogo do banco
@@ -3373,6 +3782,21 @@ async function generateUniqueRestaurantSlug(name) {
       });
     }
 
+    const wantsDedicatedWaiter = Boolean(d.dedicated_waiter_requested);
+    let dedicatedWaiterRequested = 0;
+    let dedicatedWaiterPrice = 0;
+    if (wantsDedicatedWaiter) {
+      const dw = await computeDedicatedWaiterAvailability(db, restId, reservationDate, reservationTime, durationMin);
+      if (!dw.available) {
+        return json(res, 400, {
+          error: dw.reason || 'Garçom exclusivo indisponível para este horário.',
+          code: 'DEDICATED_WAITER_UNAVAILABLE'
+        });
+      }
+      dedicatedWaiterRequested = 1;
+      dedicatedWaiterPrice = Number(dw.price || 0);
+    }
+
     const reservationId = randomUUID();
     const hasAdvanceDishes = resolvedDishes.length > 0;
     const subtotalAdvance = hasAdvanceDishes
@@ -3389,14 +3813,14 @@ async function generateUniqueRestaurantSlug(name) {
         adults_count, children_count, babies_count, capacity_max_expected,
         reservation_date, reservation_time, expected_duration_min,
         status, grouping_requested, grouping_target_table_code,
-        deposit_status, deposit_amount, special_notes
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        deposit_status, deposit_amount, dedicated_waiter_requested, dedicated_waiter_price, special_notes
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     `).run(
       reservationId, restId, customerId, customerName, customerPhone, customerEmail,
       adults, children, babies, maxExpected,
-      d.reservation_date, d.reservation_time, durationMin,
+      reservationDate, reservationTime, durationMin,
       initialStatus, d.grouping_requested ? 1 : 0, d.grouping_target_table_code?.trim() || null,
-      depositStatus, depositAmount, d.special_notes?.trim() || null
+      depositStatus, depositAmount, dedicatedWaiterRequested, dedicatedWaiterPrice, d.special_notes?.trim() || null
     );
 
     await trackPulseMetric(restId, 'reservations_count', 1);
@@ -3480,7 +3904,7 @@ async function generateUniqueRestaurantSlug(name) {
         title: initialStatus === 'confirmed'
           ? `Reserva confirmada em ${restaurant.name}`
           : `Pré-reserva registrada em ${restaurant.name}`,
-        body: `${d.reservation_date} às ${d.reservation_time}`,
+        body: `${reservationDate} às ${reservationTime}`,
         linkUrl: '/conta.html#reservas',
         channels: ['in_app', 'whatsapp']
       });
@@ -3500,9 +3924,16 @@ async function generateUniqueRestaurantSlug(name) {
   const reservationGetMatch = u.pathname.match(/^\/api\/public\/reservations\/([\w-]+)$/);
   if (reservationGetMatch && req.method === 'GET') {
     await expirePendingReservationDeposits();
+    const account = await getAuthenticatedAccount(db, req);
+    if (!account) {
+      return json(res, 401, { error: 'Faça login para visualizar os dados desta reserva.', code: 'LOGIN_REQUIRED' });
+    }
     const resId = reservationGetMatch[1];
     const reservation = await db.prepare('SELECT * FROM reservations WHERE id=?').get(resId);
     if (!reservation) return json(res, 404, { error: 'Reserva não encontrada.' });
+    if (!(await canAccessReservation(db, account, reservation))) {
+      return json(res, 403, { error: 'Você não tem permissão para visualizar esta reserva.', code: 'FORBIDDEN' });
+    }
     const tables = await db.prepare('SELECT t.id, t.table_code, t.qr_code_token, a.name AS area_name FROM restaurant_tables t JOIN reservation_tables rt ON rt.table_id=t.id JOIN dining_areas a ON a.id=t.area_id WHERE rt.reservation_id=?').all(resId);
     const resources = await db.prepare('SELECT sr.name, rr.quantity FROM reservation_resources rr JOIN special_resources sr ON sr.id=rr.resource_id WHERE rr.reservation_id=?').all(resId);
     const orders = await db.prepare('SELECT o.id, o.origin, o.status, o.estimated_prep_time_min, o.kitchen_started_at FROM table_orders o WHERE o.reservation_id=?').all(resId);
@@ -3602,9 +4033,16 @@ async function generateUniqueRestaurantSlug(name) {
   const onTheWayMatch = u.pathname.match(/^\/api\/public\/reservations\/([\w-]+)\/on-the-way$/);
   if (onTheWayMatch && req.method === 'POST') {
     await expirePendingReservationDeposits();
+    const account = await getAuthenticatedAccount(db, req);
+    if (!account) {
+      return json(res, 401, { error: 'Faça login para confirmar seu deslocamento.', code: 'LOGIN_REQUIRED' });
+    }
     const resId = onTheWayMatch[1];
     const reservation = await db.prepare('SELECT * FROM reservations WHERE id=?').get(resId);
     if (!reservation) return json(res, 404, { error: 'Reserva não encontrada.' });
+    if (!(await canAccessReservation(db, account, reservation))) {
+      return json(res, 403, { error: 'Você não tem permissão para alterar esta reserva.', code: 'FORBIDDEN' });
+    }
     if (reservation.status === 'cancelled') {
       return json(res, 400, { error: 'Esta reserva foi cancelada e não pode iniciar o preparo.' });
     }
@@ -3649,7 +4087,7 @@ async function generateUniqueRestaurantSlug(name) {
       restaurant_status: table.restaurant_status,
       currency_code: table.currency_code || 'PYG',
       menu
-    });
+    }, PUBLIC_CACHE_HEADERS);
   }
 
   const tableStatusMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/status$/);
@@ -4298,7 +4736,8 @@ async function generateUniqueRestaurantSlug(name) {
              t.current_reservation_id,
              a.name AS area_name, a.kind AS area_kind, tt.icon_key,
              r.customer_name, r.reservation_date, r.reservation_time, r.expected_duration_min, r.status AS reservation_status,
-             r.grouping_requested, r.grouping_target_table_code
+             r.grouping_requested, r.grouping_target_table_code,
+             r.dedicated_waiter_requested, r.dedicated_waiter_price
       FROM restaurant_tables t
       LEFT JOIN dining_areas a ON a.id=t.area_id
       LEFT JOIN table_types tt ON tt.id=t.table_type_id
@@ -4319,6 +4758,7 @@ async function generateUniqueRestaurantSlug(name) {
       SELECT r.id, r.customer_name, r.customer_phone, r.adults_count, r.children_count, r.babies_count,
              r.reservation_date, r.reservation_time, r.expected_duration_min, r.grace_extension_min, r.status,
              r.grouping_requested, r.grouping_target_table_code, r.deposit_status, r.deposit_amount,
+             r.dedicated_waiter_requested, r.dedicated_waiter_price,
              (SELECT GROUP_CONCAT(t.table_code, ', ') FROM restaurant_tables t JOIN reservation_tables rt ON rt.table_id=t.id WHERE rt.reservation_id=r.id) AS assigned_tables,
              (SELECT p.method FROM reservation_deposit_payments p WHERE p.reservation_id=r.id ORDER BY p.created_at DESC LIMIT 1) AS payment_method,
              (SELECT p.status FROM reservation_deposit_payments p WHERE p.reservation_id=r.id ORDER BY p.created_at DESC LIMIT 1) AS payment_status,
@@ -5725,6 +6165,8 @@ async function generateUniqueRestaurantSlug(name) {
   if (u.pathname === '/sw.js') {
     headers['Service-Worker-Allowed'] = '/';
     headers['Cache-Control'] = 'no-cache';
+  } else if (u.pathname.startsWith('/models/') || u.pathname.startsWith('/vendor/')) {
+    headers['Cache-Control'] = 'public, max-age=604800';
   }
   res.writeHead(200, headers); res.end(await readFile(safe));
 } catch (error) { if (!res.headersSent) json(res,400,{error:error.message || 'Não foi possível concluir a operação.'}); else res.end(); } }
@@ -5732,6 +6174,15 @@ async function generateUniqueRestaurantSlug(name) {
 async function initDatabase() {
   db = await createDatabase();
   await db.exec('PRAGMA foreign_keys = ON;');
+
+  try {
+    const meta = await db.prepare("SELECT value FROM app_schema_meta WHERE key='schema_version'").get();
+    if (meta?.value === CURRENT_SCHEMA_VERSION) {
+      return;
+    }
+  } catch {
+    // Tabela app_schema_meta ainda não existe; prossegue com inicialização completa.
+  }
 
   await db.exec(`
 CREATE TABLE IF NOT EXISTS restaurants (
@@ -6075,6 +6526,18 @@ await addRestaurantColumn('location_confirmed', 'INTEGER NOT NULL DEFAULT 0');
 await addRestaurantColumn('location_confirmed_at', 'TEXT');
 await addRestaurantColumn('location_confirmed_by', 'TEXT');
 await addRestaurantColumn('location_updated_at', 'TEXT');
+await addRestaurantColumn('dedicated_waiter_enabled', 'INTEGER NOT NULL DEFAULT 0');
+await addRestaurantColumn('dedicated_waiter_price', 'REAL NOT NULL DEFAULT 0');
+await addRestaurantColumn('dedicated_waiter_max_concurrent', 'INTEGER NOT NULL DEFAULT 0');
+await addRestaurantColumn('accepts_corporate_events', 'INTEGER NOT NULL DEFAULT 0');
+await addRestaurantColumn('accepts_birthday_events', 'INTEGER NOT NULL DEFAULT 0');
+await addRestaurantColumn('accepts_group_events', 'INTEGER NOT NULL DEFAULT 0');
+await addRestaurantColumn('has_private_event_space', 'INTEGER NOT NULL DEFAULT 0');
+await addRestaurantColumn('events_max_capacity', 'INTEGER NOT NULL DEFAULT 0');
+await addRestaurantColumn('events_fixed_menu_available', 'INTEGER NOT NULL DEFAULT 0');
+await addRestaurantColumn('events_notes', 'TEXT');
+await addReservationColumn('dedicated_waiter_requested', 'INTEGER NOT NULL DEFAULT 0');
+await addReservationColumn('dedicated_waiter_price', 'REAL NOT NULL DEFAULT 0');
 await db.exec(`
 CREATE TABLE IF NOT EXISTS geocoding_cache (
   cache_key TEXT PRIMARY KEY,
@@ -6331,6 +6794,73 @@ for (const r of existingRestaurants) {
 
   await initAnalyticsSchema(db);
   await initCustomerSchema(db);
+  await ensurePrepTimeSamplesSchema(db);
+  await resetInflatedDemoBeveragePrepTimes(db).catch(err => console.warn('[PrepTime reset]', err?.message || err));
+
+  // Bootstrap idempotente de Garçom Exclusivo e Eventos para restaurantes demo existentes
+  try {
+    const demoRests = await db.prepare(`
+      SELECT id, slug, currency_code, dedicated_waiter_enabled, dedicated_waiter_price, dedicated_waiter_max_concurrent,
+             accepts_corporate_events, accepts_birthday_events, accepts_group_events, events_max_capacity
+      FROM restaurants
+      WHERE slug LIKE '%-demo-%' OR slug IN ('casa-assuncao','churrascaria-brasil','brasa-lunar')
+    `).all();
+    for (let idx = 0; idx < demoRests.length; idx++) {
+      const dr = demoRests[idx];
+      const wc = await db.prepare('SELECT COUNT(*) AS cnt FROM waiters WHERE restaurant_id=? AND active=1').get(dr.id);
+      if (Number(wc?.cnt || 0) === 0) {
+        await db.prepare('INSERT OR IGNORE INTO waiters (id, restaurant_id, name, code, active) VALUES (?,?,?,?,1)').run(randomUUID(), dr.id, 'Garçom Salão 1', 'G1');
+        await db.prepare('INSERT OR IGNORE INTO waiters (id, restaurant_id, name, code, active) VALUES (?,?,?,?,1)').run(randomUUID(), dr.id, 'Garçom Salão 2', 'G2');
+      }
+      if (Number(dr.dedicated_waiter_enabled || 0) === 0 && Number(dr.dedicated_waiter_price || 0) === 0 && Number(dr.dedicated_waiter_max_concurrent || 0) === 0) {
+        const defaultPrice = dr.currency_code === 'BRL' ? 150 : 180000;
+        await db.prepare('UPDATE restaurants SET dedicated_waiter_enabled=1, dedicated_waiter_price=?, dedicated_waiter_max_concurrent=2 WHERE id=?').run(defaultPrice, dr.id);
+      }
+      if (Number(dr.accepts_corporate_events || 0) === 0 && Number(dr.accepts_birthday_events || 0) === 0 && Number(dr.accepts_group_events || 0) === 0 && Number(dr.events_max_capacity || 0) === 0) {
+        const isFullEvent = idx % 3 !== 2;
+        const hasPrivate = idx % 2 === 0 ? 1 : 0;
+        const maxCap = isFullEvent ? (40 + (idx % 4) * 10) : (20 + (idx % 3) * 5);
+        await db.prepare(`
+          UPDATE restaurants
+          SET accepts_corporate_events=?, accepts_birthday_events=1, accepts_group_events=1,
+              has_private_event_space=?, events_max_capacity=?, events_fixed_menu_available=?, events_notes=?
+          WHERE id=?
+        `).run(
+          isFullEvent ? 1 : 0,
+          hasPrivate,
+          maxCap,
+          isFullEvent ? 1 : 0,
+          isFullEvent
+            ? 'Projetor, som ambiente e menu fechado para eventos corporativos e celebrações.'
+            : 'Reservas para aniversários e grupos com decoração sob consulta.',
+          dr.id
+        );
+      }
+    }
+  } catch (err) {
+    console.warn('[DedicatedWaiter/Events demo bootstrap]', err?.message || err);
+  }
+
+  // Índices compostos de performance para alta concorrência e controle de versão do schema
+  await db.exec(`
+CREATE INDEX IF NOT EXISTS idx_table_orders_rest_status_created ON table_orders(restaurant_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_table_orders_session_paid ON table_orders(table_session_id, paid_at);
+CREATE INDEX IF NOT EXISTS idx_reservations_rest_date_status ON reservations(restaurant_id, reservation_date, status);
+CREATE INDEX IF NOT EXISTS idx_kds_tasks_item_status ON kds_station_tasks(order_item_id, status);
+CREATE INDEX IF NOT EXISTS idx_restaurant_amenities_rest_active ON restaurant_amenities(restaurant_id, active);
+CREATE INDEX IF NOT EXISTS idx_waiters_rest_active ON waiters(restaurant_id, active);
+CREATE INDEX IF NOT EXISTS idx_products_rest_active ON products(restaurant_id, active);
+CREATE TABLE IF NOT EXISTS app_schema_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+`);
+  await db.prepare(`
+    INSERT INTO app_schema_meta (key, value, updated_at)
+    VALUES ('schema_version', ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP
+  `).run(CURRENT_SCHEMA_VERSION);
 }
 
 export default handleRequest;
