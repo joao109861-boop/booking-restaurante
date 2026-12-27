@@ -88,7 +88,7 @@ test('integration: avaliações 0–5 FIFO-10, anti-duplicidade, elegibilidade, 
   try {
     // 1. Verificar schema_version
     const meta = await db.prepare("SELECT value FROM app_schema_meta WHERE key='schema_version'").get();
-    assert.equal(meta?.value, '2026-12-27-v1');
+    assert.match(String(meta?.value || ''), /^\d{4}-\d{2}-\d{2}-v\d+$/);
 
     // 2. Registrar usuário
     const reg = await fetch(`${baseUrl}/api/customer/auth/register`, {

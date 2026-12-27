@@ -197,7 +197,16 @@ test('segurança de reservas: double_booking_same_table e janela de limpeza', as
     }, authHeaders);
     assert.equal(invalidTableRes.status, 400);
 
-    // 8. Horário válido após o cleaning_buffer_min (21:45) -> 201
+    // 8. Horário válido após o cleaning_buffer_min (21:45) por outro cliente -> 201
+    const email2 = `pos-buffer-${Date.now()}@example.com`;
+    const regRes2 = await callApi('POST', '/api/customer/auth/register', {
+      first_name: 'Cliente',
+      last_name: 'Buffer',
+      email: email2,
+      password: 'Password123',
+      lgpd_accepted: true
+    });
+    assert.equal(regRes2.status, 201, regRes2.rawBody);
     const afterBuffer = await callApi('POST', `/api/public/restaurants/${slug}/reservations`, {
       customer_name: 'Cliente Pós Buffer',
       customer_phone: '+595981999000',
@@ -206,8 +215,9 @@ test('segurança de reservas: double_booking_same_table e janela de limpeza', as
       expected_duration_min: 60,
       adults_count: 2,
       table_ids: [tableId]
-    }, authHeaders);
+    }, { Authorization: `Bearer ${regRes2.json.token}` });
     assert.equal(afterBuffer.status, 201, `Reserva após buffer falhou: ${afterBuffer.rawBody}`);
+    db.prepare('DELETE FROM users WHERE lower(email)=?').run(email2.toLowerCase());
 
     // 9. Após cancelar a reserva das 20:00, o horário volta a ficar disponível -> 201
     db.prepare("UPDATE reservations SET status='cancelled' WHERE id=?").run(firstResId);
