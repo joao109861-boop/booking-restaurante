@@ -527,9 +527,13 @@ function card(item) {
   if (Array.isArray(item.amenity_keys) && item.amenity_keys.includes('pet_friendly')) tags.append(el('span', '', '🐾 Pets'));
   footer.append(tags);
 
+  const actions = el('div', 'card-actions');
   const button = el('a', 'button secondary card-detail-button', 'Ver detalhes');
   button.href = `/detalhe.html?slug=${encodeURIComponent(item.slug)}`;
-  footer.append(button);
+  const reserveButton = el('a', 'button card-reserve-button', 'Reservar no Mapa →');
+  reserveButton.href = `/reserva.html?slug=${encodeURIComponent(item.slug)}`;
+  actions.append(button, reserveButton);
+  footer.append(actions);
   body.append(footer);
   article.append(cover, body);
 

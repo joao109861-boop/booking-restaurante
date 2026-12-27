@@ -93,12 +93,15 @@ body.discover main{padding-bottom:40px}
 .card-place{margin:0;color:var(--muted);font-size:14px}
 .card-eta{display:inline-flex;align-items:center;font-size:12.5px;font-weight:750;color:#c45000;background:linear-gradient(135deg,#fff3e8,#ffe0c2);border:1.5px solid #ffb880;border-radius:999px;padding:4px 11px;white-space:nowrap;flex-shrink:0;margin-top:1px}
 .card-dish-badge{display:inline-flex;align-items:center;gap:6px;background:#e6f6ea;color:#157f3d;font-size:12.5px;font-weight:750;border-radius:8px;padding:6px 11px;margin-top:2px;border:1px solid #bce6c6}
-.card-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:6px;flex-wrap:wrap}
+.card-footer{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;margin-top:6px;flex-wrap:wrap}
 .card-tags{display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:0}
 .card-tags span{background:#f4ede2;color:var(--forest);border-radius:999px;padding:4px 10px;font-size:12px;font-weight:650}
+.card-actions{display:flex;flex-direction:column;align-items:stretch;gap:6px;margin-left:auto;flex-shrink:0}
 .price{color:var(--copper);font-weight:750;letter-spacing:1px}
 .card .button{width:100%;margin-top:6px;border-radius:999px;min-height:44px}
-.card .button.card-detail-button{width:auto;min-height:32px;padding:0 14px;font-size:12.5px;font-weight:700;margin:0 0 0 auto;white-space:nowrap;border-radius:999px;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.card .button.card-detail-button{width:100%;min-height:32px;padding:0 14px;font-size:12.5px;font-weight:700;margin:0;white-space:nowrap;border-radius:999px;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.card .button.card-reserve-button{width:100%;min-height:32px;padding:0 14px;font-size:12.5px;font-weight:700;margin:0;white-space:nowrap;border-radius:999px;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;background:var(--copper,#E67E22);color:#fff;border:0}
+.card .button.card-reserve-button:hover{filter:brightness(.95)}
 .card .button:disabled{opacity:.5;cursor:not-allowed;filter:none}
 .empty{grid-column:1/-1;text-align:center;padding:42px 16px;color:var(--muted);background:#fffdf9;border:1px dashed var(--line);border-radius:var(--radius)}
 

@@ -1654,7 +1654,7 @@ function render(data) {
     head.append(evtCard);
   }
 
-  // Ações do cliente (Favoritar + Fornecedores)
+  // Ações do cliente (Favoritar)
   const partnersBox = el('div', 'detail-partners-action');
   partnersBox.style.cssText = 'margin-top:0.75rem;display:flex;gap:10px;flex-wrap:wrap;align-items:center;';
 
@@ -1690,11 +1690,6 @@ function render(data) {
   window.addEventListener('customer-auth:changed', syncFavState);
   syncFavState();
   partnersBox.append(favBtn);
-
-  const partnersLink = el('a', 'button ghost', '🏢 Fornecedores & Entregadores');
-  partnersLink.href = `/fornecedores.html?restaurant_id=${encodeURIComponent(data.id || '')}`;
-  partnersLink.style.cssText = 'font-size:0.88rem; text-decoration:none; padding:0.4rem 0.8rem;';
-  partnersBox.append(partnersLink);
   head.append(partnersBox);
 
   root.append(head);
