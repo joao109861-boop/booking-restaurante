@@ -76,13 +76,18 @@ test('fluxo completo de sinal: pré-reserva, bloqueio KDS, link compartilhado, s
     custToken = regRes.result.json.token;
     const custHeaders = { Authorization: `Bearer ${custToken}` };
 
+    const futureDateStr = (daysAhead) => {
+      const dt = new Date(Date.now() + daysAhead * 86400000);
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Asuncion', year: 'numeric', month: '2-digit', day: '2-digit' }).format(dt);
+    };
+
     // 1. Criar reserva com prato antecipado -> status 'pending', deposit_status 'pending', 30% = 30.000
     const createRes = createMockRes();
     await handleRequest(
       createMockReq('POST', `/api/public/restaurants/${slug}/reservations`, {
         customer_name: 'Ana Pagadora',
         customer_phone: '+595981000111',
-        reservation_date: '2026-12-20',
+        reservation_date: futureDateStr(1),
         reservation_time: '20:00',
         adults_count: 2,
         table_ids: [tableId],
@@ -100,7 +105,7 @@ test('fluxo completo de sinal: pré-reserva, bloqueio KDS, link compartilhado, s
 
     // 2. Tentar acionar cozinha (on-the-way) antes de pagar sinal -> 402 bloqueado
     const blockedOtwRes = createMockRes();
-    await handleRequest(createMockReq('POST', `/api/public/reservations/${res1.id}/on-the-way`), blockedOtwRes);
+    await handleRequest(createMockReq('POST', `/api/public/reservations/${res1.id}/on-the-way`, null, custHeaders), blockedOtwRes);
     assert.equal(blockedOtwRes.result.statusCode, 402);
 
     // 3. Terceiro acessa pelo share_token, troca método para espécie (cash) e simula recusa -> mantém reserva pending
@@ -142,7 +147,7 @@ test('fluxo completo de sinal: pré-reserva, bloqueio KDS, link compartilhado, s
     assert.equal(approveRes.result.json.reservation.deposit_status, 'paid');
 
     const otwRes = createMockRes();
-    await handleRequest(createMockReq('POST', `/api/public/reservations/${res1.id}/on-the-way`), otwRes);
+    await handleRequest(createMockReq('POST', `/api/public/reservations/${res1.id}/on-the-way`, null, custHeaders), otwRes);
     assert.equal(otwRes.result.statusCode, 200);
     assert.equal(otwRes.result.json.status, 'on_the_way');
 
@@ -160,7 +165,7 @@ test('fluxo completo de sinal: pré-reserva, bloqueio KDS, link compartilhado, s
       createMockReq('POST', `/api/public/restaurants/${slug}/reservations`, {
         customer_name: 'Beatriz Expirada',
         customer_phone: '+595981000222',
-        reservation_date: '2026-12-21',
+        reservation_date: futureDateStr(2),
         reservation_time: '21:00',
         adults_count: 2,
         table_ids: [tableId],
@@ -189,7 +194,7 @@ test('fluxo completo de sinal: pré-reserva, bloqueio KDS, link compartilhado, s
       createMockReq('POST', `/api/public/restaurants/${slug}/reservations`, {
         customer_name: 'Pedro Espécie',
         customer_phone: '+595981000333',
-        reservation_date: '2026-12-22',
+        reservation_date: futureDateStr(3),
         reservation_time: '19:30',
         adults_count: 2,
         table_ids: [tableId],

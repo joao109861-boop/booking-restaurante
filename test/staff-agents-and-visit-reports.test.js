@@ -684,3 +684,51 @@ test('Agent Tracking registra timeline cronológica (PROPOSITAL/FALHA_SIMULADA/O
     }
   }
 });
+
+test('buildVisitDiagnosticReport não vaza table_session do dia anterior quando visita com reservation_id falha antes do check-in', async () => {
+  const uid = randomUUID().slice(0, 8);
+  const mem = new DatabaseSync(':memory:');
+  mem.exec(`
+    CREATE TABLE restaurants (id TEXT PRIMARY KEY, name TEXT, slug TEXT, currency_code TEXT);
+    CREATE TABLE reservations (id TEXT PRIMARY KEY, restaurant_id TEXT, status TEXT, reservation_date TEXT, reservation_time TEXT, adults_count INTEGER, deposit_status TEXT, deposit_amount REAL);
+    CREATE TABLE table_sessions (id TEXT PRIMARY KEY, restaurant_id TEXT, table_id TEXT, reservation_id TEXT, occupied_at TEXT, closed_at TEXT, cleaning_started_at TEXT, cleaning_completed_at TEXT);
+  `);
+  mem.prepare("INSERT INTO restaurants VALUES (?, 'Muelle Demo', 'muelle-demo', 'PYG')").run(`r-${uid}`);
+  mem.prepare("INSERT INTO reservations VALUES (?, ?, 'on_the_way', '2026-12-26', '20:00', 2, 'paid', 38400)").run(`res-new-${uid}`, `r-${uid}`);
+  // Sessão do DIA ANTERIOR na mesma mesa, de outra reserva
+  mem.prepare("INSERT INTO table_sessions VALUES (?, ?, ?, ?, '2026-12-25T22:48:00.000Z', '2026-12-26T00:03:00.000Z', '2026-12-26T00:03:00.000Z', '2026-12-26T00:07:00.000Z')")
+    .run(`sess-old-${uid}`, `r-${uid}`, `tbl-01-${uid}`, `res-old-${uid}`);
+
+  const memAdapter = {
+    async exec(sql) { mem.exec(sql); },
+    prepare(sql) {
+      const stmt = mem.prepare(sql);
+      return {
+        async get(...args) { return stmt.get(...args); },
+        async all(...args) { return stmt.all(...args); },
+        async run(...args) { const r = stmt.run(...args); return { changes: Number(r.changes || 0) }; }
+      };
+    }
+  };
+
+  const report = await buildVisitDiagnosticReport(memAdapter, {
+    dateKey: '2026-12-26',
+    visit: {
+      id: `vis-fail-${uid}`,
+      restaurant_id: `r-${uid}`,
+      restaurant_slug: 'muelle-demo',
+      reservation_id: `res-new-${uid}`,
+      table_id: `tbl-01-${uid}`,
+      table_code: 'Mesa 01',
+      status: 'failed',
+      phase: 'on_the_way',
+      error_message: 'Timeout após 20000ms no check-in',
+      state_json: JSON.stringify({ depositAmount: 38400 })
+    }
+  });
+
+  const stage2 = report.stages?.stage2 || {};
+  assert.equal(stage2.checkInAt, null, 'Visita sem check-in não deve herdar checkInAt do dia anterior');
+  assert.equal(stage2.checkOutAt, null, 'Visita sem check-in não deve herdar checkOutAt do dia anterior');
+  assert.equal(stage2.cleaningMin, null, 'Visita sem check-in não deve herdar cleaningMin do dia anterior');
+});

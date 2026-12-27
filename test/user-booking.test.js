@@ -833,3 +833,75 @@ test('handler privado do Vercel Schedules e vercel.json estão configurados para
     }
   );
 });
+
+test('user-booking faz 1 retry automático em timeout no /check-in e envia lat/lng em /api/customer/locations', async () => {
+  const db = createAsyncSqliteAdapter();
+  await ensureBookingAgentUsersTable(db);
+  await db.prepare(`
+    INSERT INTO booking_agent_users (id, run_date, slot_number, execution_id, user_id, customer_id, first_name, last_name, email, base_url, status)
+    VALUES (?, '2026-12-27', 1, 'seed', 'u-retry', 'c-retry', 'Laura', 'Retry', 'laura.retry@example.com', ?, 'ok')
+  `).run(randomUUID(), DEFAULT_USER_BOOKING_BASE_URL);
+
+  const mock = createStatefulMockServer();
+  const locationBodies = [];
+  let checkInAttempts = 0;
+
+  const wrappedFetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/api/public/restaurants') && (init.method || 'GET') === 'GET') {
+      const resp = await mock.fetchFn(url, init);
+      const data = await resp.json();
+      if (Array.isArray(data.restaurants)) {
+        data.restaurants = data.restaurants.map((r, idx) => ({
+          ...r,
+          lat: -27.3305 + idx * 0.01,
+          lng: -55.8667 + idx * 0.01
+        }));
+      }
+      return makeJsonResponse(resp.status, data);
+    }
+    if (u.endsWith('/api/customer/locations') && (init.method || 'GET') === 'POST') {
+      locationBodies.push(JSON.parse(init.body || '{}'));
+      return makeJsonResponse(201, { ok: true });
+    }
+    if (/\/check-in(?:\?|$)/.test(u) && (init.method || 'GET') === 'POST') {
+      checkInAttempts += 1;
+      if (checkInAttempts === 1) {
+        const err = new Error('Timeout após 20000ms ao acessar ' + u);
+        err.name = 'AbortError';
+        throw err;
+      }
+    }
+    return mock.fetchFn(url, init);
+  };
+
+  const t0 = new Date('2026-12-27T22:30:00Z');
+  await runUserBookingJob({
+    db,
+    now: t0,
+    count: 1,
+    runProbes: false,
+    includeNoShow: false,
+    writeLocalPdf: false,
+    fetchFn: wrappedFetch
+  });
+
+  const homeLoc = locationBodies.find(b => b.kind === 'home');
+  const travelLoc = locationBodies.find(b => b.kind === 'travel');
+  assert.ok(homeLoc && Number.isFinite(homeLoc.lat) && Number.isFinite(homeLoc.lng), 'home location must include lat/lng');
+  assert.ok(travelLoc && Number.isFinite(travelLoc.lat) && Number.isFinite(travelLoc.lng), 'travel location must include restaurant lat/lng');
+
+  const adv = await runUserBookingJob({
+    db,
+    now: new Date(t0.getTime() + 15 * 60 * 1000),
+    advanceNow: true,
+    runProbes: false,
+    writeLocalPdf: false,
+    fetchFn: wrappedFetch
+  });
+  assert.equal(adv.action, 'advanced');
+  assert.equal(checkInAttempts, 2, 'check-in must retry once after a timeout and succeed on attempt 2');
+  const vRow = await db.prepare("SELECT status, phase FROM user_booking_visits WHERE booking_type='full_visit' LIMIT 1").get();
+  assert.notEqual(vRow.status, 'failed');
+  assert.equal(vRow.phase, 'checked_in_round_1');
+});
