@@ -97,12 +97,28 @@ import {
   awardActivityPoints,
   ensureActivityPointsSchema
 } from './lib/customers/activity-points.js';
+import {
+  acceptOwnershipTransfer,
+  cancelConflictingReservation,
+  countThirdPartyOverlaps,
+  createOwnershipTransferLink,
+  digitsOnly,
+  ensureReservationTransferSchema,
+  findCustomerTimeConflicts,
+  getOwnershipTransferDetails
+} from './lib/reservations/conflicts-and-transfer.js';
+import {
+  confirmPartialPayment,
+  createTablePartialPayment,
+  ensurePartialPaymentsSchema,
+  listActivePartialPayments
+} from './lib/table-partial-payments.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 if (existsSync(join(root, '.env.local'))) { dotenv.config({ path: join(root, '.env.local'), override: false }); }
 let db = null;
 let initPromise = null;
-const CURRENT_SCHEMA_VERSION = '2026-12-27-v1';
+const CURRENT_SCHEMA_VERSION = '2026-12-27-v3';
 const NO_SHOW_SWEEP_THROTTLE_MS = 60_000;
 const PUBLIC_CACHE_HEADERS = { 'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=60' };
 let lastGlobalNoShowSweepMs = 0;
@@ -1911,7 +1927,9 @@ async function canAccessReservation(dbInstance, account, reservation) {
 async function computeTableCheckoutSummary(dbInstance, table, { includeDemoFallback = false } = {}) {
   let reservation = null;
   if (table.current_reservation_id) {
-    reservation = await dbInstance.prepare('SELECT id, customer_name, customer_phone, adults_count, reservation_date, reservation_time, status, deposit_status, deposit_amount, dedicated_waiter_requested, dedicated_waiter_price FROM reservations WHERE id=?').get(table.current_reservation_id);
+    reservation = await dbInstance.prepare('SELECT id, customer_name, customer_phone, adults_count, reservation_date, reservation_time, status, deposit_status, deposit_amount, dedicated_waiter_requested, dedicated_waiter_price, deposit_applied_to_transfer FROM reservations WHERE id=?').get(table.current_reservation_id).catch(async () => {
+      return dbInstance.prepare('SELECT id, customer_name, customer_phone, adults_count, reservation_date, reservation_time, status, deposit_status, deposit_amount, dedicated_waiter_requested, dedicated_waiter_price FROM reservations WHERE id=?').get(table.current_reservation_id);
+    });
   }
 
   const activeSess = await dbInstance.prepare(`
@@ -2014,10 +2032,24 @@ async function computeTableCheckoutSummary(dbInstance, table, { includeDemoFallb
     }
   }
 
-  const depositPaidAmount = reservation?.deposit_status === 'paid'
+  const rawDepositPaidAmount = reservation?.deposit_status === 'paid'
     ? Math.max(0, Number(reservation.deposit_amount || 0))
     : 0;
-  const netTotalAmount = Math.max(0, totalAmount - depositPaidAmount);
+  const depositAppliedToTransfer = Math.min(rawDepositPaidAmount, Math.max(0, Number(reservation?.deposit_applied_to_transfer || 0)));
+  const depositPaidAmount = Math.max(0, rawDepositPaidAmount - depositAppliedToTransfer);
+
+  const partialData = hasActiveTableContext
+    ? await listActivePartialPayments(dbInstance, {
+        restaurantId: table.restaurant_id,
+        tableId: table.id,
+        tableSessionId: activeSess?.id || null,
+        reservationId: table.current_reservation_id || null
+      })
+    : { confirmed: [], pending: [], confirmedTotal: 0, confirmedTipsTotal: 0, pendingTotal: 0 };
+
+  const partialPaidAmount = partialData.confirmedTotal;
+  const partialTipsAmount = partialData.confirmedTipsTotal;
+  const netTotalAmount = Math.max(0, totalAmount - depositPaidAmount - partialPaidAmount);
 
   return {
     reservation,
@@ -2026,7 +2058,13 @@ async function computeTableCheckoutSummary(dbInstance, table, { includeDemoFallb
     orders,
     items,
     totalAmount,
+    rawDepositPaidAmount,
+    depositAppliedToTransfer,
     depositPaidAmount,
+    partialPaidAmount,
+    partialTipsAmount,
+    partialPayments: partialData.confirmed,
+    pendingPartialPayments: partialData.pending,
     netTotalAmount
   };
 }
@@ -3708,6 +3746,8 @@ async function generateUniqueRestaurantSlug(name) {
 
     const totalGuests = adults + children + babies;
     const seatedGuests = adults + children;
+    const bookingForOther = Boolean(d.booking_for_other);
+
     const pulseSettings = await getRestaurantPulseSettings(restId);
     const cleaningBuffer = Number(pulseSettings?.cleaning_buffer_min ?? 15);
     const allTables = await db.prepare(`
@@ -3850,6 +3890,53 @@ async function generateUniqueRestaurantSlug(name) {
       dedicatedWaiterPrice = Number(dw.price || 0);
     }
 
+    // Fase 1: Controle de conflito de horário entre reservas do mesmo usuário (após validar mesa/capacidade/garçom)
+    if (bookingForOther) {
+      const ownName = String(account.name || `${account.first_name || ''} ${account.last_name || ''}`.trim()).toLowerCase();
+      const ownPhoneDigits = digitsOnly(account.profiles?.customer?.phone_e164 || account.phone || '');
+      const reqName = String(customerName || '').trim().toLowerCase();
+      const reqPhoneDigits = digitsOnly(customerPhone);
+      if ((ownName && reqName === ownName) || (ownPhoneDigits.length >= 8 && reqPhoneDigits === ownPhoneDigits)) {
+        return json(res, 400, {
+          error: 'Para reservar para outra pessoa, informe nome e telefone diferentes dos seus.',
+          code: 'THIRD_PARTY_SAME_AS_OWNER'
+        });
+      }
+      const tpCount = await countThirdPartyOverlaps(db, {
+        bookedByCustomerId: customerId,
+        reservationDate,
+        reservationTime,
+        durationMin
+      });
+      if (tpCount >= 1) {
+        return json(res, 409, {
+          error: 'Você já possui 1 reserva ativa para outra pessoa neste mesmo horário.',
+          code: 'THIRD_PARTY_LIMIT_REACHED'
+        });
+      }
+    } else {
+      const timeConflicts = await findCustomerTimeConflicts(db, {
+        customerId,
+        customerEmail,
+        customerPhone,
+        reservationDate,
+        reservationTime,
+        durationMin
+      });
+      if (timeConflicts.length > 0) {
+        const c = timeConflicts[0];
+        const sameRestaurant = String(c.restaurant_id) === String(restId);
+        return json(res, 409, {
+          error: sameRestaurant
+            ? `Você já possui uma reserva ativa neste restaurante (${c.reservation_date} às ${c.reservation_time}). Se precisar de mais lugares, selecione várias mesas juntas ou envie uma Solicitação Especial / Grupo.`
+            : `Você já possui uma reserva ativa em ${c.restaurant_name} (${c.reservation_date} às ${c.reservation_time}) em horário próximo ou conflitante (margem de deslocamento de 30 min).`,
+          code: 'CUSTOMER_TIME_CONFLICT',
+          same_restaurant: sameRestaurant,
+          conflict: c
+        });
+      }
+    }
+
     const reservationId = randomUUID();
     const hasAdvanceDishes = resolvedDishes.length > 0;
     const subtotalAdvance = hasAdvanceDishes
@@ -3862,14 +3949,16 @@ async function generateUniqueRestaurantSlug(name) {
 
     await db.prepare(`
       INSERT INTO reservations (
-        id, restaurant_id, customer_id, customer_name, customer_phone, customer_email,
+        id, restaurant_id, customer_id, original_customer_id, booking_for_other, booked_by_customer_id,
+        customer_name, customer_phone, customer_email,
         adults_count, children_count, babies_count, capacity_max_expected,
         reservation_date, reservation_time, expected_duration_min,
         status, grouping_requested, grouping_target_table_code,
         deposit_status, deposit_amount, dedicated_waiter_requested, dedicated_waiter_price, special_notes
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     `).run(
-      reservationId, restId, customerId, customerName, customerPhone, customerEmail,
+      reservationId, restId, bookingForOther ? null : customerId, customerId, bookingForOther ? 1 : 0, bookingForOther ? customerId : null,
+      customerName, customerPhone, customerEmail,
       adults, children, babies, maxExpected,
       reservationDate, reservationTime, durationMin,
       initialStatus, d.grouping_requested ? 1 : 0, d.grouping_target_table_code?.trim() || null,
@@ -4301,6 +4390,86 @@ async function generateUniqueRestaurantSlug(name) {
     return json(res, 200, { ok: true, message: 'Check-in realizado com sucesso! Seja muito bem-vindo(a).' });
   }
 
+  const cancelReplaceMatch = u.pathname.match(/^\/api\/public\/reservations\/([\w-]+)\/cancel-and-replace$/);
+  if (cancelReplaceMatch && req.method === 'POST') {
+    const account = await getAuthenticatedAccount(db, req);
+    if (!account) return json(res, 401, { error: 'Faça login para cancelar a reserva anterior.', code: 'LOGIN_REQUIRED' });
+    const d = await body(req);
+    try {
+      const out = await cancelConflictingReservation(db, {
+        reservationId: cancelReplaceMatch[1],
+        account,
+        confirmForfeitDeposit: Boolean(d?.confirm_forfeit_deposit),
+        canAccess: canAccessReservation,
+        recordOperationalEvent,
+        notifyCustomer
+      });
+      return json(res, 200, out);
+    } catch (err) {
+      return json(res, err.status || 400, {
+        error: err.message,
+        code: err.code || 'CANCEL_ERROR',
+        ...(err.requires_confirmation ? {
+          requires_confirmation: true,
+          deposit_amount: err.deposit_amount,
+          currency_code: err.currency_code,
+          kds_started: err.kds_started,
+          restaurant_name: err.restaurant_name
+        } : {})
+      });
+    }
+  }
+
+  const resTransferCreateMatch = u.pathname.match(/^\/api\/public\/reservations\/([\w-]+)\/transfer$/);
+  if (resTransferCreateMatch && req.method === 'POST') {
+    const account = await getAuthenticatedAccount(db, req);
+    if (!account) return json(res, 401, { error: 'Faça login para transferir sua reserva.', code: 'LOGIN_REQUIRED' });
+    const d = await body(req);
+    try {
+      const out = await createOwnershipTransferLink(db, {
+        reservationId: resTransferCreateMatch[1],
+        account,
+        depositHandling: d?.deposit_handling || 'keep_on_table',
+        groupAssumesAll: Boolean(d?.group_assumes_all),
+        canAccess: canAccessReservation
+      });
+      return json(res, 201, { ok: true, ...out });
+    } catch (err) {
+      return json(res, err.status || 400, { error: err.message, code: err.code || 'TRANSFER_ERROR' });
+    }
+  }
+
+  const resTransferGetMatch = u.pathname.match(/^\/api\/public\/reservation-transfers\/([\w-]+)$/);
+  if (resTransferGetMatch && req.method === 'GET') {
+    try {
+      const out = await getOwnershipTransferDetails(db, resTransferGetMatch[1]);
+      return json(res, 200, out);
+    } catch (err) {
+      return json(res, err.status || 404, { error: err.message, code: err.code || 'TRANSFER_NOT_FOUND' });
+    }
+  }
+
+  const resTransferAcceptMatch = u.pathname.match(/^\/api\/public\/reservation-transfers\/([\w-]+)\/accept$/);
+  if (resTransferAcceptMatch && req.method === 'POST') {
+    const account = await getAuthenticatedAccount(db, req);
+    if (!account) return json(res, 401, { error: 'Faça login na sua conta para aceitar a titularidade desta mesa.', code: 'LOGIN_REQUIRED' });
+    try {
+      const out = await acceptOwnershipTransfer(db, {
+        shareToken: resTransferAcceptMatch[1],
+        account,
+        notifyCustomer,
+        recordOperationalEvent
+      });
+      return json(res, 200, out);
+    } catch (err) {
+      return json(res, err.status || 400, {
+        error: err.message,
+        code: err.code || 'TRANSFER_ACCEPT_ERROR',
+        ...(err.conflict ? { conflict: err.conflict } : {})
+      });
+    }
+  }
+
   const reservationGuestsMatch = u.pathname.match(/^\/api\/public\/reservations\/([\w-]+)\/guests$/);
   if (reservationGuestsMatch && req.method === 'GET') {
     const resId = reservationGuestsMatch[1];
@@ -4695,9 +4864,90 @@ async function generateUniqueRestaurantSlug(name) {
       items: summary.items,
       total_amount: summary.totalAmount,
       deposit_paid_amount: summary.depositPaidAmount,
+      raw_deposit_paid_amount: summary.rawDepositPaidAmount,
+      deposit_applied_to_transfer: summary.depositAppliedToTransfer,
+      partial_paid_amount: summary.partialPaidAmount,
+      partial_tips_amount: summary.partialTipsAmount,
+      partial_payments: summary.partialPayments,
+      pending_partial_payments: summary.pendingPartialPayments,
       net_total_amount: summary.netTotalAmount,
       currency_code: table.currency_code || 'PYG'
     });
+  }
+
+  const partialPaymentsMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/partial-payments$/);
+  if (partialPaymentsMatch && (req.method === 'GET' || req.method === 'POST')) {
+    const token = partialPaymentsMatch[1];
+    const table = await db.prepare(`
+      SELECT t.*, a.name AS area_name, r.name AS restaurant_name, r.currency_code
+      FROM restaurant_tables t
+      JOIN dining_areas a ON a.id=t.area_id
+      JOIN restaurants r ON r.id=t.restaurant_id
+      WHERE (t.qr_code_token=? OR t.id=?) AND t.active=1
+    `).get(token, token);
+    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
+
+    const summary = await computeTableCheckoutSummary(db, table, { includeDemoFallback: false });
+    if (req.method === 'GET') {
+      return json(res, 200, {
+        ok: true,
+        table_id: table.id,
+        table_code: table.table_code,
+        currency_code: table.currency_code || 'PYG',
+        has_active_session: summary.hasActiveTableContext,
+        items: summary.items,
+        total_amount: summary.totalAmount,
+        deposit_paid_amount: summary.depositPaidAmount,
+        partial_paid_amount: summary.partialPaidAmount,
+        partial_tips_amount: summary.partialTipsAmount,
+        remaining_balance: summary.netTotalAmount,
+        confirmed: summary.partialPayments,
+        pending: summary.pendingPartialPayments
+      });
+    }
+
+    const d = await body(req);
+    const account = await getAuthenticatedAccount(db, req).catch(() => null);
+    const initiatedByStaff = Boolean(d?.initiated_by_staff && (account?.is_master || account?.is_restaurant_staff));
+    try {
+      const out = await createTablePartialPayment(db, {
+        table,
+        summary,
+        body: d,
+        account,
+        initiatedByStaff,
+        recordOperationalEvent
+      });
+      return json(res, 201, { ok: true, ...out });
+    } catch (err) {
+      return json(res, err.status || 400, {
+        error: err.message,
+        code: err.code || 'PARTIAL_PAYMENT_ERROR',
+        ...(err.remaining_balance !== undefined ? { remaining_balance: err.remaining_balance } : {})
+      });
+    }
+  }
+
+  const confirmPartialMatch = u.pathname.match(/^\/api\/restaurants\/([\w-]+)\/operational\/partial-payments\/([\w-]+)\/confirm$/);
+  if (confirmPartialMatch && req.method === 'POST') {
+    const restId = confirmPartialMatch[1];
+    const paymentId = confirmPartialMatch[2];
+    const account = await getAuthenticatedAccount(db, req).catch(() => null);
+    if (!account) return json(res, 401, { error: 'Autenticação de equipe necessária para confirmar recebimento na maquininha.', code: 'LOGIN_REQUIRED' });
+    if (!account.is_master && !account.is_restaurant_staff) {
+      return json(res, 403, { error: 'Apenas equipe do restaurante (garçom/gerente/master) pode confirmar pagamento parcial na maquininha.', code: 'FORBIDDEN' });
+    }
+    try {
+      const out = await confirmPartialPayment(db, {
+        paymentId,
+        restaurantId: restId,
+        confirmedBy: account.name || account.email || 'Garçom',
+        recordOperationalEvent
+      });
+      return json(res, 200, out);
+    } catch (err) {
+      return json(res, err.status || 400, { error: err.message, code: err.code || 'CONFIRM_ERROR' });
+    }
   }
 
   const checkoutCompleteMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/checkout-complete$/);
@@ -4741,13 +4991,14 @@ async function generateUniqueRestaurantSlug(name) {
     const totalAmount = summary.totalAmount > 0 ? summary.totalAmount : paidSum;
     const payersCount = Number(d.payers_count || 1);
     const splitType = d.split_type || 'equal';
+    const combinedTipAmount = Number(d.tip_amount || 0) + Number(summary.partialTipsAmount || 0);
 
     const paymentId = randomUUID();
     const activeSess = summary.activeSess;
     await db.prepare(`
       INSERT INTO table_payments (id, restaurant_id, table_id, reservation_id, table_session_id, total_amount, payers_count, split_type, payments_data, tip_amount)
       VALUES (?,?,?,?,?,?,?,?,?,?)
-    `).run(paymentId, table.restaurant_id, table.id, table.current_reservation_id || null, activeSess?.id || null, totalAmount, payersCount, splitType, JSON.stringify(payments), Number(d.tip_amount || 0));
+    `).run(paymentId, table.restaurant_id, table.id, table.current_reservation_id || null, activeSess?.id || null, totalAmount, payersCount, splitType, JSON.stringify(payments), combinedTipAmount);
 
     try {
       await applyTablePaymentToSnapshots(db, {
@@ -4770,10 +5021,10 @@ async function generateUniqueRestaurantSlug(name) {
     if (checkoutReservationId) {
       await db.prepare("UPDATE reservations SET status='completed', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(checkoutReservationId);
       try {
-        const resOwner = await db.prepare('SELECT customer_id FROM reservations WHERE id=?').get(checkoutReservationId);
-        if (resOwner?.customer_id) {
+        const resOwner = await db.prepare('SELECT COALESCE(original_customer_id, customer_id) AS points_customer_id FROM reservations WHERE id=?').get(checkoutReservationId);
+        if (resOwner?.points_customer_id) {
           await awardActivityPoints(db, {
-            customerId: resOwner.customer_id,
+            customerId: resOwner.points_customer_id,
             restaurantId: table.restaurant_id,
             reservationId: checkoutReservationId,
             actionKey: 'checkout_paid',
@@ -4969,6 +5220,36 @@ async function generateUniqueRestaurantSlug(name) {
         message: `Chamado de garçom na mesa ${c.table_code} (${c.customer_name || 'Cliente presencial'})`
       });
     }
+
+    // Pagamentos parciais em maquininha/dinheiro aguardando confirmação do garçom
+    try {
+      const hasPartialTbl = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='table_partial_payments'").get();
+      if (hasPartialTbl) {
+        const pendingPartials = await db.prepare(`
+          SELECT pp.*, t.table_code, t.qr_code_token, t.assigned_waiter_name
+          FROM table_partial_payments pp
+          JOIN restaurant_tables t ON t.id = pp.table_id
+          WHERE pp.restaurant_id = ? AND pp.status = 'pending_waiter'
+          ORDER BY pp.created_at ASC
+        `).all(restId);
+        for (const pp of pendingPartials) {
+          alerts.push({
+            type: 'partial_payment_pending',
+            partial_payment_id: pp.id,
+            table_code: pp.table_code,
+            table_id: pp.table_id,
+            qr_code_token: pp.qr_code_token,
+            payer_name: pp.payer_name,
+            amount: Number(pp.amount || 0),
+            tip_amount: Number(pp.tip_amount || 0),
+            method_name: pp.method_name,
+            assigned_waiter: pp.assigned_waiter_name || null,
+            created_at: pp.created_at,
+            message: `💳 Maquininha — ${pp.table_code} · ${pp.payer_name}: ${Math.round(Number(pp.amount || 0)).toLocaleString('pt-BR')}${Number(pp.tip_amount || 0) > 0 ? ` (+ gorjeta ${Math.round(Number(pp.tip_amount)).toLocaleString('pt-BR')})` : ''}`
+          });
+        }
+      }
+    } catch {}
 
     // Pedidos Prontos para Servir na Cozinha (KDS -> Garçom)
     const readyOrders = await db.prepare(`
@@ -6969,6 +7250,8 @@ for (const r of existingRestaurants) {
   await initCustomerSchema(db);
   await ensureRatingsSchema(db);
   await ensureActivityPointsSchema(db);
+  await ensureReservationTransferSchema(db);
+  await ensurePartialPaymentsSchema(db);
   await ensurePrepTimeSamplesSchema(db);
   await resetInflatedDemoBeveragePrepTimes(db).catch(err => console.warn('[PrepTime reset]', err?.message || err));
 
