@@ -84,12 +84,25 @@ import {
   handleEstablishmentInquiryRequest,
   initEstablishmentInquiriesSchema
 } from './lib/establishment-inquiries.js';
+import {
+  buildVisitKey,
+  ensureRatingsSchema,
+  getProductRatingsMap,
+  getRatingBand,
+  getRestaurantRatingsMap,
+  getVisitEligibleTargets,
+  submitVisitRating
+} from './lib/ratings-fifo.js';
+import {
+  awardActivityPoints,
+  ensureActivityPointsSchema
+} from './lib/customers/activity-points.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 if (existsSync(join(root, '.env.local'))) { dotenv.config({ path: join(root, '.env.local'), override: false }); }
 let db = null;
 let initPromise = null;
-const CURRENT_SCHEMA_VERSION = '2026-12-26-v2';
+const CURRENT_SCHEMA_VERSION = '2026-12-27-v1';
 const NO_SHOW_SWEEP_THROTTLE_MS = 60_000;
 const PUBLIC_CACHE_HEADERS = { 'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=60' };
 let lastGlobalNoShowSweepMs = 0;
@@ -1189,17 +1202,19 @@ async function publicRestaurants(params) {
   const bbox = hasOrigin && radiusKm ? getBoundingBox(lat, lng, radiusKm) : null;
 
   const all = await db.prepare("SELECT id,name,slug,city,neighborhood,country_code,country,administrative_area,formatted_address,price_range,currency_code,lat,lng,location_confirmed,timezone,dedicated_waiter_enabled,dedicated_waiter_price,dedicated_waiter_max_concurrent,accepts_corporate_events,accepts_birthday_events,accepts_group_events,has_private_event_space,events_max_capacity,events_fixed_menu_available,events_notes FROM restaurants WHERE status='published'").all();
+  const sortMode = String(params.get('sort') || '').trim().toLowerCase();
   const cuisinesByRest = new Map();
   const hoursByRest = new Map();
   const coverByRest = new Map();
   const amenitiesByRest = new Map();
   const waiterCountByRest = new Map();
   const productsByRest = new Map();
+  let ratingsByRest = new Map();
 
   if (all.length > 0) {
     const restIds = all.map(r => r.id);
     const placeholders = restIds.map(() => '?').join(',');
-    const [cuisineRows, hourRows, coverRows, amenityRowsAll, waiterRows, productRows] = await Promise.all([
+    const [cuisineRows, hourRows, coverRows, amenityRowsAll, waiterRows, productRows, loadedRatings] = await Promise.all([
       db.prepare(`SELECT rc.restaurant_id, c.name, c.slug FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id IN (${placeholders}) ORDER BY c.name`).all(...restIds),
       db.prepare(`SELECT restaurant_id, weekday, opens_at, closes_at, is_closed FROM restaurant_hours WHERE restaurant_id IN (${placeholders})`).all(...restIds),
       db.prepare(`SELECT restaurant_id, media_url FROM restaurant_media WHERE restaurant_id IN (${placeholders}) AND media_type='image' ORDER BY restaurant_id, sort_order, created_at`).all(...restIds),
@@ -1212,8 +1227,10 @@ async function publicRestaurants(params) {
         JOIN product_categories c ON c.id=p.category_id AND c.restaurant_id=p.restaurant_id
         WHERE p.restaurant_id IN (${placeholders}) AND p.active=1
         ORDER BY p.sales_count DESC, p.name ASC
-      `).all(...restIds)
+      `).all(...restIds),
+      getRestaurantRatingsMap(db, restIds)
     ]);
+    ratingsByRest = loadedRatings;
 
     for (const row of cuisineRows) {
       if (!cuisinesByRest.has(row.restaurant_id)) cuisinesByRest.set(row.restaurant_id, []);
@@ -1276,6 +1293,9 @@ async function publicRestaurants(params) {
     const expProfile = await getRestaurantExperienceProfile(db, restaurant.id, pulse);
     const experience_match = experienceSlug ? (expProfile.find(e => e.slug === experienceSlug) || null) : null;
     const dist = hasOrigin && hasCoords ? calculateDistanceKm(lat, lng, restaurant.lat, restaurant.lng) : null;
+    const rRatingPack = ratingsByRest.get(restaurant.id) || { restaurant: null, service: null };
+    const rRating = rRatingPack.restaurant || { avg: null, count: 0, total_count: 0, band: getRatingBand(null, 0) };
+    const sRating = rRatingPack.service || { avg: null, count: 0, total_count: 0, band: getRatingBand(null, 0) };
 
     return {
       ...rest,
@@ -1291,6 +1311,13 @@ async function publicRestaurants(params) {
       amenities: amenityRows,
       amenity_keys: amenityKeys,
       dedicated_waiter_available: dedicatedWaiterAvailable,
+      rating_avg: rRating.avg,
+      rating_count: rRating.count,
+      rating_total_count: rRating.total_count,
+      rating_band: rRating.band,
+      service_rating_avg: sRating.avg,
+      service_rating_count: sRating.count,
+      service_rating_band: sRating.band,
       pulse,
       experience_scores: expProfile.slice(0, 4).map(({ slug, name, score, classification, confidence }) => ({ slug, name, score, classification, confidence })),
       experience_match
@@ -1331,6 +1358,16 @@ async function publicRestaurants(params) {
   });
 
   filtered.sort((a, b) => {
+    if (sortMode === 'best_rated') {
+      const aHas = a.rating_count > 0 && a.rating_avg !== null;
+      const bHas = b.rating_count > 0 && b.rating_avg !== null;
+      if (aHas !== bHas) return bHas ? 1 : -1;
+      if (aHas && bHas) {
+        if (b.rating_avg !== a.rating_avg) return b.rating_avg - a.rating_avg;
+        if (b.rating_count !== a.rating_count) return b.rating_count - a.rating_count;
+      }
+      return a.name.localeCompare(b.name);
+    }
     if (experienceSlug) {
       const expDiff = (b.experience_match?.score ?? 0) - (a.experience_match?.score ?? 0);
       if (expDiff !== 0) return expDiff;
@@ -1368,7 +1405,7 @@ async function publicRestaurants(params) {
   };
 }
 async function buildMenuForRestaurant(restaurantId) {
-  const [categories, products, images, productInclusionRows] = await Promise.all([
+  const [categories, products, images, productInclusionRows, productRatingsMap] = await Promise.all([
     db.prepare('SELECT id,name,sort_order FROM product_categories WHERE restaurant_id=? AND active=1 ORDER BY sort_order,name').all(restaurantId),
     db.prepare('SELECT id,category_id,name,description,price,currency_code,sales_count,availability_status,allows_inclusions,is_beverage,beverage_type,preparation_time_target_min,prep_time_calibrated_min FROM products WHERE restaurant_id=? AND active=1 ORDER BY sales_count DESC, name').all(restaurantId),
     db.prepare(`
@@ -1386,7 +1423,8 @@ async function buildMenuForRestaurant(restaurantId) {
       JOIN inclusion_items i ON i.id=pi.inclusion_id
       WHERE i.restaurant_id=? AND i.active=1
       ORDER BY i.sort_order, i.name
-    `).all(restaurantId)
+    `).all(restaurantId),
+    getProductRatingsMap(db, restaurantId)
   ]);
 
   const inclusionsByProduct = new Map();
@@ -1421,6 +1459,7 @@ async function buildMenuForRestaurant(restaurantId) {
         const rawPrep = product.prep_time_calibrated_min ?? product.preparation_time_target_min;
         const prepNum = Number(rawPrep);
         const preparationTimeMin = Number.isFinite(prepNum) && prepNum > 0 ? Math.round(prepNum) : null;
+        const pr = productRatingsMap.get(product.id) || { avg: null, count: 0, total_count: 0, band: getRatingBand(null, 0) };
         return {
           id: product.id,
           name: product.name,
@@ -1435,7 +1474,10 @@ async function buildMenuForRestaurant(restaurantId) {
           inclusions: inclusionsByProduct.get(product.id) || [],
           image_url: productImages[0] || null,
           images: productImages,
-          preparation_time_min: preparationTimeMin
+          preparation_time_min: preparationTimeMin,
+          rating_avg: pr.avg,
+          rating_count: pr.count,
+          rating_band: pr.band
         };
       })
     };
@@ -1456,12 +1498,23 @@ async function publicRestaurantDetail(slug, { menuMode = 'basic' } = {}) {
   const pulse = await calculateRestaurantPulse(id);
   const experience_profile = await getRestaurantExperienceProfile(db, id, pulse);
   const dedicated_waiter = await computeDedicatedWaiterAvailability(db, id);
+  const ratingsMap = await getRestaurantRatingsMap(db, [id]);
+  const rPack = ratingsMap.get(id) || { restaurant: null, service: null };
+  const rRating = rPack.restaurant || { avg: null, count: 0, total_count: 0, band: getRatingBand(null, 0) };
+  const sRating = rPack.service || { avg: null, count: 0, total_count: 0, band: getRatingBand(null, 0) };
 
   return {...publicData,
     id,
     pulse,
     dedicated_waiter,
     experience_profile,
+    rating_avg: rRating.avg,
+    rating_count: rRating.count,
+    rating_total_count: rRating.total_count,
+    rating_band: rRating.band,
+    service_rating_avg: sRating.avg,
+    service_rating_count: sRating.count,
+    service_rating_band: sRating.band,
     cuisines:(await db.prepare('SELECT c.name FROM cuisines c JOIN restaurant_cuisines rc ON rc.cuisine_id=c.id WHERE rc.restaurant_id=? ORDER BY c.name').all(id)).map(item=>item.name),
     open_now:isOpenNow(hours,timezone), hours,
     amenities: await db.prepare("SELECT amenity_key, name, icon_key, description, is_free FROM restaurant_amenities WHERE restaurant_id=? AND active=1 ORDER BY name").all(id),
@@ -4222,6 +4275,13 @@ async function generateUniqueRestaurantSlug(name) {
             linkUrl: '/conta.html#reservas',
             channels: ['in_app']
           });
+          await awardActivityPoints(db, {
+            customerId: resRow.customer_id,
+            restaurantId: table.restaurant_id,
+            reservationId: resId,
+            actionKey: 'checkin_confirmed',
+            targetKey: `res:${resId}`
+          }).catch(() => {});
         }
       } catch {}
     } else {
@@ -4269,6 +4329,18 @@ async function generateUniqueRestaurantSlug(name) {
     const guestId = randomUUID();
     await db.prepare('INSERT INTO reservation_guests (id, reservation_id, guest_name, pre_authorized) VALUES (?,?,?,1)').run(guestId, resId, guestName);
     const created = await db.prepare('SELECT * FROM reservation_guests WHERE id=?').get(guestId);
+    try {
+      const resOwner = await db.prepare('SELECT customer_id, restaurant_id FROM reservations WHERE id=?').get(resId);
+      if (resOwner?.customer_id) {
+        await awardActivityPoints(db, {
+          customerId: resOwner.customer_id,
+          restaurantId: resOwner.restaurant_id,
+          reservationId: resId,
+          actionKey: 'invite_guest',
+          targetKey: `res:${resId}`
+        }).catch(() => {});
+      }
+    } catch {}
     return json(res, 201, { ok: true, guest: created });
   }
 
@@ -4694,12 +4766,25 @@ async function generateUniqueRestaurantSlug(name) {
       await recordOperationalEvent(db, { event_type: 'payment_completed', restaurant_id: table.restaurant_id, table_id: table.id, table_session_id: activeSess?.id || null, metadata: { total_amount: totalAmount, payers_count: payersCount } });
     } catch (biErr) { console.warn('[BI checkout]', biErr.message); }
 
-    if (table.current_reservation_id) {
-      await db.prepare("UPDATE reservations SET status='completed', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(table.current_reservation_id);
+    const checkoutReservationId = table.current_reservation_id || null;
+    if (checkoutReservationId) {
+      await db.prepare("UPDATE reservations SET status='completed', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(checkoutReservationId);
+      try {
+        const resOwner = await db.prepare('SELECT customer_id FROM reservations WHERE id=?').get(checkoutReservationId);
+        if (resOwner?.customer_id) {
+          await awardActivityPoints(db, {
+            customerId: resOwner.customer_id,
+            restaurantId: table.restaurant_id,
+            reservationId: checkoutReservationId,
+            actionKey: 'checkout_paid',
+            targetKey: `res:${checkoutReservationId}`
+          }).catch(() => {});
+        }
+      } catch {}
     }
-    if (activeSess?.id && table.current_reservation_id) {
+    if (activeSess?.id && checkoutReservationId) {
       await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE restaurant_id=? AND (table_session_id=? OR reservation_id=? OR table_id=?) AND paid_at IS NULL")
-        .run(paymentId, table.restaurant_id, activeSess.id, table.current_reservation_id, table.id);
+        .run(paymentId, table.restaurant_id, activeSess.id, checkoutReservationId, table.id);
     } else if (activeSess?.id) {
       await db.prepare("UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE restaurant_id=? AND (table_session_id=? OR table_id=?) AND paid_at IS NULL")
         .run(paymentId, table.restaurant_id, activeSess.id, table.id);
@@ -4713,7 +4798,95 @@ async function generateUniqueRestaurantSlug(name) {
     return json(res, 200, {
       ok: true,
       message: `Pagamento de ₲ ${Math.round(totalAmount).toLocaleString('pt-BR')} concluído com sucesso! Mesa ${table.table_code} liberada.`,
-      payment_id: paymentId
+      payment_id: paymentId,
+      reservation_id: checkoutReservationId,
+      table_session_id: activeSess?.id || null
+    });
+  }
+
+  const tableRatingsMatch = u.pathname.match(/^\/api\/public\/tables\/([\w-]+)\/ratings$/);
+  if (tableRatingsMatch && (req.method === 'GET' || req.method === 'POST')) {
+    const token = tableRatingsMatch[1];
+    const table = await db.prepare('SELECT id, restaurant_id, table_code, current_reservation_id FROM restaurant_tables WHERE qr_code_token=? AND active=1').get(token);
+    if (!table) return json(res, 404, { error: 'Mesa não encontrada.' });
+
+    const reqResId = u.searchParams.get('reservation_id') || null;
+    const reqSessId = u.searchParams.get('table_session_id') || null;
+    const activeSess = !reqSessId
+      ? await db.prepare("SELECT id, reservation_id FROM table_sessions WHERE table_id=? AND status='open' ORDER BY occupied_at DESC LIMIT 1").get(table.id).catch(() => null)
+      : null;
+    const effectiveResId = reqResId || table.current_reservation_id || activeSess?.reservation_id || null;
+    const effectiveSessId = reqSessId || activeSess?.id || null;
+
+    if (req.method === 'GET') {
+      const eligibility = await getVisitEligibleTargets(db, {
+        restaurantId: table.restaurant_id,
+        reservationId: effectiveResId,
+        tableSessionId: effectiveSessId,
+        tableId: table.id
+      });
+      const rMap = await getRestaurantRatingsMap(db, [table.restaurant_id]);
+      const pMap = await getProductRatingsMap(db, table.restaurant_id);
+      return json(res, 200, {
+        restaurant_id: table.restaurant_id,
+        table_id: table.id,
+        reservation_id: effectiveResId,
+        table_session_id: effectiveSessId,
+        ...eligibility,
+        restaurant_rating: rMap.get(table.restaurant_id)?.restaurant || { avg: null, count: 0, band: getRatingBand(null, 0) },
+        service_rating: rMap.get(table.restaurant_id)?.service || { avg: null, count: 0, band: getRatingBand(null, 0) },
+        delivered_products: eligibility.delivered_products.map(p => ({
+          ...p,
+          rating: pMap.get(p.product_id) || { avg: null, count: 0, band: getRatingBand(null, 0) }
+        }))
+      });
+    }
+
+    const d = await body(req);
+    const bodyResId = d?.reservation_id || effectiveResId;
+    const bodySessId = d?.table_session_id || effectiveSessId;
+    const account = await getAuthenticatedAccount(db, req).catch(() => null);
+    const items = Array.isArray(d?.ratings)
+      ? d.ratings
+      : [{ target_type: d?.target_type, target_id: d?.target_id, score: d?.score, comment: d?.comment }];
+
+    if (!items.length) return json(res, 400, { error: 'Nenhuma avaliação informada.' });
+
+    const visitKey = buildVisitKey({ reservationId: bodyResId, tableSessionId: bodySessId, tableId: table.id });
+    const results = [];
+    let totalPointsAwarded = 0;
+    let totalBonusAwarded = 0;
+
+    for (const item of items) {
+      try {
+        const out = await submitVisitRating(db, {
+          restaurantId: table.restaurant_id,
+          targetType: item?.target_type,
+          targetId: item?.target_id,
+          score: item?.score,
+          comment: item?.comment,
+          reservationId: bodyResId,
+          tableSessionId: bodySessId,
+          tableId: table.id,
+          visitKey,
+          userId: account?.user_id || null,
+          customerId: account?.customer_id || null
+        });
+        results.push(out);
+        totalPointsAwarded += Number(out.points_awarded || 0);
+        totalBonusAwarded += Number(out.bonus_points_awarded || 0);
+      } catch (err) {
+        return json(res, err.status || 400, { error: err.message, code: err.code || 'RATING_ERROR' });
+      }
+    }
+
+    return json(res, 201, {
+      ok: true,
+      visit_key: visitKey,
+      results,
+      points_awarded: totalPointsAwarded,
+      bonus_points_awarded: totalBonusAwarded,
+      total_points_awarded: totalPointsAwarded + totalBonusAwarded
     });
   }
 
@@ -6794,6 +6967,8 @@ for (const r of existingRestaurants) {
 
   await initAnalyticsSchema(db);
   await initCustomerSchema(db);
+  await ensureRatingsSchema(db);
+  await ensureActivityPointsSchema(db);
   await ensurePrepTimeSamplesSchema(db);
   await resetInflatedDemoBeveragePrepTimes(db).catch(err => console.warn('[PrepTime reset]', err?.message || err));
 
