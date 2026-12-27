@@ -298,11 +298,48 @@
         const card = document.createElement('div');
         const isOrderReady = (a.type === 'order_ready');
         const isWaiterCall = (a.type === 'waiter_call');
+        const isPartialPending = (a.type === 'partial_payment_pending');
         const isBill = (a.type === 'bill');
         const tokenParam = a.qr_code_token || a.table_id || '';
         const elapsed = a.created_at ? formatTimeElapsed(a.created_at) : '';
 
-        if (isOrderReady) {
+        if (isPartialPending) {
+          card.className = 'call-card waiter-call-card';
+          card.style.borderLeft = '4px solid #8b5cf6';
+          card.innerHTML = `
+            <div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <strong style="color:#6d28d9; font-size:1.05rem;">💳 Pagamento Parcial (Maquininha) — ${a.table_code}</strong>
+                ${elapsed ? `<span class="call-time-elapsed">(${elapsed})</span>` : ''}
+              </div>
+              <p style="margin:0.35rem 0 0.2rem; color:#1e293b; font-size:0.95rem; font-weight:700;">${a.message}</p>
+            </div>
+            <div>
+              <button type="button" class="button primary small btn-confirm-partial" data-pp-id="${a.partial_payment_id}" style="background:#7c3aed;border-color:#6d28d9;color:#fff;">
+                ✓ Confirmar recebimento parcial
+              </button>
+            </div>
+          `;
+          const btnConf = card.querySelector('.btn-confirm-partial');
+          btnConf.onclick = async () => {
+            btnConf.disabled = true;
+            btnConf.textContent = 'Confirmando...';
+            try {
+              const r = await fetch(`/api/restaurants/${restId}/operational/partial-payments/${a.partial_payment_id}/confirm`, {
+                method: 'POST',
+                credentials: 'same-origin'
+              });
+              const d = await r.json();
+              if (!r.ok) throw new Error(d.error || 'Erro ao confirmar pagamento parcial.');
+              notice(`✓ Pagamento parcial da ${a.table_code} confirmado!`, false);
+              loadData();
+            } catch (err) {
+              notice(err.message);
+              btnConf.disabled = false;
+              btnConf.textContent = '✓ Confirmar recebimento parcial';
+            }
+          };
+        } else if (isOrderReady) {
           card.className = 'call-card order-ready-card';
           card.innerHTML = `
             <div>

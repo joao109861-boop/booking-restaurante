@@ -1708,6 +1708,92 @@ async function init() {
   $('btnSendOrderToKitchen').onclick = sendOrder;
   $('btnCallWaiter').onclick = callWaiter;
   $('btnRequestBill').onclick = requestBill;
+  if ($('btnPartialPayment')) $('btnPartialPayment').onclick = openPartialPaymentModal;
+  if ($('btnTransferOwnership')) $('btnTransferOwnership').onclick = openTransferOwnershipModal;
+
+  async function openPartialPaymentModal() {
+    if (!state.token) return;
+    try {
+      const r = await fetch(`/api/public/tables/${encodeURIComponent(state.token)}/partial-payments`);
+      const d = await r.json();
+      if (!r.ok) { notice(d.error || 'Erro ao carregar saldo da mesa.'); return; }
+      if (!d.has_active_session) { notice('A mesa não possui sessão ativa no momento.'); return; }
+
+      const mode = prompt('Como deseja pagar sua parte?\n1 = Valor livre\n2 = Fração do saldo restante\n3 = Selecionar item consumido', '1');
+      if (!mode) return;
+      const payload = { method: 'pix_qr', tip_amount: 0 };
+      if (mode === '2') {
+        const den = Number(prompt('Dividir o saldo restante por quantas pessoas?', '2') || '2');
+        payload.mode = 'fraction';
+        payload.fraction_numerator = 1;
+        payload.fraction_denominator = den;
+      } else if (mode === '3' && Array.isArray(d.items) && d.items.length) {
+        const listTxt = d.items.map((it, idx) => `${idx + 1}. ${it.quantity}x ${it.product_name} (${it.total_price})`).join('\n');
+        const idx = Number(prompt(`Escolha o número do item:\n${listTxt}`, '1') || '1') - 1;
+        const frac = Number(prompt('Fração deste item (ex.: 1 = inteiro, 0.5 = metade):', '1') || '1');
+        const picked = d.items[idx];
+        if (!picked) { notice('Item inválido.'); return; }
+        payload.mode = 'items';
+        payload.items = [{ item_id: picked.id, quantity: picked.quantity, share_fraction: frac }];
+      } else {
+        const val = Number(prompt(`Saldo restante: ${d.remaining_balance} ${d.currency_code}\nInforme o valor que deseja adiantar:`, String(Math.round(d.remaining_balance / 2) || d.remaining_balance)) || '0');
+        payload.mode = 'custom_amount';
+        payload.amount = val;
+      }
+      const tipRaw = prompt('Gorjeta opcional sobre sua parte (0 para nenhuma):', '0');
+      payload.tip_amount = Math.max(0, Number(tipRaw || 0));
+      const methodChoice = prompt('Forma de pagamento:\n1 = PIX / Cartão online (confirma na hora)\n2 = Cartão na maquininha (garçom confirma)', '1');
+      payload.method = methodChoice === '2' ? 'card_machine' : 'pix_qr';
+
+      const pRes = await fetch(`/api/public/tables/${encodeURIComponent(state.token)}/partial-payments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload)
+      });
+      const out = await pRes.json();
+      if (!pRes.ok) { notice(out.error || 'Não foi possível registrar o pagamento parcial.'); return; }
+      if (out.requires_waiter_confirmation) {
+        notice('Solicitação enviada! Aguarde o garçom trazer a maquininha e confirmar o recebimento.', false);
+      } else if (out.balance_cleared) {
+        if (confirm('Saldo atual 100% quitado! Deseja encerrar e liberar a mesa agora? (Clique Cancelar para manter a mesa aberta para novos pedidos.)')) {
+          location.href = `/checkout.html?table=${encodeURIComponent(state.token)}`;
+        } else {
+          notice('Saldo atual quitado! A mesa permanece aberta para novos pedidos.', false);
+        }
+      } else {
+        notice(`Pagamento parcial confirmado! Saldo restante da mesa: ${out.balance_after} ${d.currency_code}.`, false);
+      }
+      loadTableStatus();
+    } catch (err) {
+      notice(err.message);
+    }
+  }
+
+  async function openTransferOwnershipModal() {
+    const resId = state.reservation?.id;
+    if (!resId) { notice('Apenas mesas com reserva vinculada podem ser transferidas.'); return; }
+    const groupAssumesAll = confirm('O grupo assumirá 100% do saldo restante? (Se já pagou sua parte via pagamento parcial, pode clicar Cancelar.)');
+    const applyDep = confirm('Se houver sinal de 30% pago, deseja ABATER na sua parte agora? (Clique Cancelar para manter 100% do sinal abatendo a conta final do grupo.)');
+    try {
+      const r = await fetch(`/api/public/reservations/${encodeURIComponent(resId)}/transfer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          deposit_handling: applyDep ? 'apply_to_departing_owner' : 'keep_on_table',
+          group_assumes_all: groupAssumesAll
+        })
+      });
+      const out = await r.json();
+      if (!r.ok) { notice(out.error || 'Não foi possível gerar o link de transferência.'); return; }
+      const fullUrl = `${location.origin}${out.share_path}`;
+      try { await navigator.clipboard?.writeText?.(fullUrl); } catch {}
+      prompt('Envie este link para o novo titular assumir a mesa:', fullUrl);
+    } catch (err) {
+      notice(err.message);
+    }
+  }
 
   // Abas do Cardápio (Pratos vs Drinks)
   const tabFood = $('tabFood');

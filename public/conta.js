@@ -512,9 +512,33 @@ function renderReservations(list) {
         <strong>${escapeHtml(r.restaurant_name)}${r.dedicated_waiter_requested ? ' · ⭐ Garçom Exclusivo' : ''}</strong>
         <small>${escapeHtml(r.reservation_date)} às ${escapeHtml(r.reservation_time)} · Status: ${escapeHtml(r.status)}</small>
       </div>
-      <a class="button small ghost" style="color:#0F2A26;border-color:#0F2A26" href="/reserva.html?slug=${encodeURIComponent(r.restaurant_slug)}&id=${encodeURIComponent(r.id)}">Abrir</a>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+        ${r.status === 'checked_in' ? `<button type="button" class="button small secondary" data-transfer-res="${escapeHtml(r.id)}">🔁 Transferir</button>` : ''}
+        <a class="button small ghost" style="color:#0F2A26;border-color:#0F2A26" href="/reserva.html?slug=${encodeURIComponent(r.restaurant_slug)}&id=${encodeURIComponent(r.id)}">Abrir</a>
+      </div>
     </div>
   `).join('');
+  el.querySelectorAll('[data-transfer-res]').forEach(btn => {
+    btn.onclick = async () => {
+      const resId = btn.dataset.transferRes;
+      const groupAssumesAll = confirm('Deseja declarar que o grupo assumirá 100% do saldo restante? (Se já pagou sua parte via pagamento parcial, clique OK ou Cancelar para usar só o pago.)');
+      const applyDep = confirm('Caso exista sinal de 30% pago, deseja ABATER o sinal na sua parte agora? (Clique Cancelar para deixar 100% do sinal abatendo a conta final do grupo.)');
+      try {
+        const out = await api(`/api/public/reservations/${encodeURIComponent(resId)}/transfer`, {
+          method: 'POST',
+          body: JSON.stringify({
+            deposit_handling: applyDep ? 'apply_to_departing_owner' : 'keep_on_table',
+            group_assumes_all: groupAssumesAll
+          })
+        });
+        const fullUrl = `${location.origin}${out.share_path}`;
+        try { await navigator.clipboard?.writeText?.(fullUrl); } catch {}
+        prompt('Link de transferência gerado (envie para o novo titular da mesa):', fullUrl);
+      } catch (err) {
+        showNotice(err.message || 'Não foi possível gerar o link de transferência.', true);
+      }
+    };
+  });
 }
 
 function renderInquiries(list) {

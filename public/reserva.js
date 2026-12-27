@@ -1019,7 +1019,8 @@ async function submitReservation() {
     special_notes: state.specialNotes,
     resources: resourcesPayload,
     advance_dishes: advanceDishesPayload,
-    deposit_amount: depositAmount
+    deposit_amount: depositAmount,
+    booking_for_other: Boolean($('chkBookingForOther')?.checked)
   };
 
   try {
@@ -1042,6 +1043,45 @@ async function submitReservation() {
       if (data.code === 'OVER_CAPACITY') {
         notice(`${escapeHtml(data.error)} <button type="button" class="button small primary" style="margin-left:8px;" id="btnNoticeOpenSpecial">Solicitar Reserva Especial</button>`);
         $('btnNoticeOpenSpecial')?.addEventListener('click', () => openSpecialRequestModal());
+        return;
+      }
+      if (data.code === 'CUSTOMER_TIME_CONFLICT' && data.conflict) {
+        const c = data.conflict;
+        if (data.same_restaurant) {
+          notice(`${escapeHtml(data.error)} <button type="button" class="button small primary" style="margin-left:8px;" id="btnConflictOpenSpecial">Solicitação Especial / Grupo</button>`);
+          $('btnConflictOpenSpecial')?.addEventListener('click', () => openSpecialRequestModal());
+        } else {
+          const depWarn = c.deposit_status === 'paid' ? ` (sinal pago de ${escapeHtml(c.currency_code || 'PYG')} ${Math.round(Number(c.deposit_amount || 0)).toLocaleString('pt-BR')})` : '';
+          notice(`${escapeHtml(data.error)}${depWarn}<br><div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="button small secondary" id="btnConflictPickOther">Escolher outro horário</button><button type="button" class="button small primary" id="btnConflictReplace">Cancelar anterior e reservar aqui</button></div>`);
+          $('btnConflictPickOther')?.addEventListener('click', () => { notice(''); setStep(1); });
+          $('btnConflictReplace')?.addEventListener('click', async () => {
+            const doReplace = async (confirmForfeit = false) => {
+              const rCancel = await fetch(`/api/public/reservations/${encodeURIComponent(c.id)}/cancel-and-replace`, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ confirm_forfeit_deposit: confirmForfeit })
+              });
+              const out = await rCancel.json();
+              if (rCancel.status === 409 && out.code === 'DEPOSIT_FORFEIT_CONFIRMATION_REQUIRED') {
+                if (confirm(out.message)) {
+                  return doReplace(true);
+                }
+                return false;
+              }
+              if (!rCancel.ok) {
+                notice(out.error || 'Não foi possível cancelar a reserva anterior.');
+                return false;
+              }
+              return true;
+            };
+            const replaced = await doReplace(false);
+            if (replaced) {
+              notice('');
+              await submitReservation();
+            }
+          });
+        }
         return;
       }
       throw new Error(data.error || 'Não foi possível confirmar a reserva.');
@@ -1974,6 +2014,67 @@ async function init() {
     syncCustomerFieldsFromAccount(ev.detail);
     try { await loadRestaurantForReservation(); } catch {}
   });
+  const transferTokenParam = urlParams.get('transfer_token');
+  if (transferTokenParam) {
+    renderTransferAcceptView(transferTokenParam);
+  }
+}
+
+async function renderTransferAcceptView(token) {
+  const main = document.querySelector('main') || document.body;
+  try {
+    const r = await fetch(`/api/public/reservation-transfers/${encodeURIComponent(token)}`);
+    const d = await r.json();
+    if (!r.ok) {
+      notice(d.error || 'Link de transferência inválido.');
+      return;
+    }
+    const card = document.createElement('section');
+    card.className = 'res-card';
+    card.style.cssText = 'max-width:560px;margin:24px auto;padding:24px;border:2px solid #0F2A26;border-radius:16px;background:#fffdf9;';
+    const depText = d.deposit_status === 'paid'
+      ? (d.deposit_handling === 'apply_to_departing_owner'
+        ? `Sinal de ${d.currency_code} ${Math.round(d.deposit_applied_amount).toLocaleString('pt-BR')} abatido na parte de ${escapeHtml(d.from_owner_first_name)}.`
+        : `Sinal de ${d.currency_code} ${Math.round(d.deposit_amount).toLocaleString('pt-BR')} permanece integralmente abatendo a conta final da mesa.`)
+      : 'Sem sinal pago anteriormente.';
+    card.innerHTML = `
+      <h2 style="margin-top:0;color:#0F2A26;">🔁 Assumir Titularidade da Reserva</h2>
+      <p><strong>${escapeHtml(d.from_owner_first_name)}</strong> enviou um convite para você assumir a responsabilidade da mesa:</p>
+      <ul style="line-height:1.7;">
+        <li><strong>Restaurante:</strong> ${escapeHtml(d.restaurant_name)}</li>
+        <li><strong>Data / Hora:</strong> ${escapeHtml(d.reservation_date)} às ${escapeHtml(d.reservation_time)}${d.table_code ? ` · ${escapeHtml(d.table_code)}` : ''}</li>
+        <li><strong>Pago pelo titular anterior:</strong> ${escapeHtml(d.currency_code)} ${Math.round(d.owner_paid_amount).toLocaleString('pt-BR')}${d.group_assumes_all ? ' (Grupo assume 100%)' : ''}</li>
+        <li><strong>Sinal:</strong> ${depText}</li>
+        <li><strong>Status do link:</strong> ${escapeHtml(d.status)}</li>
+      </ul>
+      <div id="transferAcceptFeedback" style="margin:10px 0;font-weight:600;"></div>
+      ${d.status === 'pending' ? '<button type="button" class="button primary full-width" id="btnAcceptTransferNow">Aceitar e Assumir Mesa ✓</button>' : ''}
+    `;
+    main.innerHTML = '';
+    main.appendChild(card);
+
+    card.querySelector('#btnAcceptTransferNow')?.addEventListener('click', async () => {
+      const fb = card.querySelector('#transferAcceptFeedback');
+      const acc = await window.CustomerAuth?.require?.('Faça login na sua conta para assumir a reserva.');
+      if (!acc) return;
+      const resp = await fetch(`/api/public/reservation-transfers/${encodeURIComponent(token)}/accept`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      const out = await resp.json();
+      if (!resp.ok) {
+        fb.style.color = '#b42318';
+        fb.textContent = out.error || 'Não foi possível aceitar a transferência.';
+        return;
+      }
+      fb.style.color = '#157f3d';
+      fb.textContent = `Pronto! Você agora é o titular da reserva em ${out.restaurant_name}.`;
+      card.querySelector('#btnAcceptTransferNow')?.remove();
+    });
+  } catch (err) {
+    notice(err.message || 'Erro ao carregar transferência.');
+  }
 }
 
 function syncCustomerFieldsFromAccount(acc) {

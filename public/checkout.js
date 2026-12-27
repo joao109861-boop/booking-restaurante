@@ -60,7 +60,9 @@ async function loadCheckoutSummary() {
     state.items = data.items || [];
     state.totalAmount = Number(data.total_amount || 0);
     state.depositPaidAmount = Number(data.deposit_paid_amount || 0);
-    state.remainingAmount = Math.max(0, state.totalAmount - state.depositPaidAmount - state.totalPaid);
+    state.partialPaidAmount = Number(data.partial_paid_amount || 0);
+    state.partialTipsAmount = Number(data.partial_tips_amount || 0);
+    state.remainingAmount = Math.max(0, state.totalAmount - state.depositPaidAmount - state.partialPaidAmount - state.totalPaid);
     state.currencyCode = data.currency_code || 'PYG';
 
     // Atualiza cabeçalho
@@ -123,7 +125,7 @@ function updateAmountsDisplay() {
       $('comandaDepositAmount').textContent = `-${formatCurrency(state.depositPaidAmount)}`;
     }
   }
-  $('comandaTotalPaid').textContent = formatCurrency(state.totalPaid);
+  $('comandaTotalPaid').textContent = formatCurrency(state.totalPaid + Number(state.partialPaidAmount || 0));
   $('comandaRemainingAmount').textContent = formatCurrency(state.remainingAmount);
 }
 
@@ -201,7 +203,7 @@ async function confirmCurrentPayer() {
 
   state.completedPayments.push(paymentEntry);
   state.totalPaid += amountToPay;
-  state.remainingAmount = Math.max(0, state.totalAmount - state.depositPaidAmount - state.totalPaid);
+  state.remainingAmount = Math.max(0, state.totalAmount - state.depositPaidAmount - Number(state.partialPaidAmount || 0) - state.totalPaid);
 
   renderCompletedPayments();
   updateAmountsDisplay();
