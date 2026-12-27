@@ -230,6 +230,106 @@ function renderIdentity(meData) {
   renderFaceRecognition(meData.face_recognition || { enabled: false });
   renderPasskeys(meData.passkeys || []);
   renderMetrics(meData.metrics || {});
+  if (meData.activity_summary) renderActivitySummary(meData.activity_summary);
+}
+
+function renderActivitySummary(summary, ledger = null) {
+  if (!summary) return;
+  const badge = $('activityLevelBadge');
+  if (badge) {
+    badge.className = `activity-level-badge activity-level-${summary.level_key || 'bronze'}`;
+    badge.textContent = `Nível ${summary.level_label || 'Bronze'}`;
+  }
+  if ($('actIndex90')) $('actIndex90').textContent = String(summary.activity_index_90d ?? 0);
+  if ($('actValidBalance')) $('actValidBalance').textContent = String(summary.valid_points_balance ?? 0);
+  if ($('actLifetime')) $('actLifetime').textContent = String(summary.lifetime_points ?? 0);
+  if ($('actProgressFill')) $('actProgressFill').style.width = `${Math.max(0, Math.min(100, Number(summary.progress_pct || 0)))}%`;
+  if ($('actProgressHint')) {
+    $('actProgressHint').textContent = summary.next_level_label
+      ? `Faltam ${summary.points_to_next} pts nos últimos 90 dias para alcançar ${summary.next_level_label} (${summary.next_level_points} pts).`
+      : 'Você atingiu o nível máximo Diamante!';
+  }
+  if (Array.isArray(ledger) && $('activityLedgerList')) {
+    const el = $('activityLedgerList');
+    if (!ledger.length) {
+      el.innerHTML = '<p class="empty-hint">Nenhuma movimentação ainda.</p>';
+    } else {
+      el.innerHTML = ledger.map(item => {
+        const pts = Number(item.points || 0);
+        const cls = pts >= 0 ? 'pos' : 'neg';
+        const sign = pts >= 0 ? '+' : '';
+        const dt = String(item.created_at || '').slice(0, 10);
+        const exp = item.expires_at ? ` · val. ${String(item.expires_at).slice(0, 10)}` : '';
+        return `
+          <div class="activity-ledger-item">
+            <div><strong>${escapeHtml(item.label)}</strong><br><small style="color:#746f67">${escapeHtml(dt)}${escapeHtml(exp)}</small></div>
+            <span class="activity-ledger-pts ${cls}">${sign}${pts} pts</span>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+}
+
+function renderPendingRatings(visits) {
+  const el = $('pendingRatingsList');
+  if (!el) return;
+  if (!Array.isArray(visits) || !visits.length) {
+    el.innerHTML = '<p class="empty-hint">Nenhuma visita disponível para avaliação ainda.</p>';
+    return;
+  }
+  el.innerHTML = visits.map(v => {
+    const ex = v.existing_map || {};
+    const mkBtns = (type, tid, cur) => [0, 1, 2, 3, 4, 5].map(sc =>
+      `<button type="button" class="rate-score-btn ${cur === sc ? 'active' : ''}" data-score="${sc}" data-res-id="${escapeHtml(v.reservation_id)}" data-rtype="${type}" data-rtid="${escapeHtml(tid)}">${sc}</button>`
+    ).join('');
+    const prods = (v.delivered_products || []).map(p => `
+      <div class="rate-widget-row">
+        <span class="rate-widget-label">🍽️ ${escapeHtml(p.name)}</span>
+        <span class="rate-btn-group">${mkBtns('product', p.product_id, ex[`product:${p.product_id}`]?.score)}</span>
+      </div>
+    `).join('');
+    return `
+      <div class="rate-widget-box">
+        <div style="font-weight:750;font-size:13.5px;">${escapeHtml(v.restaurant_name)} · ${escapeHtml(v.reservation_date)} ${escapeHtml(v.reservation_time || '')}</div>
+        <div class="rate-widget-row">
+          <span class="rate-widget-label">🏠 Restaurante</span>
+          <span class="rate-btn-group">${mkBtns('restaurant', v.restaurant_id, ex[`restaurant:${v.restaurant_id}`]?.score)}</span>
+        </div>
+        <div class="rate-widget-row">
+          <span class="rate-widget-label">🤝 Atendimento</span>
+          <span class="rate-btn-group">${mkBtns('service', v.restaurant_id, ex[`service:${v.restaurant_id}`]?.score)}</span>
+        </div>
+        ${prods}
+      </div>
+    `;
+  }).join('');
+
+  el.querySelectorAll('.rate-score-btn').forEach(btn => {
+    btn.onclick = async () => {
+      try {
+        const out = await api('/api/customer/ratings', {
+          method: 'POST',
+          body: JSON.stringify({
+            reservation_id: btn.dataset.resId,
+            target_type: btn.dataset.rtype,
+            target_id: btn.dataset.rtid,
+            score: Number(btn.dataset.score)
+          })
+        });
+        btn.parentElement.querySelectorAll('.rate-score-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        if (out.activity_summary) renderActivitySummary(out.activity_summary);
+        showNotice(out.total_points_awarded > 0
+          ? `Avaliação salva! +${out.total_points_awarded} pts creditados no seu Índice de Atividade.`
+          : `Avaliação ${btn.dataset.score}/5 atualizada.`);
+        const act = await api('/api/customer/activity').catch(() => null);
+        if (act?.summary) renderActivitySummary(act.summary, act.ledger || []);
+      } catch (err) {
+        showNotice(err.message || 'Erro ao enviar avaliação.', true);
+      }
+    };
+  });
 }
 
 function renderFaceRecognition(face) {
@@ -554,21 +654,25 @@ async function loadNotificationsAndEmails() {
 
 async function loadAccountData() {
   try {
-    const [me, cuisines, prefs, locs, resv, favs] = await Promise.all([
+    const [me, cuisines, prefs, locs, resv, favs, act, pend] = await Promise.all([
       api('/api/customer/me'),
       fetch('/api/cuisines').then(r => r.json()).catch(() => []),
       api('/api/customer/preferences'),
       api('/api/customer/locations'),
       api('/api/customer/reservations'),
-      api('/api/customer/favorites')
+      api('/api/customer/favorites'),
+      api('/api/customer/activity').catch(() => null),
+      api('/api/customer/pending-ratings').catch(() => ({ visits: [] }))
     ]);
     state.cuisines = Array.isArray(cuisines) ? cuisines : [];
     $('guestGateCard').hidden = true;
     $('accountWorkspace').hidden = false;
     renderIdentity(me);
+    if (act?.summary) renderActivitySummary(act.summary, act.ledger || []);
     renderPreferences(prefs.preferences || []);
     renderLocations(locs);
     renderReservations(resv.reservations || []);
+    renderPendingRatings(pend?.visits || []);
     renderInquiries(resv.inquiries || []);
     renderFavorites(favs.favorites || []);
     await loadNotificationsAndEmails();

@@ -24,6 +24,7 @@ const state = {
   dedicatedWaiter: false,
   kidsArea: false,
   petFriendly: false,
+  sort: '',
   origin: null,
   savedLocations: { loggedIn: false, travelModeEnabled: false, home: null, travels: [] },
   radiusKm: '',
@@ -169,6 +170,8 @@ function clearAllFilters() {
   if ($('filterDedicatedWaiter')) $('filterDedicatedWaiter').checked = false;
   if ($('filterKidsArea')) $('filterKidsArea').checked = false;
   if ($('filterPetFriendly')) $('filterPetFriendly').checked = false;
+  state.sort = '';
+  if ($('filterSort')) $('filterSort').value = '';
   $('cuisineChips')?.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', 'false'));
   updateActiveFiltersUi();
   load(false);
@@ -461,6 +464,23 @@ function card(item) {
       nameRow.append(el('span', 'pulse-ipr-badge', item.pulse.ipr_badge));
     }
   }
+  const rCount = Number(item.rating_count || 0);
+  const rAvg = item.rating_avg !== null && item.rating_avg !== undefined ? Number(item.rating_avg) : null;
+  const rBandKey = item.rating_band?.key || 'none';
+  const ratingBadge = el('span', `rating-pill rating-band-${rBandKey}`);
+  if (rCount > 0 && rAvg !== null) {
+    ratingBadge.innerHTML = `${rAvg.toFixed(1).replace('.', ',')} <span class="rating-count">(${rCount})</span>`;
+    ratingBadge.title = `Nota média FIFO-10 do restaurante: ${rAvg.toFixed(1)} de 5 (${rCount} avaliação(ões))`;
+  } else {
+    ratingBadge.textContent = 'Sem avaliações';
+  }
+  nameRow.append(ratingBadge);
+  if (Number(item.service_rating_count || 0) > 0 && item.service_rating_avg !== null) {
+    const sAvg = Number(item.service_rating_avg);
+    const sBadge = el('span', `rating-pill rating-pill-sm rating-band-${item.service_rating_band?.key || 'none'}`);
+    sBadge.innerHTML = `Atend. ${sAvg.toFixed(1).replace('.', ',')} <span class="rating-count">(${item.service_rating_count})</span>`;
+    nameRow.append(sBadge);
+  }
   titles.append(nameRow);
 
   const place = [item.neighborhood, item.city, item.country_code].filter(Boolean).join(' · ');
@@ -556,6 +576,7 @@ async function load(refreshFilters = true) {
   if (state.dedicatedWaiter) params.set('dedicated_waiter', '1');
   if (state.kidsArea) params.set('kids_area', '1');
   if (state.petFriendly) params.set('pet_friendly', '1');
+  if (state.sort) params.set('sort', state.sort);
   if (state.cuisines.size) params.set('cuisines', [...state.cuisines].join(','));
   if (state.origin) {
     params.set('lat', state.origin.lat);
@@ -632,6 +653,7 @@ $('filterMinEventCap')?.addEventListener('change', event => { state.minEventCap 
 $('filterDedicatedWaiter')?.addEventListener('change', event => { state.dedicatedWaiter = Boolean(event.target.checked); updateActiveFiltersUi(); load(false); });
 $('filterKidsArea')?.addEventListener('change', event => { state.kidsArea = Boolean(event.target.checked); updateActiveFiltersUi(); load(false); });
 $('filterPetFriendly')?.addEventListener('change', event => { state.petFriendly = Boolean(event.target.checked); updateActiveFiltersUi(); load(false); });
+$('filterSort')?.addEventListener('change', event => { state.sort = event.target.value; load(false); });
 $('nearMe').addEventListener('click', async () => {
   if (state.origin) {
     state.origin = null;

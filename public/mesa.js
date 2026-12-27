@@ -1222,6 +1222,104 @@ function renderKitchenOrders() {
 
     list.appendChild(itemEl);
   });
+
+  renderMesaDeliveredRatingsPanel();
+}
+
+let mesaRatingsCache = { loadedFor: null, data: null };
+async function renderMesaDeliveredRatingsPanel() {
+  const list = $('kitchenOrdersList');
+  if (!list || !state.token) return;
+  const hasDelivered = state.orders.some(o => o.status === 'delivered');
+  if (!hasDelivered) return;
+
+  const existingPanel = $('mesaRatingsPanel');
+  if (existingPanel) existingPanel.remove();
+
+  const resId = state.reservation?.id || '';
+  const cacheKey = `${state.token}:${resId}:${state.orders.filter(o => o.status === 'delivered').length}`;
+  try {
+    if (mesaRatingsCache.loadedFor !== cacheKey) {
+      const r = await fetch(`/api/public/tables/${encodeURIComponent(state.token)}/ratings${resId ? `?reservation_id=${encodeURIComponent(resId)}` : ''}`);
+      if (!r.ok) return;
+      mesaRatingsCache = { loadedFor: cacheKey, data: await r.json() };
+    }
+  } catch { return; }
+
+  const rData = mesaRatingsCache.data;
+  if (!rData || !rData.visit_eligible) return;
+
+  const panel = document.createElement('div');
+  panel.id = 'mesaRatingsPanel';
+  panel.className = 'rate-widget-box dark';
+  const existingMap = rData.existing_map || {};
+  const makeBtns = (type, targetId, currentScore) => [0, 1, 2, 3, 4, 5].map(sc => `
+    <button type="button" class="rate-score-btn ${currentScore === sc ? 'active' : ''}" data-score="${sc}" data-rtype="${type}" data-rtid="${escapeHtml(targetId)}">${sc}</button>
+  `).join('');
+
+  const restScore = existingMap[`restaurant:${rData.restaurant_id}`]?.score;
+  const svcScore = existingMap[`service:${rData.restaurant_id}`]?.score;
+  const prodRows = (rData.delivered_products || []).map(p => {
+    const pScore = existingMap[`product:${p.product_id}`]?.score;
+    return `
+      <div class="rate-widget-row">
+        <span class="rate-widget-label">🍽️ ${escapeHtml(p.name)}</span>
+        <span class="rate-btn-group">${makeBtns('product', p.product_id, pScore)}</span>
+      </div>
+    `;
+  }).join('');
+
+  panel.innerHTML = `
+    <div style="font-weight:800;font-size:13.5px;">Avaliar itens entregues e visita (0 a 5)</div>
+    <div class="rate-widget-row">
+      <span class="rate-widget-label">🏠 Restaurante</span>
+      <span class="rate-btn-group">${makeBtns('restaurant', rData.restaurant_id, restScore)}</span>
+    </div>
+    <div class="rate-widget-row">
+      <span class="rate-widget-label">🤝 Atendimento${rData.waiter_name ? ` (${escapeHtml(rData.waiter_name)})` : ''}</span>
+      <span class="rate-btn-group">${makeBtns('service', rData.restaurant_id, svcScore)}</span>
+    </div>
+    ${prodRows}
+    <small id="mesaRateFeedback" style="color:#4ade80;min-height:14px;"></small>
+  `;
+
+  panel.querySelectorAll('.rate-score-btn').forEach(btn => {
+    btn.onclick = async () => {
+      const target_type = btn.dataset.rtype;
+      const target_id = btn.dataset.rtid;
+      const score = Number(btn.dataset.score);
+      try {
+        const resp = await fetch(`/api/public/tables/${encodeURIComponent(state.token)}/ratings`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            reservation_id: rData.reservation_id || undefined,
+            table_session_id: rData.table_session_id || undefined,
+            target_type,
+            target_id,
+            score
+          })
+        });
+        const out = await resp.json();
+        if (!resp.ok) throw new Error(out.error || 'Erro ao avaliar.');
+        btn.parentElement.querySelectorAll('.rate-score-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        if (!mesaRatingsCache.data.existing_map) mesaRatingsCache.data.existing_map = {};
+        mesaRatingsCache.data.existing_map[`${target_type}:${target_id}`] = { score };
+        const fb = panel.querySelector('#mesaRateFeedback');
+        if (fb) {
+          fb.textContent = out.total_points_awarded > 0
+            ? `Avaliação salva! +${out.total_points_awarded} pts no seu Índice de Atividade.`
+            : `Avaliação ${score}/5 salva!`;
+        }
+      } catch (err) {
+        notice(err.message);
+      }
+    };
+  });
+
+  list.appendChild(panel);
 }
 
 // Ações do Usuário

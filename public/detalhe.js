@@ -1128,7 +1128,30 @@ function menuPanel(data) {
         item.append(img);
       }
       const info = el('div');
-      info.append(el('strong', '', product.name));
+      const titleRow = el('div', '');
+      titleRow.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
+      titleRow.append(el('strong', '', product.name));
+      if (Number(product.rating_count || 0) > 0 && product.rating_avg !== null && product.rating_avg !== undefined) {
+        const pAvg = Number(product.rating_avg);
+        const pBadge = el('span', `rating-pill rating-pill-sm rating-band-${product.rating_band?.key || 'none'}`);
+        pBadge.innerHTML = `${pAvg.toFixed(1).replace('.', ',')} <span class="rating-count">(${product.rating_count})</span>`;
+        titleRow.append(pBadge);
+      }
+      const pShareBtn = el('button', 'share-inline-btn', '🔗 Compartilhar');
+      pShareBtn.type = 'button';
+      pShareBtn.addEventListener('click', async ev => {
+        ev.stopPropagation();
+        await shareTargetLink({
+          title: `${product.name} — ${data.name}`,
+          url: `${location.origin}/detalhe.html?slug=${encodeURIComponent(data.slug)}`,
+          target_type: 'product',
+          target_id: product.id,
+          restaurant_id: data.id,
+          btn: pShareBtn
+        });
+      });
+      titleRow.append(pShareBtn);
+      info.append(titleRow);
       const isPriceLocked = Boolean(product.price_hidden || product.price === undefined || product.price === null);
       if (!isPriceLocked && product.description) info.append(el('p', '', product.description));
       const price = el('div', 'price-line');
@@ -1654,7 +1677,24 @@ function render(data) {
     head.append(evtCard);
   }
 
-  // Ações do cliente (Favoritar)
+  // Ações do cliente (Favoritar + Compartilhar + Avaliações 0–5)
+  const ratingRow = el('div', '');
+  ratingRow.style.cssText = 'margin-top:0.5rem;display:flex;gap:8px;flex-wrap:wrap;align-items:center;';
+  const rCount = Number(data.rating_count || 0);
+  const rPill = el('span', `rating-pill rating-band-${data.rating_band?.key || 'none'}`);
+  if (rCount > 0 && data.rating_avg !== null && data.rating_avg !== undefined) {
+    rPill.innerHTML = `Restaurante ${Number(data.rating_avg).toFixed(1).replace('.', ',')} <span class="rating-count">(${rCount})</span>`;
+  } else {
+    rPill.textContent = 'Sem avaliações';
+  }
+  ratingRow.append(rPill);
+  if (Number(data.service_rating_count || 0) > 0 && data.service_rating_avg !== null) {
+    const sPill = el('span', `rating-pill rating-pill-sm rating-band-${data.service_rating_band?.key || 'none'}`);
+    sPill.innerHTML = `Atendimento ${Number(data.service_rating_avg).toFixed(1).replace('.', ',')} <span class="rating-count">(${data.service_rating_count})</span>`;
+    ratingRow.append(sPill);
+  }
+  head.append(ratingRow);
+
   const partnersBox = el('div', 'detail-partners-action');
   partnersBox.style.cssText = 'margin-top:0.75rem;display:flex;gap:10px;flex-wrap:wrap;align-items:center;';
 
@@ -1690,7 +1730,48 @@ function render(data) {
   window.addEventListener('customer-auth:changed', syncFavState);
   syncFavState();
   partnersBox.append(favBtn);
+  const shareRestBtn = el('button', 'share-inline-btn', '🔗 Compartilhar restaurante');
+  shareRestBtn.type = 'button';
+  shareRestBtn.addEventListener('click', () => shareTargetLink({
+    title: data.name,
+    url: `${location.origin}/detalhe.html?slug=${encodeURIComponent(data.slug)}`,
+    target_type: 'restaurant',
+    target_id: data.id,
+    restaurant_id: data.id,
+    btn: shareRestBtn
+  }));
+  partnersBox.append(shareRestBtn);
   head.append(partnersBox);
+
+  async function shareTargetLink({ title, url, target_type, target_id, restaurant_id, btn }) {
+    const acc = window.CustomerAuth?.getAccount?.();
+    const refUrl = acc?.user_id ? `${url}${url.includes('?') ? '&' : '?'}ref=${encodeURIComponent(acc.user_id)}` : url;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title, url: refUrl }).catch(() => {});
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(refUrl).catch(() => {});
+      }
+      if (acc) {
+        const res = await fetch('/api/customer/shares', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ target_type, target_id, restaurant_id })
+        });
+        const out = await res.json().catch(() => ({}));
+        if (btn) {
+          const orig = btn.textContent;
+          btn.textContent = out.awarded ? `✓ Compartilhado (+${out.points} pts)` : '✓ Link copiado';
+          setTimeout(() => { btn.textContent = orig; }, 2200);
+        }
+      } else if (btn) {
+        const orig = btn.textContent;
+        btn.textContent = '✓ Link copiado';
+        setTimeout(() => { btn.textContent = orig; }, 1800);
+      }
+    } catch {}
+  }
 
   root.append(head);
   root.append(pulseSection(data));

@@ -305,8 +305,8 @@ async function completeCheckout() {
       </div>
     `;
 
-    // Contador regressivo de redirecionamento
-    let secondsLeft = 5;
+    // Contador regressivo de redirecionamento (pausa se o cliente interagir com a avaliação)
+    let secondsLeft = 15;
     $('countdownTimer').textContent = secondsLeft;
     const interval = setInterval(() => {
       secondsLeft--;
@@ -316,6 +316,74 @@ async function completeCheckout() {
         finishAndRedirect();
       }
     }, 1000);
+
+    // Widget de avaliação 0–5 pós-pagamento
+    (async () => {
+      try {
+        const resId = data.reservation_id || state.reservation?.id || '';
+        const sessId = data.table_session_id || '';
+        const qs = new URLSearchParams();
+        if (resId) qs.set('reservation_id', resId);
+        if (sessId) qs.set('table_session_id', sessId);
+        const r = await fetch(`/api/public/tables/${encodeURIComponent(state.token)}/ratings?${qs.toString()}`);
+        if (!r.ok) return;
+        const rData = await r.json();
+        const box = document.createElement('div');
+        box.className = 'rate-widget-box dark';
+        box.style.marginTop = '16px';
+        const makeBtns = (type, targetId) => [0, 1, 2, 3, 4, 5].map(sc => `
+          <button type="button" class="rate-score-btn" data-score="${sc}" data-rtype="${type}" data-rtid="${targetId}">${sc}</button>
+        `).join('');
+        const prodRows = (rData.delivered_products || []).map(p => `
+          <div class="rate-widget-row">
+            <span class="rate-widget-label">🍽️ ${p.name}</span>
+            <span class="rate-btn-group">${makeBtns('product', p.product_id)}</span>
+          </div>
+        `).join('');
+        box.innerHTML = `
+          <div style="font-weight:800;font-size:14px;">Avalie sua experiência (0 a 5) e ganhe pontos!</div>
+          <div class="rate-widget-row">
+            <span class="rate-widget-label">🏠 Restaurante</span>
+            <span class="rate-btn-group">${makeBtns('restaurant', rData.restaurant_id)}</span>
+          </div>
+          <div class="rate-widget-row">
+            <span class="rate-widget-label">🤝 Atendimento${rData.waiter_name ? ` (${rData.waiter_name})` : ''}</span>
+            <span class="rate-btn-group">${makeBtns('service', rData.restaurant_id)}</span>
+          </div>
+          ${prodRows}
+          <small id="checkoutRateFeedback" style="color:#4ade80;min-height:14px;"></small>
+        `;
+        box.querySelectorAll('.rate-score-btn').forEach(btn => {
+          btn.onclick = async () => {
+            clearInterval(interval);
+            if ($('countdownTimer')) $('countdownTimer').textContent = '—';
+            const resp = await fetch(`/api/public/tables/${encodeURIComponent(state.token)}/ratings`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              credentials: 'same-origin',
+              body: JSON.stringify({
+                reservation_id: resId || undefined,
+                table_session_id: sessId || undefined,
+                target_type: btn.dataset.rtype,
+                target_id: btn.dataset.rtid,
+                score: Number(btn.dataset.score)
+              })
+            });
+            const out = await resp.json();
+            if (!resp.ok) return;
+            btn.parentElement.querySelectorAll('.rate-score-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            const fb = box.querySelector('#checkoutRateFeedback');
+            if (fb) {
+              fb.textContent = out.total_points_awarded > 0
+                ? `Obrigado! +${out.total_points_awarded} pts adicionados à sua conta.`
+                : `Nota ${btn.dataset.score}/5 registrada!`;
+            }
+          };
+        });
+        receipt.insertAdjacentElement('afterend', box);
+      } catch {}
+    })();
 
     $('btnFinishCheckout').onclick = () => {
       clearInterval(interval);

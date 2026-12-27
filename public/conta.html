@@ -76,6 +76,25 @@
       <!-- ABA 1: PERFIL & SEGURANÇA -->
       <div class="acc-pane active" data-pane="perfil">
         <div class="account-grid-2">
+          <article class="account-card" style="grid-column:1 / -1">
+            <div class="activity-card-head">
+              <div>
+                <h2 style="margin:0">Meu Índice de Atividade &amp; Pontos</h2>
+                <p class="help" style="margin:4px 0 0">Ganhe pontos em reservas, check-ins, avaliações (0–5) e compartilhamentos.</p>
+              </div>
+              <span id="activityLevelBadge" class="activity-level-badge activity-level-bronze">Bronze</span>
+            </div>
+            <div class="activity-kpis">
+              <div class="activity-kpi-box"><strong id="actIndex90">0</strong><span>Índice 90 dias (define Nível)</span></div>
+              <div class="activity-kpi-box"><strong id="actValidBalance">0</strong><span>Saldo válido (12 meses)</span></div>
+              <div class="activity-kpi-box"><strong id="actLifetime">0</strong><span>Total vitalício</span></div>
+            </div>
+            <div class="activity-progress-track"><div id="actProgressFill" class="activity-progress-fill" style="width:0%"></div></div>
+            <p id="actProgressHint" class="help" style="margin:2px 0 10px">Carregando progresso...</p>
+            <h3 style="margin:10px 0 4px;font-size:13.5px;">Extrato das últimas movimentações</h3>
+            <div id="activityLedgerList" class="activity-ledger-list"><p class="empty-hint">Nenhuma movimentação ainda.</p></div>
+          </article>
+
           <article class="account-card">
             <h2>Dados pessoais &amp; WhatsApp</h2>
             <p class="help">Seu número é usado para confirmações de reserva e check-in via WhatsApp API.</p>
@@ -250,6 +269,8 @@
           <article class="account-card">
             <h2>Minhas Reservas</h2>
             <div id="reservationsList" class="stack-list"></div>
+            <h3 style="margin:20px 0 10px;font-size:1rem;color:#0F2A26;">Avaliações das Minhas Visitas (0 a 5)</h3>
+            <div id="pendingRatingsList" class="stack-list"></div>
             <h3 style="margin:20px 0 10px;font-size:1rem;color:#0F2A26;">Solicitações Especiais / Corporativas</h3>
             <div id="inquiriesList" class="stack-list"></div>
           </article>
