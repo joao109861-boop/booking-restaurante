@@ -149,33 +149,46 @@ PRAGMA foreign_keys=ON;`);
 }
 
 
+let pragmaColsCache = null;
+
+async function addColumnIfTableMissing(table, name, definition) {
+  let colsSet = pragmaColsCache?.get(table);
+  if (!colsSet) {
+    const cols = await db.prepare(`PRAGMA table_info(${table})`).all();
+    colsSet = new Set(cols.map(column => column.name));
+    if (pragmaColsCache && colsSet.size > 0) pragmaColsCache.set(table, colsSet);
+  }
+  if (colsSet.size > 0 && !colsSet.has(name)) {
+    await db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+    colsSet.add(name);
+  }
+}
+
 async function addIngredientColumn(name, definition) {
-  if (!(await db.prepare('PRAGMA table_info(ingredients)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE ingredients ADD COLUMN ${name} ${definition}`);
+  await addColumnIfTableMissing('ingredients', name, definition);
 }
 async function addRestaurantColumn(name, definition) {
-  if (!(await db.prepare('PRAGMA table_info(restaurants)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE restaurants ADD COLUMN ${name} ${definition}`);
+  await addColumnIfTableMissing('restaurants', name, definition);
 }
 async function addReservationColumn(name, definition) {
-  if (!(await db.prepare('PRAGMA table_info(reservations)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE reservations ADD COLUMN ${name} ${definition}`);
+  await addColumnIfTableMissing('reservations', name, definition);
 }
 async function addRestaurantTableColumn(name, definition) {
-  if (!(await db.prepare('PRAGMA table_info(restaurant_tables)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE restaurant_tables ADD COLUMN ${name} ${definition}`);
+  await addColumnIfTableMissing('restaurant_tables', name, definition);
 }
 async function addProductColumn(name, definition) {
-  if (!(await db.prepare('PRAGMA table_info(products)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE products ADD COLUMN ${name} ${definition}`);
+  await addColumnIfTableMissing('products', name, definition);
 }
 async function addTableOrderItemColumn(name, definition) {
-  if (!(await db.prepare('PRAGMA table_info(table_order_items)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE table_order_items ADD COLUMN ${name} ${definition}`);
+  await addColumnIfTableMissing('table_order_items', name, definition);
 }
 async function addProductCategoryColumn(name, definition) {
-  if (!(await db.prepare('PRAGMA table_info(product_categories)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE product_categories ADD COLUMN ${name} ${definition}`);
+  await addColumnIfTableMissing('product_categories', name, definition);
 }
 
 
 async function addPartnerColumn(name, definition) {
-  if (!(await db.prepare('PRAGMA table_info(restaurant_partners)').all()).some(column => column.name === name)) {
-    await db.exec(`ALTER TABLE restaurant_partners ADD COLUMN ${name} ${definition}`);
-  }
+  await addColumnIfTableMissing('restaurant_partners', name, definition);
 }
 
 
@@ -584,7 +597,7 @@ async function seedDrinksAndInclusions(restaurantId) {
 }
 
 async function addProductMediaColumn(name, definition) {
-  if (!(await db.prepare('PRAGMA table_info(product_images)').all()).some(column => column.name === name)) await db.exec(`ALTER TABLE product_images ADD COLUMN ${name} ${definition}`);
+  await addColumnIfTableMissing('product_images', name, definition);
 }
 
 
@@ -6629,14 +6642,41 @@ async function initDatabase() {
   db = await createDatabase();
   await db.exec('PRAGMA foreign_keys = ON;');
 
+  let existingSchemaVersion = null;
   try {
     const meta = await db.prepare("SELECT value FROM app_schema_meta WHERE key='schema_version'").get();
-    if (meta?.value === CURRENT_SCHEMA_VERSION) {
-      return;
-    }
+    existingSchemaVersion = typeof meta?.value === 'string' ? meta.value : null;
   } catch {
     // Tabela app_schema_meta ainda não existe; prossegue com inicialização completa.
   }
+
+  if (existingSchemaVersion === CURRENT_SCHEMA_VERSION) {
+    return;
+  }
+
+  // Fast-path de migração incremental para evitar timeout no Turso (cold start)
+  if (existingSchemaVersion && existingSchemaVersion >= '2026-12-26-v1') {
+    if (existingSchemaVersion < '2026-12-26-v2') {
+      await initCustomerSchema(db);
+    }
+    if (existingSchemaVersion < '2026-12-27-v1') {
+      await ensureRatingsSchema(db);
+      await ensureActivityPointsSchema(db);
+    }
+    if (existingSchemaVersion < '2026-12-27-v3') {
+      await ensureReservationTransferSchema(db);
+      await ensurePartialPaymentsSchema(db);
+    }
+    await db.prepare(`
+      INSERT INTO app_schema_meta (key, value, updated_at)
+      VALUES ('schema_version', ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP
+    `).run(CURRENT_SCHEMA_VERSION);
+    return;
+  }
+
+  pragmaColsCache = new Map();
+  try {
 
   await db.exec(`
 CREATE TABLE IF NOT EXISTS restaurants (
@@ -7126,10 +7166,7 @@ await addIngredientColumn('purchase_price_pyg', 'REAL');
 await addIngredientColumn('restaurant_category_id', 'TEXT');
 
 const addColumnIfMissingOn = async (table, col, def) => {
-  const cols = await db.prepare(`PRAGMA table_info(${table})`).all();
-  if (cols.length && !cols.some(c => c.name === col)) {
-    await db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
-  }
+  await addColumnIfTableMissing(table, col, def);
 };
 await addColumnIfMissingOn('restaurant_pulse_settings', 'no_show_auto_release_enabled', 'INTEGER NOT NULL DEFAULT 1');
 await addColumnIfMissingOn('restaurant_pulse_settings', 'no_show_grace_confirmed_min', 'INTEGER NOT NULL DEFAULT 15');
@@ -7228,18 +7265,33 @@ if (unrankedProducts) {
     );
   }
 
-  const existingRestaurants = await db.prepare('SELECT id FROM restaurants').all();
-for (const r of existingRestaurants) {
-  await seedAmenitiesAndResources(r.id);
-  await seedDrinksAndInclusions(r.id);
-}
+  const restaurantsNeedingAmenitiesOrResources = await db.prepare(`
+    SELECT r.id FROM restaurants r
+    WHERE NOT EXISTS (SELECT 1 FROM restaurant_amenities a WHERE a.restaurant_id = r.id)
+       OR NOT EXISTS (SELECT 1 FROM special_resources s WHERE s.restaurant_id = r.id)
+  `).all();
+  for (const r of restaurantsNeedingAmenitiesOrResources) {
+    await seedAmenitiesAndResources(r.id);
+  }
+
+  const restaurantsNeedingDrinksOrInclusions = await db.prepare(`
+    SELECT r.id FROM restaurants r
+    WHERE NOT EXISTS (SELECT 1 FROM inclusion_items i WHERE i.restaurant_id = r.id)
+       OR NOT EXISTS (SELECT 1 FROM products p WHERE p.restaurant_id = r.id AND p.is_beverage = 1)
+  `).all();
+  for (const r of restaurantsNeedingDrinksOrInclusions) {
+    await seedDrinksAndInclusions(r.id);
+  }
 
   const casaAssuncao = await db.prepare('SELECT id FROM restaurants WHERE name=?').get('Casa Assunção');
   if (casaAssuncao) await importPizzaCatalogForRestaurant(casaAssuncao.id);
 
   try {
-    const allR = await db.prepare('SELECT id FROM restaurants').all();
-    for (const r of allR) await seedDefaultKdsStations(r.id);
+    const restaurantsNeedingKds = await db.prepare(`
+      SELECT r.id FROM restaurants r
+      WHERE NOT EXISTS (SELECT 1 FROM kds_stations k WHERE k.restaurant_id = r.id)
+    `).all();
+    for (const r of restaurantsNeedingKds) await seedDefaultKdsStations(r.id);
     const activeOrders = await db.prepare("SELECT id FROM table_orders WHERE status IN ('pending','preparing','ready')").all();
     for (const o of activeOrders) await dispatchKdsTasksForOrder(o.id);
   } catch (e) {
@@ -7319,6 +7371,9 @@ CREATE TABLE IF NOT EXISTS app_schema_meta (
     VALUES ('schema_version', ?, CURRENT_TIMESTAMP)
     ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP
   `).run(CURRENT_SCHEMA_VERSION);
+  } finally {
+    pragmaColsCache = null;
+  }
 }
 
 export default handleRequest;
