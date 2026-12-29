@@ -15,6 +15,8 @@ import {
   classifyMenuItems,
   decideKdsTaskAction,
   ensureDemoProductUnitCosts,
+  ensureUserBookingTables,
+  resolveDynamicReservationTime,
   runUserBookingJob,
   selectCustomerAccountsForBatch,
   splitCountAcrossRounds
@@ -904,4 +906,61 @@ test('user-booking faz 1 retry automático em timeout no /check-in e envia lat/l
   const vRow = await db.prepare("SELECT status, phase FROM user_booking_visits WHERE booking_type='full_visit' LIMIT 1").get();
   assert.notEqual(vRow.status, 'failed');
   assert.equal(vRow.phase, 'checked_in_round_1');
+});
+
+test('reteste agendado de 2026-12-28 às 22:00 roda uma única vez com horário dinâmico e booking_index >= 7', async () => {
+  assert.equal(resolveDynamicReservationTime('20:00', 22 * 60), '22:30');
+  assert.equal(resolveDynamicReservationTime('20:30', 19 * 60 + 30), '20:30');
+
+  const db = createAsyncSqliteAdapter();
+  await ensureBookingAgentUsersTable(db);
+  await ensureUserBookingTables(db);
+  await db.prepare(`
+    INSERT INTO booking_agent_users (id, run_date, slot_number, execution_id, user_id, customer_id, first_name, last_name, email, base_url, status)
+    VALUES (?, '2026-12-28', 1, 'seed', 'u-rerun', 'c-rerun', 'Paulo', 'Reteste', 'paulo.reteste@example.com', ?, 'ok')
+  `).run(randomUUID(), DEFAULT_USER_BOOKING_BASE_URL);
+
+  // Simula 6 visitas já concluídas hoje (2026-12-28)
+  for (let i = 1; i <= 6; i++) {
+    await db.prepare(`
+      INSERT INTO user_booking_visits (id, run_date, booking_index, booking_type, phase, status, user_email, restaurant_id, restaurant_slug, restaurant_name, state_json)
+      VALUES (?, '2026-12-28', ?, 'full_visit', 'completed', 'completed', ?, ?, ?, ?, '{}')
+    `).run(`old-v-${i}`, i, `old${i}@example.com`, `old-r-${i}`, `old-slug-${i}`, `Old Rest ${i}`);
+  }
+
+  const mock = createStatefulMockServer();
+  const at2200 = new Date('2026-12-29T01:00:00Z'); // 2026-12-28 22:00 America/Asuncion
+  const firstRun = await runUserBookingJob({
+    db,
+    now: at2200,
+    dateKey: '2026-12-28',
+    count: 1,
+    includeNoShow: false,
+    runProbes: false,
+    writeLocalPdf: false,
+    fetchFn: mock.fetchFn
+  });
+  assert.equal(firstRun.action, 'started');
+  assert.equal(firstRun.visits?.length, 1);
+  assert.equal(firstRun.visits[0].bookingIndex, 7);
+  assert.equal(firstRun.visits[0].reservationTime, '22:30');
+
+  const v7 = await db.prepare('SELECT id, state_json FROM user_booking_visits WHERE booking_index = 7').get();
+  assert.ok(v7);
+  assert.equal(JSON.parse(v7.state_json).rerunBatch, '2026-12-28-22h');
+
+  // Marca visita #7 como concluída e confirma que às 22:15 NÃO dispara novamente
+  await db.prepare("UPDATE user_booking_visits SET status='completed', phase='completed' WHERE id=?").run(v7.id);
+  const secondRun = await runUserBookingJob({
+    db,
+    now: new Date('2026-12-29T01:15:00Z'), // 2026-12-28 22:15 America/Asuncion
+    dateKey: '2026-12-28',
+    count: 1,
+    includeNoShow: false,
+    runProbes: false,
+    writeLocalPdf: false,
+    fetchFn: mock.fetchFn
+  });
+  assert.equal(secondRun.action, 'skipped');
+  assert.equal(secondRun.reason, 'already_ran_today');
 });

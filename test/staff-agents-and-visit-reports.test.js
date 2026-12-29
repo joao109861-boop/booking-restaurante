@@ -732,3 +732,209 @@ test('buildVisitDiagnosticReport não vaza table_session do dia anterior quando 
   assert.equal(stage2.checkOutAt, null, 'Visita sem check-in não deve herdar checkOutAt do dia anterior');
   assert.equal(stage2.cleaningMin, null, 'Visita sem check-in não deve herdar cleaningMin do dia anterior');
 });
+
+test('Item 1: Garçom Exclusivo somado no total esperado da Etapa 4 (sem falso positivo e mantendo alerta em divergência real)', async () => {
+  const uid = randomUUID().slice(0, 8);
+  const mem = new DatabaseSync(':memory:');
+  mem.exec(`
+    CREATE TABLE restaurants (id TEXT PRIMARY KEY, name TEXT, slug TEXT, currency_code TEXT, timezone TEXT);
+    CREATE TABLE reservations (
+      id TEXT PRIMARY KEY, restaurant_id TEXT, customer_name TEXT, customer_email TEXT,
+      status TEXT, reservation_date TEXT, reservation_time TEXT, adults_count INTEGER,
+      deposit_status TEXT, deposit_amount REAL,
+      dedicated_waiter_requested INTEGER DEFAULT 0, dedicated_waiter_price REAL DEFAULT 0
+    );
+    CREATE TABLE table_orders (
+      id TEXT PRIMARY KEY, restaurant_id TEXT, reservation_id TEXT, origin TEXT, status TEXT,
+      estimated_prep_time_min INTEGER, created_at TEXT, kitchen_started_at TEXT, kitchen_ready_at TEXT,
+      delivered_at TEXT, delivered_by TEXT
+    );
+    CREATE TABLE table_order_items (
+      id TEXT PRIMARY KEY, order_id TEXT, product_id TEXT, quantity INTEGER, unit_price REAL, status TEXT
+    );
+    CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT, preparation_time_target_min INTEGER);
+    CREATE TABLE table_payments (
+      id TEXT PRIMARY KEY, restaurant_id TEXT, reservation_id TEXT, total_amount REAL, tip_amount REAL, payers_count INTEGER, created_at TEXT
+    );
+    CREATE TABLE waiter_calls (
+      id TEXT PRIMARY KEY, restaurant_id TEXT, table_id TEXT, reservation_id TEXT, status TEXT,
+      created_at TEXT, on_the_way_at TEXT, attended_at TEXT, waiter_name TEXT
+    );
+    CREATE TABLE analytics_events (id TEXT PRIMARY KEY, restaurant_id TEXT, occurred_at TEXT);
+    CREATE TABLE sales_financial_snapshots (id TEXT PRIMARY KEY, restaurant_id TEXT, operational_date TEXT, gross_amount REAL, cmv_amount REAL);
+  `);
+
+  mem.prepare("INSERT INTO restaurants VALUES (?, 'Brasa Pinheiro', 'brasa-demo-06', 'BRL', 'America/Sao_Paulo')").run(`r-${uid}`);
+  mem.prepare("INSERT INTO reservations VALUES (?, ?, 'Henrique Dias', 'h@example.com', 'completed', '2026-12-28', '20:30', 2, 'paid', 7, 1, 150)").run(`res-${uid}`, `r-${uid}`);
+  mem.prepare("INSERT INTO products VALUES (?, 'Prato Teste', 20)").run(`p-${uid}`);
+  mem.prepare("INSERT INTO table_orders VALUES (?, ?, ?, 'tablet', 'delivered', 20, '2026-12-28T22:45:00.000Z', '2026-12-28T22:50:00.000Z', '2026-12-28T23:00:00.000Z', '2026-12-28T23:02:00.000Z', 'Mariana')").run(`o-${uid}`, `r-${uid}`, `res-${uid}`);
+  mem.prepare("INSERT INTO table_order_items VALUES (?, ?, ?, 1, 174, 'delivered')").run(`oi-${uid}`, `o-${uid}`, `p-${uid}`);
+  mem.prepare("INSERT INTO table_payments VALUES (?, ?, ?, 324, 32, 1, '2026-12-29T00:15:00.000Z')").run(`pay-${uid}`, `r-${uid}`, `res-${uid}`);
+  mem.prepare("INSERT INTO waiter_calls VALUES (?, ?, ?, ?, 'attended', '2026-12-28T23:00:00.000Z', '2026-12-28T23:02:00.000Z', '2026-12-28T23:05:00.000Z', 'Mariana')").run(`wc-${uid}`, `r-${uid}`, `t-${uid}`, `res-${uid}`);
+  mem.prepare("INSERT INTO analytics_events VALUES (?, ?, '2026-12-28T22:30:00.000Z')").run(`ev-${uid}`, `r-${uid}`);
+  mem.prepare("INSERT INTO sales_financial_snapshots VALUES (?, ?, '2026-12-28', 324, 90)").run(`sn-${uid}`, `r-${uid}`);
+
+  const memAdapter = {
+    async exec(sql) { mem.exec(sql); },
+    prepare(sql) {
+      const stmt = mem.prepare(sql);
+      return {
+        async get(...args) { return stmt.get(...args); },
+        async all(...args) { return stmt.all(...args); },
+        async run(...args) { const r = stmt.run(...args); return { changes: Number(r.changes || 0) }; }
+      };
+    }
+  };
+
+  // Caso A: itens (174) + Garçom Exclusivo (150) = 324 == checkoutSummary (324) -> OK
+  const reportOk = await buildVisitDiagnosticReport(memAdapter, {
+    dateKey: '2026-12-28',
+    visit: {
+      id: `v-ok-${uid}`,
+      restaurant_id: `r-${uid}`,
+      restaurant_slug: 'brasa-demo-06',
+      restaurant_name: 'Brasa Pinheiro',
+      reservation_id: `res-${uid}`,
+      table_id: `t-${uid}`,
+      table_code: 'Mesa 01',
+      booking_index: 5,
+      status: 'completed',
+      phase: 'completed',
+      started_at: '2026-12-28T22:30:00.000Z',
+      completed_at: '2026-12-29T00:15:00.000Z',
+      state_json: JSON.stringify({
+        depositAmount: 7,
+        waiterName: 'Mariana',
+        checkoutSummary: { total_amount: 324, deposit_paid_amount: 7, currency_code: 'BRL' }
+      })
+    }
+  });
+  assert.equal(reportOk.findings.some(f => f.code === 'bill_items_divergence'), false);
+  assert.equal(reportOk.overallSeverity, 'OK');
+  assert.equal(reportOk.stages.stage4.dedicatedWaiterFee, 150);
+  assert.equal(reportOk.stages.stage4.expectedBillTotal, 324);
+  assert.ok(reportOk.stages.stage1.items.some(i => i.label === 'Garçom Exclusivo' && i.value.includes('150')));
+
+  const pdfBuf = await renderVisitReportPdfBuffer(reportOk);
+  assert.equal(pdfBuf.subarray(0, 5).toString('utf8'), '%PDF-');
+
+  // Caso B: divergência real (174 + 150 = 324 vs summary 380) -> CRITICO
+  const reportDiv = await buildVisitDiagnosticReport(memAdapter, {
+    dateKey: '2026-12-28',
+    visit: {
+      id: `v-div-${uid}`,
+      restaurant_id: `r-${uid}`,
+      restaurant_slug: 'brasa-demo-06',
+      restaurant_name: 'Brasa Pinheiro',
+      reservation_id: `res-${uid}`,
+      table_id: `t-${uid}`,
+      table_code: 'Mesa 01',
+      booking_index: 5,
+      status: 'completed',
+      phase: 'completed',
+      started_at: '2026-12-28T22:30:00.000Z',
+      completed_at: '2026-12-29T00:15:00.000Z',
+      state_json: JSON.stringify({
+        depositAmount: 7,
+        waiterName: 'Mariana',
+        checkoutSummary: { total_amount: 380, deposit_paid_amount: 7, currency_code: 'BRL' }
+      })
+    }
+  });
+  const divFinding = reportDiv.findings.find(f => f.code === 'bill_items_divergence');
+  assert.ok(divFinding, 'Divergência real deve gerar bill_items_divergence');
+  assert.equal(divFinding.severity, 'CRITICO');
+  assert.ok(divFinding.detail.includes('174') && divFinding.detail.includes('150') && divFinding.detail.includes('324'));
+});
+
+test('Etapa 3 lista pontos de calibração FIFO-10 (calibrado, outlier descartado e excluído por aviso de bar) e recomenda revisão de carga sem pedir calibração manual', async () => {
+  const uid = randomUUID().slice(0, 8);
+  const mem = new DatabaseSync(':memory:');
+  mem.exec(`
+    CREATE TABLE restaurants (id TEXT PRIMARY KEY, name TEXT, slug TEXT, currency_code TEXT, timezone TEXT);
+    CREATE TABLE reservations (id TEXT PRIMARY KEY, restaurant_id TEXT, customer_name TEXT, customer_email TEXT, status TEXT, reservation_date TEXT, reservation_time TEXT, adults_count INTEGER, deposit_status TEXT, deposit_amount REAL);
+    CREATE TABLE products (
+      id TEXT PRIMARY KEY, name TEXT, preparation_time_target_min INTEGER,
+      prep_time_initial_min REAL, prep_time_calibrated_min REAL, prep_time_samples_count INTEGER
+    );
+    CREATE TABLE table_orders (
+      id TEXT PRIMARY KEY, restaurant_id TEXT, reservation_id TEXT, origin TEXT, status TEXT,
+      estimated_prep_time_min INTEGER, created_at TEXT, kitchen_started_at TEXT, kitchen_ready_at TEXT,
+      delivered_at TEXT, delivered_by TEXT
+    );
+    CREATE TABLE table_order_items (
+      id TEXT PRIMARY KEY, order_id TEXT, product_id TEXT, quantity INTEGER, unit_price REAL, status TEXT
+    );
+    CREATE TABLE product_prep_time_samples (
+      id TEXT PRIMARY KEY, restaurant_id TEXT, product_id TEXT, order_id TEXT, order_item_id TEXT,
+      elapsed_min REAL, measured_from TEXT, is_outlier INTEGER, rejection_reason TEXT, created_at TEXT
+    );
+    CREATE TABLE kds_bar_notices (
+      id TEXT PRIMARY KEY, restaurant_id TEXT, order_id TEXT, order_item_id TEXT,
+      notice_type TEXT, reason_label TEXT, status TEXT, resolved_by TEXT, created_at TEXT
+    );
+  `);
+
+  mem.prepare("INSERT INTO restaurants VALUES (?, 'Bistro Oliva', 'oliva-demo', 'BRL', 'America/Sao_Paulo')").run(`r-${uid}`);
+  mem.prepare("INSERT INTO reservations VALUES (?, ?, 'Cliente Teste', 'c@example.com', 'completed', '2026-12-28', '20:00', 2, 'paid', 20)").run(`res-${uid}`, `r-${uid}`);
+  mem.prepare("INSERT INTO products VALUES (?, 'Costelinha Laqueada', 26, 22, 26.5, 2)").run(`p1-${uid}`);
+  mem.prepare("INSERT INTO products VALUES (?, 'Fanta Laranja (350ml)', 5, 5, 5, 1)").run(`p2-${uid}`);
+  mem.prepare("INSERT INTO products VALUES (?, 'Ginger Ale Artesanal (350ml)', 5, 5, 5, 0)").run(`p3-${uid}`);
+
+  mem.prepare("INSERT INTO table_orders VALUES (?, ?, ?, 'tablet', 'delivered', 20, '2026-12-28T22:00:00.000Z', '2026-12-28T22:02:00.000Z', '2026-12-28T22:46:54.000Z', '2026-12-28T22:48:00.000Z', 'Garçom')").run(`o-${uid}`, `r-${uid}`, `res-${uid}`);
+  mem.prepare("INSERT INTO table_order_items VALUES (?, ?, ?, 1, 80, 'delivered')").run(`oi1-${uid}`, `o-${uid}`, `p1-${uid}`);
+  mem.prepare("INSERT INTO table_order_items VALUES (?, ?, ?, 1, 10, 'delivered')").run(`oi2-${uid}`, `o-${uid}`, `p2-${uid}`);
+  mem.prepare("INSERT INTO table_order_items VALUES (?, ?, ?, 2, 12, 'delivered')").run(`oi3-${uid}`, `o-${uid}`, `p3-${uid}`);
+
+  mem.prepare("INSERT INTO product_prep_time_samples VALUES (?, ?, ?, ?, ?, 28.5, 'started_at', 0, NULL, '2026-12-28T22:30:00.000Z')").run(`s1-${uid}`, `r-${uid}`, `p1-${uid}`, `o-${uid}`, `oi1-${uid}`);
+  mem.prepare("INSERT INTO product_prep_time_samples VALUES (?, ?, ?, ?, ?, 44.9, 'started_at', 1, 'outlier: |44.9 - 5| > 5', '2026-12-28T22:47:00.000Z')").run(`s2-${uid}`, `r-${uid}`, `p2-${uid}`, `o-${uid}`, `oi2-${uid}`);
+  mem.prepare("INSERT INTO kds_bar_notices VALUES (?, ?, ?, ?, 'chilling', 'Resfriando / Gelando', 'resolved', 'Garçom', '2026-12-28T22:05:00.000Z')").run(`bn-${uid}`, `r-${uid}`, `o-${uid}`, `oi3-${uid}`);
+
+  const memAdapter = {
+    async exec(sql) { mem.exec(sql); },
+    prepare(sql) {
+      const stmt = mem.prepare(sql);
+      return {
+        async get(...args) { return stmt.get(...args); },
+        async all(...args) { return stmt.all(...args); },
+        async run(...args) { const r = stmt.run(...args); return { changes: Number(r.changes || 0) }; }
+      };
+    }
+  };
+
+  const report = await buildVisitDiagnosticReport(memAdapter, {
+    dateKey: '2026-12-28',
+    visit: {
+      id: `v-cal-${uid}`,
+      restaurant_id: `r-${uid}`,
+      restaurant_slug: 'oliva-demo',
+      restaurant_name: 'Bistro Oliva',
+      reservation_id: `res-${uid}`,
+      table_id: `t-${uid}`,
+      table_code: 'Mesa 01',
+      booking_index: 1,
+      status: 'completed',
+      phase: 'completed',
+      started_at: '2026-12-28T22:00:00.000Z',
+      completed_at: '2026-12-28T23:00:00.000Z',
+      state_json: JSON.stringify({ depositAmount: 20, waiterName: 'Garçom' })
+    }
+  });
+
+  const cals = report.stages?.stage3?.prepTimeCalibrations || [];
+  assert.equal(cals.length, 3, 'Deve listar calibrado, outlier descartado e excluído por aviso de bar');
+  assert.ok(cals.some(c => c.outcome === 'calibrated' && c.productName === 'Costelinha Laqueada'));
+  assert.ok(cals.some(c => c.outcome === 'outlier_rejected' && c.productName === 'Fanta Laranja (350ml)' && c.elapsedMin === 44.9));
+  assert.ok(cals.some(c => c.outcome === 'bar_notice_excluded' && c.productName === 'Ginger Ale Artesanal (350ml)'));
+
+  const lateRec = report.recommendations.find(r => r.stage === 'Etapa 3' && r.action.includes('FIFO-10'));
+  assert.ok(lateRec, 'Recomendação de atraso deve citar calibração automática FIFO-10');
+  assert.equal(
+    report.recommendations.some(r => r.action.includes('Calibrar tempo alvo do prato')),
+    false,
+    'Não deve mais recomendar calibração manual do tempo alvo'
+  );
+
+  const pdfBuf = await renderVisitReportPdfBuffer(report);
+  assert.equal(pdfBuf.subarray(0, 5).toString('utf8'), '%PDF-');
+});
