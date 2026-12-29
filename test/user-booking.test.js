@@ -500,6 +500,7 @@ test('ciclo completo de 1h30 (5 reservas simultâneas + rodízio + no-show + kds
     db,
     now: t0,
     executionId: 'exec-tick-0',
+    demoOnly: false,
     writeLocalPdf: false,
     fetchFn: mock.fetchFn
   });
@@ -692,6 +693,7 @@ test('BI: ensureDemoProductUnitCosts, atribuição/turno de garçom, limpeza de 
     count: 1,
     includeNoShow: false,
     runProbes: false,
+    demoOnly: false,
     writeLocalPdf: false,
     fetchFn: async (url, init) => {
       if (new URL(url).pathname === '/api/public/restaurants') {
@@ -791,6 +793,7 @@ test('detecta falha de no-show quando servidor não libera a reserva após 45 mi
     count: 1,
     runProbes: false,
     includeNoShow: true,
+    demoOnly: false,
     writeLocalPdf: false,
     fetchFn: mock.fetchFn
   });
@@ -884,6 +887,7 @@ test('user-booking faz 1 retry automático em timeout no /check-in e envia lat/l
     count: 1,
     runProbes: false,
     includeNoShow: false,
+    demoOnly: false,
     writeLocalPdf: false,
     fetchFn: wrappedFetch
   });
@@ -937,6 +941,7 @@ test('reteste agendado de 2026-12-28 às 22:00 roda uma única vez com horário 
     count: 1,
     includeNoShow: false,
     runProbes: false,
+    demoOnly: false,
     writeLocalPdf: false,
     fetchFn: mock.fetchFn
   });
@@ -963,4 +968,68 @@ test('reteste agendado de 2026-12-28 às 22:00 roda uma única vez com horário 
   });
   assert.equal(secondRun.action, 'skipped');
   assert.equal(secondRun.reason, 'already_ran_today');
+});
+
+test('demoOnly=true ignora restaurantes reais e seleciona apenas restaurantes demo (-demo-)', async () => {
+  const db = createAsyncSqliteAdapter();
+  await ensureBookingAgentUsersTable(db);
+  await db.prepare(`
+    INSERT INTO booking_agent_users (id, run_date, slot_number, execution_id, user_id, customer_id, first_name, last_name, email, base_url, status)
+    VALUES (?, '2026-12-28', 1, 'seed', 'u-demo', 'c-demo', 'Clara', 'Demo', 'clara.demo@example.com', ?, 'ok')
+  `).run(randomUUID(), DEFAULT_USER_BOOKING_BASE_URL);
+
+  const mock = createStatefulMockServer();
+  const wrappedFetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/api/public/restaurants') && (init.method || 'GET') === 'GET') {
+      return makeJsonResponse(200, {
+        restaurants: [
+          { id: 'real-1', slug: 'restaurante-real-sp', name: 'Restaurante Real SP', city: 'São Paulo', country_code: 'BR', currency_code: 'BRL' },
+          { id: 'r1', slug: 'casa-parrilla-demo-01', name: 'Casa Parrilla Demo', city: 'Assunção', country_code: 'PY', currency_code: 'PYG' }
+        ]
+      });
+    }
+    if (u.includes('/casa-parrilla-demo-01')) {
+      return mock.fetchFn(u.replace('/casa-parrilla-demo-01', '/casa-parrilla'), init);
+    }
+    return mock.fetchFn(url, init);
+  };
+
+  const t0 = new Date('2026-12-28T22:30:00Z');
+  const res = await runUserBookingJob({
+    db,
+    now: t0,
+    count: 1,
+    includeNoShow: false,
+    runProbes: false,
+    writeLocalPdf: false,
+    fetchFn: wrappedFetch
+  });
+  assert.equal(res.action, 'started');
+  assert.equal(res.visits.length, 1);
+  assert.equal(res.visits[0].restaurantSlug, 'casa-parrilla-demo-01');
+});
+
+test('demoOnly=true retorna idle sem tocar em restaurante real quando só existem restaurantes reais', async () => {
+  const db = createAsyncSqliteAdapter();
+  const t0 = new Date('2026-12-28T22:30:00Z');
+  const res = await runUserBookingJob({
+    db,
+    now: t0,
+    count: 1,
+    includeNoShow: false,
+    runProbes: false,
+    writeLocalPdf: false,
+    fetchFn: async (url) => {
+      if (String(url).endsWith('/principal.html')) return new Response('<html></html>', { status: 200 });
+      if (String(url).endsWith('/api/public/restaurants')) {
+        return makeJsonResponse(200, {
+          restaurants: [{ id: 'real-1', slug: 'restaurante-real-sp', name: 'Real SP' }]
+        });
+      }
+      throw new Error(`Não deveria chamar ${url}`);
+    }
+  });
+  assert.equal(res.action, 'idle');
+  assert.equal(res.reason, 'no_demo_restaurants_available');
 });
