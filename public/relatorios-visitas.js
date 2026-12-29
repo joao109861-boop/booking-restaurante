@@ -138,6 +138,96 @@ function renderReports(reports) {
   }
 }
 
+async function saveAgentControl(patch) {
+  try {
+    const res = await fetch('/api/admin/agents/control', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify(patch)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Erro HTTP ${res.status}`);
+    renderAgentControl(data.control);
+    showNotice('Controle dos agentes atualizado.');
+  } catch (err) {
+    showNotice(`Falha ao atualizar controle dos agentes: ${err.message}`, true);
+  }
+}
+
+function renderAgentControl(control) {
+  if (!control) return;
+  const pill = $('vrAcStatusPill');
+  const envBanner = $('vrAcEnvBanner');
+  const grid = $('vrAcAgentsGrid');
+  const mode = control.effective_global_mode || control.global_mode || 'active';
+  const modeLabels = {
+    active: 'Ativo (Simulação)',
+    drain: 'Drenando (Sem novos lotes)',
+    stopped: 'Parado'
+  };
+
+  if (pill) {
+    pill.className = `vr-ac-status-pill mode-${mode}`;
+    pill.textContent = modeLabels[mode] || mode;
+  }
+
+  if (envBanner) {
+    const globalEnvOff = Boolean(control.env_override?.global_disabled);
+    if (globalEnvOff) {
+      envBanner.hidden = false;
+      envBanner.textContent = 'Override ativo na Vercel: AGENTS_ENABLED=false está bloqueando todos os agentes independentemente dos botões abaixo.';
+    } else {
+      envBanner.hidden = true;
+      envBanner.textContent = '';
+    }
+  }
+
+  document.querySelectorAll('.vr-ac-mode-btn').forEach(btn => {
+    btn.classList.toggle('is-active', btn.dataset.globalMode === control.global_mode);
+  });
+
+  if (grid) {
+    const meta = Array.isArray(control.meta) ? control.meta : [];
+    const agents = control.agents || {};
+    const agentsDisabled = control.env_override?.agents_disabled || {};
+    grid.innerHTML = '';
+    for (const item of meta) {
+      const enabled = agents[item.key] !== false;
+      const envOff = Boolean(agentsDisabled[item.key]);
+      const card = document.createElement('div');
+      card.className = 'vr-ac-item';
+      card.innerHTML = `
+        <div class="vr-ac-item-text">
+          <strong>${escapeHtml(item.label)}</strong>
+          <small>${escapeHtml(item.shortName)}${envOff ? ' · bloqueado por env' : ''}</small>
+        </div>
+        <label class="vr-ac-toggle">
+          <input type="checkbox" ${enabled ? 'checked' : ''} ${envOff ? 'disabled' : ''} data-agent-key="${escapeHtml(item.key)}">
+          <span>${enabled && !envOff ? 'Ligado' : 'Pausado'}</span>
+        </label>
+      `;
+      card.querySelector('input')?.addEventListener('change', (ev) => {
+        saveAgentControl({ agents: { [item.key]: ev.currentTarget.checked } });
+      });
+      grid.appendChild(card);
+    }
+  }
+}
+
+async function loadAgentControl() {
+  try {
+    const res = await fetch('/api/admin/agents/control', { credentials: 'same-origin' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Erro HTTP ${res.status}`);
+    renderAgentControl(data.control);
+  } catch (err) {
+    const pill = $('vrAcStatusPill');
+    if (pill) pill.textContent = 'Indisponível';
+    console.warn('[agent-control]', err.message);
+  }
+}
+
 async function loadReports() {
   const list = $('vrReportsList');
   if (list) list.innerHTML = '<div class="vr-empty">Carregando relatórios de visitas...</div>';
@@ -157,8 +247,18 @@ let initialized = false;
 function startWorkspace() {
   if (!initialized) {
     initialized = true;
-    $('vrRefreshBtn')?.addEventListener('click', loadReports);
+    $('vrRefreshBtn')?.addEventListener('click', () => {
+      loadAgentControl();
+      loadReports();
+    });
+    document.querySelectorAll('.vr-ac-mode-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextMode = btn.dataset.globalMode;
+        if (nextMode) saveAgentControl({ global_mode: nextMode });
+      });
+    });
   }
+  loadAgentControl();
   loadReports();
 }
 

@@ -35,6 +35,24 @@
       </div>
     </section>
 
+    <section class="vr-agent-control" id="vrAgentControl" aria-label="Controle dos Agentes Autônomos">
+      <div class="vr-ac-head">
+        <div>
+          <p class="eyebrow">SIMULAÇÃO vs. PRODUÇÃO REAL</p>
+          <h2>Controle dos Agentes Autônomos</h2>
+          <p class="help">Agentes operam somente em restaurantes demo (<code>-demo-</code>); pausar ou remover os agentes <strong>não afeta nenhuma funcionalidade real</strong> do sistema.</p>
+        </div>
+        <span class="vr-ac-status-pill" id="vrAcStatusPill">Carregando...</span>
+      </div>
+      <div id="vrAcEnvBanner" class="vr-ac-env-banner" hidden></div>
+      <div class="vr-ac-modes" role="group" aria-label="Modo global dos agentes">
+        <button type="button" class="vr-ac-mode-btn" data-global-mode="active">▶ Ativo (Simulação)</button>
+        <button type="button" class="vr-ac-mode-btn" data-global-mode="drain">⏳ Drenar (Pausar novos e concluir abertos)</button>
+        <button type="button" class="vr-ac-mode-btn" data-global-mode="stopped">⏹ Parar Imediatamente</button>
+      </div>
+      <div class="vr-ac-agents" id="vrAcAgentsGrid"></div>
+    </section>
+
     <section class="vr-list" id="vrReportsList" aria-live="polite">
       <div class="vr-empty">Carregando relatórios de visitas...</div>
     </section>
