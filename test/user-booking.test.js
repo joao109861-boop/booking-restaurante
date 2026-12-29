@@ -952,7 +952,9 @@ test('reteste agendado de 2026-12-28 às 22:00 roda uma única vez com horário 
 
   const v7 = await db.prepare('SELECT id, state_json FROM user_booking_visits WHERE booking_index = 7').get();
   assert.ok(v7);
-  assert.equal(JSON.parse(v7.state_json).rerunBatch, '2026-12-28-22h');
+  const v7State = JSON.parse(v7.state_json);
+  assert.equal(v7State.rerunBatch, '2026-12-28-22h');
+  assert.ok(Boolean(v7State.authToken), 'launchFullVisit deve persistir authToken no state_json');
 
   // Marca visita #7 como concluída e confirma que às 22:15 NÃO dispara novamente
   await db.prepare("UPDATE user_booking_visits SET status='completed', phase='completed' WHERE id=?").run(v7.id);

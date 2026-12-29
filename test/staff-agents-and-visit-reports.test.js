@@ -938,3 +938,82 @@ test('Etapa 3 lista pontos de calibração FIFO-10 (calibrado, outlier descartad
   const pdfBuf = await renderVisitReportPdfBuffer(report);
   assert.equal(pdfBuf.subarray(0, 5).toString('utf8'), '%PDF-');
 });
+
+test('Prioridade 3: kdsQueueMin padrão é 25 min e pedidos retidos por aviso de bar (chilling/restocking) não disparam kds_queue_delay', async () => {
+  const uid = randomUUID().slice(0, 8);
+  const mem = new DatabaseSync(':memory:');
+  mem.exec(`
+    CREATE TABLE restaurants (id TEXT PRIMARY KEY, name TEXT, slug TEXT, currency_code TEXT, timezone TEXT);
+    CREATE TABLE reservations (id TEXT PRIMARY KEY, restaurant_id TEXT, customer_name TEXT, customer_email TEXT, status TEXT, reservation_date TEXT, reservation_time TEXT, adults_count INTEGER, deposit_status TEXT, deposit_amount REAL);
+    CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT, preparation_time_target_min INTEGER);
+    CREATE TABLE table_orders (
+      id TEXT PRIMARY KEY, restaurant_id TEXT, reservation_id TEXT, origin TEXT, status TEXT,
+      estimated_prep_time_min INTEGER, created_at TEXT, kitchen_started_at TEXT, kitchen_ready_at TEXT,
+      delivered_at TEXT, delivered_by TEXT
+    );
+    CREATE TABLE table_order_items (
+      id TEXT PRIMARY KEY, order_id TEXT, product_id TEXT, quantity INTEGER, unit_price REAL, status TEXT
+    );
+    CREATE TABLE kds_bar_notices (
+      id TEXT PRIMARY KEY, restaurant_id TEXT, order_id TEXT, order_item_id TEXT,
+      notice_type TEXT, reason_label TEXT, status TEXT, resolved_by TEXT, created_at TEXT
+    );
+  `);
+
+  mem.prepare("INSERT INTO restaurants VALUES (?, 'Brasa Pinheiro', 'brasa-demo-06', 'BRL', 'America/Sao_Paulo')").run(`r-${uid}`);
+  mem.prepare("INSERT INTO reservations VALUES (?, ?, 'Cliente Teste', 'c@example.com', 'completed', '2026-12-28', '20:30', 2, 'paid', 10)").run(`res-${uid}`, `r-${uid}`);
+  mem.prepare("INSERT INTO products VALUES (?, 'Água Saborizada', 5)").run(`p1-${uid}`);
+  mem.prepare("INSERT INTO products VALUES (?, 'Provoleta na Chapa', 20)").run(`p2-${uid}`);
+  mem.prepare("INSERT INTO products VALUES (?, 'Bife de Chorizo', 20)").run(`p3-${uid}`);
+
+  // Caso A: 39.2 min na fila com aviso de bar chilling -> NÃO gera kds_queue_delay
+  mem.prepare("INSERT INTO table_orders VALUES (?, ?, ?, 'tablet', 'delivered', 20, '2026-12-28T22:00:00.000Z', '2026-12-28T22:39:12.000Z', '2026-12-28T22:45:00.000Z', '2026-12-28T22:46:00.000Z', 'Garçom')").run(`oA-${uid}`, `r-${uid}`, `res-${uid}`);
+  mem.prepare("INSERT INTO table_order_items VALUES (?, ?, ?, 1, 12, 'delivered')").run(`oiA-${uid}`, `oA-${uid}`, `p1-${uid}`);
+  mem.prepare("INSERT INTO kds_bar_notices VALUES (?, ?, ?, ?, 'chilling', 'Resfriando / Gelando', 'resolved', 'Garçom', '2026-12-28T22:05:00.000Z')").run(`bnA-${uid}`, `r-${uid}`, `oA-${uid}`, `oiA-${uid}`);
+
+  // Caso B: 24.2 min na fila sem aviso de bar (<= 25 min) -> NÃO gera kds_queue_delay
+  mem.prepare("INSERT INTO table_orders VALUES (?, ?, ?, 'tablet', 'delivered', 20, '2026-12-28T22:00:00.000Z', '2026-12-28T22:24:12.000Z', '2026-12-28T22:40:00.000Z', '2026-12-28T22:41:00.000Z', 'Garçom')").run(`oB-${uid}`, `r-${uid}`, `res-${uid}`);
+  mem.prepare("INSERT INTO table_order_items VALUES (?, ?, ?, 1, 45, 'delivered')").run(`oiB-${uid}`, `oB-${uid}`, `p2-${uid}`);
+
+  // Caso C: 31.0 min na fila sem aviso de bar (> 25 min) -> GERA [ALERTA] kds_queue_delay (SLA: 25 min)
+  mem.prepare("INSERT INTO table_orders VALUES (?, ?, ?, 'tablet', 'delivered', 20, '2026-12-28T22:00:00.000Z', '2026-12-28T22:31:00.000Z', '2026-12-28T22:46:00.000Z', '2026-12-28T22:47:00.000Z', 'Garçom')").run(`oC-${uid}`, `r-${uid}`, `res-${uid}`);
+  mem.prepare("INSERT INTO table_order_items VALUES (?, ?, ?, 1, 95, 'delivered')").run(`oiC-${uid}`, `oC-${uid}`, `p3-${uid}`);
+
+  const memAdapter = {
+    async exec(sql) { mem.exec(sql); },
+    prepare(sql) {
+      const stmt = mem.prepare(sql);
+      return {
+        async get(...args) { return stmt.get(...args); },
+        async all(...args) { return stmt.all(...args); },
+        async run(...args) { const r = stmt.run(...args); return { changes: Number(r.changes || 0) }; }
+      };
+    }
+  };
+
+  const report = await buildVisitDiagnosticReport(memAdapter, {
+    dateKey: '2026-12-28',
+    visit: {
+      id: `v-kds-sla-${uid}`,
+      restaurant_id: `r-${uid}`,
+      restaurant_slug: 'brasa-demo-06',
+      restaurant_name: 'Brasa Pinheiro',
+      reservation_id: `res-${uid}`,
+      table_id: `t-${uid}`,
+      table_code: 'Mesa 01',
+      booking_index: 1,
+      status: 'completed',
+      phase: 'completed',
+      started_at: '2026-12-28T22:00:00.000Z',
+      completed_at: '2026-12-28T23:00:00.000Z',
+      state_json: JSON.stringify({ depositAmount: 10, waiterName: 'Garçom' })
+    }
+  });
+
+  assert.equal(report.slas.kdsQueueMin, 25);
+  const queueFindings = report.findings.filter(f => f.code === 'kds_queue_delay');
+  assert.equal(queueFindings.length, 1, 'Somente Caso C (31 min sem aviso de bar) deve disparar kds_queue_delay');
+  assert.equal(queueFindings[0].severity, 'ALERTA');
+  assert.ok(queueFindings[0].detail.includes(`oC-${uid}`.slice(0, 8)));
+  assert.ok(queueFindings[0].detail.includes('(SLA: 25 min)'));
+});
