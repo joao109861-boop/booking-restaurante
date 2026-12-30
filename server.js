@@ -1982,10 +1982,11 @@ async function computeTableCheckoutSummary(dbInstance, table, { includeDemoFallb
         })
       : Promise.resolve(null),
     dbInstance.prepare(`
-      SELECT id FROM table_sessions
+      SELECT id, reservation_id FROM table_sessions
       WHERE restaurant_id=? AND table_id=? AND status IN ('open','bill_requested')
+        AND (? IS NULL OR reservation_id IS NULL OR reservation_id=?)
       ORDER BY occupied_at DESC LIMIT 1
-    `).get(table.restaurant_id, table.id)
+    `).get(table.restaurant_id, table.id, table.current_reservation_id || null, table.current_reservation_id || null)
   ]);
 
   const hasActiveTableContext = Boolean(
@@ -5127,26 +5128,32 @@ async function generateUniqueRestaurantSlug(name) {
         args: [checkoutReservationId]
       });
     }
-    if (activeSess?.id && checkoutReservationId) {
+    // Marca como pagos apenas os pedidos efetivamente cobrados nesta conta (mesmos do checkout-summary).
+    const billedOrderIds = (summary.orders || []).map(o => o.id).filter(Boolean);
+    if (billedOrderIds.length > 0) {
+      const phBilled = billedOrderIds.map(() => '?').join(',');
       closeBatch.push({
-        sql: "UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE restaurant_id=? AND (table_session_id=? OR reservation_id=? OR table_id=?) AND paid_at IS NULL",
-        args: [paymentId, table.restaurant_id, activeSess.id, checkoutReservationId, table.id]
+        sql: `UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE id IN (${phBilled}) AND paid_at IS NULL`,
+        args: [paymentId, ...billedOrderIds]
       });
-    } else if (activeSess?.id) {
       closeBatch.push({
-        sql: "UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE restaurant_id=? AND (table_session_id=? OR table_id=?) AND paid_at IS NULL",
-        args: [paymentId, table.restaurant_id, activeSess.id, table.id]
+        sql: `UPDATE table_orders SET status='delivered' WHERE id IN (${phBilled}) AND status IN ('pending','preparing','ready')`,
+        args: [...billedOrderIds]
       });
+    } else if (activeSess?.id || checkoutReservationId) {
+      // nada a marcar: conta sem pedidos ativos deste atendimento
     } else {
       closeBatch.push({
         sql: "UPDATE table_orders SET paid_at=COALESCE(paid_at, CURRENT_TIMESTAMP), payment_id=COALESCE(payment_id, ?) WHERE table_id=? AND paid_at IS NULL",
         args: [paymentId, table.id]
       });
     }
-    closeBatch.push({
-      sql: "UPDATE table_orders SET status='delivered' WHERE table_id=? AND status IN ('pending','preparing','ready')",
-      args: [table.id]
-    });
+    if (!activeSess?.id && !checkoutReservationId) {
+      closeBatch.push({
+        sql: "UPDATE table_orders SET status='delivered' WHERE table_id=? AND status IN ('pending','preparing','ready')",
+        args: [table.id]
+      });
+    }
     closeBatch.push({
       sql: "UPDATE restaurant_tables SET current_status='available', current_reservation_id=NULL, draft_cart_json=NULL WHERE id=?",
       args: [table.id]
