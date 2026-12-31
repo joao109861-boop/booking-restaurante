@@ -730,7 +730,7 @@ test('buildVisitDiagnosticReport não vaza table_session do dia anterior quando 
   const stage2 = report.stages?.stage2 || {};
   assert.equal(stage2.checkInAt, null, 'Visita sem check-in não deve herdar checkInAt do dia anterior');
   assert.equal(stage2.checkOutAt, null, 'Visita sem check-in não deve herdar checkOutAt do dia anterior');
-  assert.equal(stage2.cleaningMin, null, 'Visita sem check-in não deve herdar cleaningMin do dia anterior');
+  assert.equal(stage2.cleaningMin, undefined, 'Tempo de limpeza da mesa foi removido da Etapa 2 do Relatório de Visita (pertence ao BI Operacional)');
 });
 
 test('Item 1: Garçom Exclusivo somado no total esperado da Etapa 4 (sem falso positivo e mantendo alerta em divergência real)', async () => {

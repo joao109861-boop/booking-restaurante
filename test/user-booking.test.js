@@ -419,6 +419,11 @@ function createStatefulMockServer({ simulateNoShowRelease = true } = {}) {
       return makeJsonResponse(200, { ok: true, payment_id: `tp-${seq++}` });
     }
 
+    const markCleanMatch = path.match(/^\/api\/restaurants\/([\w-]+)\/operational\/tables\/([\w-]+)\/mark-clean$/);
+    if (markCleanMatch && method === 'POST') {
+      return makeJsonResponse(200, { ok: true, table_id: markCleanMatch[2], table_status: 'available' });
+    }
+
     return makeJsonResponse(404, { error: `Rota não mockada: ${method} ${path}` });
   };
 
@@ -738,17 +743,21 @@ test('BI: ensureDemoProductUnitCosts, atribuição/turno de garçom, limpeza de 
   assert.ok(shiftRow.ended_at);
   assert.ok(shiftRow.worked_minutes >= 90);
 
-  // Simula status closed para validar limpeza pós-checkout pelo waiter-agent
-  await db.exec("ALTER TABLE table_sessions ADD COLUMN status TEXT DEFAULT 'closed'");
+  // Simula mesa em preparo (table_cleaning_logs) e valida que o waiter-agent chama POST /mark-clean via HTTP
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS table_cleaning_logs (
+      id TEXT PRIMARY KEY, restaurant_id TEXT, table_id TEXT, status TEXT, started_at TEXT
+    );
+    INSERT INTO table_cleaning_logs (id, restaurant_id, table_id, status, started_at)
+    VALUES ('cl-1', 'r1', '${visitRow.table_id}', 'cleaning', '${new Date(t0.getTime() + 170 * 60 * 1000).toISOString()}');
+  `);
   await runWaiterAgentJob({
     db,
     now: new Date(t0.getTime() + 180 * 60 * 1000),
     ignoreWindow: true,
     fetchFn: mock.fetchFn
   });
-  const tsRow = await db.prepare('SELECT cleaning_started_at, cleaning_completed_at FROM table_sessions WHERE id=?').get('ts-1');
-  assert.ok(tsRow.cleaning_started_at);
-  assert.ok(tsRow.cleaning_completed_at);
+  assert.ok(mock.calls.some(c => c.method === 'POST' && c.path.includes(`/operational/tables/${visitRow.table_id}/mark-clean`)), 'waiter-agent deve chamar POST /mark-clean via HTTP');
 
   // Confirma que NÃO criou tabelas de metas/custos fixos falsos
   const goalsTbl = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='financial_goals'").get();

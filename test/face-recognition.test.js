@@ -85,7 +85,7 @@ test('face-recognition HTTP flow: cadastro, LGPD, 1:1 login, replay, rate limit,
 
     // 0b. schema_version atualizado
     const meta = await db.prepare("SELECT value FROM app_schema_meta WHERE key='schema_version'").get();
-    assert.equal(meta?.value, '2026-12-26-v2');
+    assert.ok(String(meta?.value || '') >= '2026-12-26-v2', `schema_version deve ser >= 2026-12-26-v2 (atual: ${meta?.value})`);
 
     // 1. Registrar cliente
     const regRes = await fetch(`${baseUrl}/api/customer/auth/register`, {

@@ -441,10 +441,10 @@ test('Resumo operacional da mesa e transferência de mesa na Recepção', async 
     assert.equal(okTransfer.json.to_table_id, table2Id);
     assert.equal(okTransfer.json.to_table_code, 'Mesa 02');
 
-    // Mesa 01 volta a ficar livre; Mesa 02 recebe status, pedido e chamado de garçom
+    // Mesa 01 entra em preparo (cleaning) após saída de clientes ocupados; Mesa 02 recebe status, pedido e chamado de garçom
     const t1After = db.prepare('SELECT current_status FROM restaurant_tables WHERE id=?').get(table1Id);
     const t2After = db.prepare('SELECT current_status FROM restaurant_tables WHERE id=?').get(table2Id);
-    assert.equal(t1After.current_status, 'available');
+    assert.equal(t1After.current_status, 'cleaning');
     assert.equal(t2After.current_status, 'occupied');
 
     const t2Summary = await callApi('GET', `/api/restaurants/${createdRestId}/operational/tables/${table2Id}/summary`, null, mgrHeaders);

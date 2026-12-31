@@ -180,7 +180,7 @@ test('segurança de pedidos e checkout: tampered_order_price, underpaid_checkout
     assert.equal(validPayRes.status, 200, `Checkout legítimo falhou: ${validPayRes.rawBody}`);
 
     const tableAfterPay = db.prepare('SELECT current_status, current_reservation_id FROM restaurant_tables WHERE id=?').get(tableId);
-    assert.equal(tableAfterPay.current_status, 'available');
+    assert.equal(tableAfterPay.current_status, 'cleaning');
     assert.equal(tableAfterPay.current_reservation_id, null);
 
     const unpaidCount = db.prepare('SELECT COUNT(*) AS cnt FROM table_orders WHERE restaurant_id=? AND paid_at IS NULL').get(restId);

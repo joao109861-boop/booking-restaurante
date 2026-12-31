@@ -8,6 +8,35 @@ import { createClient } from '@libsql/client/web';
 const root = fileURLToPath(new URL('.', import.meta.url));
 const txStorage = new AsyncLocalStorage();
 
+// --- Métricas de banco por requisição (diagnóstico de latência / Server-Timing) ---
+const dbMetricsStorage = new AsyncLocalStorage();
+
+export function runWithDbMetrics(fn) {
+  const metrics = { queries: 0, totalMs: 0, slowestMs: 0, slowestSql: null, startedAt: performance.now() };
+  return dbMetricsStorage.run(metrics, () => fn(metrics));
+}
+
+export function getDbMetrics() {
+  return dbMetricsStorage.getStore() || null;
+}
+
+async function timed(sql, fn) {
+  const metrics = dbMetricsStorage.getStore();
+  if (!metrics) return fn();
+  const t0 = performance.now();
+  try {
+    return await fn();
+  } finally {
+    const ms = performance.now() - t0;
+    metrics.queries += 1;
+    metrics.totalMs += ms;
+    if (ms > metrics.slowestMs) {
+      metrics.slowestMs = ms;
+      metrics.slowestSql = String(sql || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    }
+  }
+}
+
 function isPlainObject(val) {
   return val !== null && typeof val === 'object' && !Array.isArray(val) && !(val instanceof Uint8Array) && !(val instanceof Date);
 }
@@ -82,16 +111,16 @@ export async function createDatabase() {
       prepare(sql) {
         return {
           async get(...rawArgs) {
-            const res = await getExecutor().execute({ sql, args: sanitizeArgsForTurso(rawArgs, sql) });
+            const res = await timed(sql, () => getExecutor().execute({ sql, args: sanitizeArgsForTurso(rawArgs, sql) }));
             if (!res.rows || res.rows.length === 0) return undefined;
             return rowToObject(res.columns, res.rows[0]);
           },
           async all(...rawArgs) {
-            const res = await getExecutor().execute({ sql, args: sanitizeArgsForTurso(rawArgs, sql) });
+            const res = await timed(sql, () => getExecutor().execute({ sql, args: sanitizeArgsForTurso(rawArgs, sql) }));
             return (res.rows || []).map(r => rowToObject(res.columns, r));
           },
           async run(...rawArgs) {
-            const res = await getExecutor().execute({ sql, args: sanitizeArgsForTurso(rawArgs, sql) });
+            const res = await timed(sql, () => getExecutor().execute({ sql, args: sanitizeArgsForTurso(rawArgs, sql) }));
             return {
               changes: Number(res.rowsAffected || 0),
               lastInsertRowid: res.lastInsertRowid != null ? Number(res.lastInsertRowid) : 0
@@ -109,14 +138,15 @@ export async function createDatabase() {
         }));
         if (activeTx) {
           for (const st of normalized) {
-            await activeTx.execute(st);
+            await timed(st.sql, () => activeTx.execute(st));
           }
           return;
         }
         // Chunk batches to stay well within libSQL HTTP payload limits
         const CHUNK = 80;
         for (let i = 0; i < normalized.length; i += CHUNK) {
-          await client.batch(normalized.slice(i, i + CHUNK), 'write');
+          const chunk = normalized.slice(i, i + CHUNK);
+          await timed(`BATCH(${chunk.length}): ${chunk[0]?.sql || ''}`, () => client.batch(chunk, 'write'));
         }
       },
 
@@ -165,13 +195,13 @@ export async function createDatabase() {
       const stmt = localDb.prepare(sql);
       return {
         async get(...rawArgs) {
-          return stmt.get(...sanitizeArgsForLocal(rawArgs, sql));
+          return timed(sql, () => stmt.get(...sanitizeArgsForLocal(rawArgs, sql)));
         },
         async all(...rawArgs) {
-          return stmt.all(...sanitizeArgsForLocal(rawArgs, sql));
+          return timed(sql, () => stmt.all(...sanitizeArgsForLocal(rawArgs, sql)));
         },
         async run(...rawArgs) {
-          const res = stmt.run(...sanitizeArgsForLocal(rawArgs, sql));
+          const res = await timed(sql, () => stmt.run(...sanitizeArgsForLocal(rawArgs, sql)));
           return {
             changes: Number(res.changes || 0),
             lastInsertRowid: res.lastInsertRowid != null ? Number(res.lastInsertRowid) : 0
