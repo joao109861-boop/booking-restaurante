@@ -116,10 +116,17 @@
           </div>
         </div>
 
-        <div class="standby-qr-box">
+        <div class="standby-qr-box" id="standbyCheckInBox">
           <p class="qr-help">Toque abaixo para iniciar sua visita e liberar o cardápio digital:</p>
           <button type="button" class="button primary large full-width" id="btnStandbyCheckIn">
             ✓ Fazer Check-in nesta Mesa
+          </button>
+        </div>
+
+        <div class="standby-qr-box" id="standbyCleaningBox" hidden style="display:none;">
+          <p class="qr-help" id="cleaningTimerText">Nossa equipe está preparando esta mesa. Precisa de auxílio?</p>
+          <button type="button" class="button secondary large full-width" id="btnCleaningCallWaiter">
+            🔔 Chamar Garçom
           </button>
         </div>
       </div>

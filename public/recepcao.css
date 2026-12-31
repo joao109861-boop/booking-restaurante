@@ -464,6 +464,17 @@
   background: #fffbeb;
   animation: pulse-orange 1.5s infinite;
 }
+.rec-table-btn.status-cleaning {
+  border-color: #7c3aed;
+  color: #5b21b6;
+  background: #f5f3ff;
+}
+.rec-table-btn.status-cleaning.cleaning-overdue {
+  border-color: #dc2626;
+  color: #991b1b;
+  background: #fef2f2;
+  animation: pulse-orange 1.3s infinite;
+}
 
 @keyframes pulse-orange {
   0% { transform: translate(-50%, -50%) scale(1); }
@@ -685,6 +696,10 @@
 .table-status-pill.status-blue { background: #e0f2fe; color: #0369a1; }
 .table-status-pill.status-red { background: #fee2e2; color: #991b1b; }
 .table-status-pill.status-orange { background: #fef3c7; color: #92400e; }
+.table-status-pill.status-cleaning { background: #ede9fe; color: #5b21b6; }
+.table-status-pill.status-cleaning.cleaning-overdue { background: #fee2e2; color: #991b1b; }
+.rec-cleaning-timer { font-size: 0.72rem; font-weight: 700; color: #5b21b6; margin-top: 2px; }
+.rec-cleaning-timer.is-overdue { color: #b91c1c; }
 
 /* Lista de Reservas do Dia */
 .rec-reservations-list {

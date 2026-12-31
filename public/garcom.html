@@ -35,6 +35,13 @@
     .table-quick-card.status-blue { border-color: #0284c7; }
     .table-quick-card.status-red { border-color: #dc2626; }
     .table-quick-card.status-orange { border-color: #f59e0b; background: #fffbeb; }
+    .table-quick-card.status-cleaning { border-color: #7c3aed; background: #f5f3ff; }
+    .table-quick-card.status-cleaning.cleaning-overdue { border-color: #dc2626; background: #fef2f2; animation: pulseWaiterCall 1.2s infinite ease-in-out; }
+    .cleaning-timer-badge { display: inline-block; margin-top: 4px; font-size: 0.72rem; font-weight: 700; color: #5b21b6; background: #ede9fe; padding: 2px 7px; border-radius: 999px; }
+    .cleaning-timer-badge.is-overdue { color: #991b1b; background: #fee2e2; }
+    .btn-mark-clean { margin-top: 0.45rem; width: 100%; background: #7c3aed; color: #fff; border: none; border-radius: 8px; padding: 5px 8px; font-size: 0.78rem; font-weight: 700; cursor: pointer; }
+    .btn-mark-clean:hover { background: #6d28d9; }
+    .btn-mark-clean:disabled { opacity: 0.65; cursor: not-allowed; }
     .t-code { font-family: Montserrat, Arial, sans-serif; font-weight: 800; font-size: 1.15rem; color: var(--forest, #0F2A26); }
 
     /* Alerta Visual Pulsante para Chamado de Garçom na Mesa */
@@ -570,6 +577,24 @@
         if (t.current_status === 'occupied') { col = 'status-red'; lbl = 'Ocupada'; }
         if (t.current_status === 'bill_requested') { col = 'status-orange'; lbl = 'Conta'; }
         if (t.current_status === 'reserved') { col = 'status-blue'; lbl = 'Reservada'; }
+        const isCleaning = t.current_status === 'cleaning';
+        let cleaningElapsedMin = 0;
+        let cleaningOverdue = false;
+        if (isCleaning) {
+          col = 'status-cleaning';
+          lbl = '🧹 Em Preparo';
+          const bufferMin = Number(t.cleaning_buffer_min || 15);
+          if (t.cleaning_started_at) {
+            const raw = String(t.cleaning_started_at);
+            const norm = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(raw) ? raw.replace(' ', 'T') + 'Z' : raw;
+            const ms = Date.parse(norm);
+            cleaningElapsedMin = Number.isFinite(ms) ? Math.max(0, Math.floor((Date.now() - ms) / 60000)) : 0;
+          } else {
+            cleaningElapsedMin = Math.floor(Number(t.cleaning_elapsed_min || 0));
+          }
+          cleaningOverdue = cleaningElapsedMin >= bufferMin;
+          if (cleaningOverdue) col += ' cleaning-overdue';
+        }
 
         const tokenParam = t.qr_code_token || t.id || '';
         const canCheckout = (t.current_status === 'occupied' || t.current_status === 'bill_requested');
@@ -588,6 +613,9 @@
           <div class="t-code">${t.table_code}</div>
           <small style="color:#64748b;">${t.area_name || 'Salão'}</small>
           <div style="font-weight:700; font-size:0.8rem; margin-top:0.3rem;">${lbl}</div>
+          ${isCleaning ? `
+            <div class="cleaning-timer-badge ${cleaningOverdue ? 'is-overdue' : ''}">⏱ Em preparo há ${cleaningElapsedMin} min</div>
+          ` : ''}
           ${hasOrderReady ? `
             <div class="call-badge-active" style="background:#10b981;">🍽 Prato Pronto!</div>
           ` : hasWaiterCall ? `
@@ -597,12 +625,45 @@
             <span style="max-width:85px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${t.assigned_waiter_name ? 'Garçom: ' + t.assigned_waiter_name : 'Sem garçom atribuído'}">👤 ${t.assigned_waiter_name || 'Salão'}</span>
             <button type="button" class="btn-assign-waiter" data-table-id="${t.id}" data-table-code="${t.table_code}" data-current="${t.assigned_waiter_name || ''}" style="background:none; border:none; cursor:pointer; font-size:0.8rem; padding:0 1px;" title="Atribuir / Alterar Garçom">✏️</button>
           </div>
+          ${isCleaning ? `
+            <button type="button" class="btn-mark-clean" data-table-id="${t.id}" data-table-code="${t.table_code}">✓ Liberar Mesa</button>
+          ` : ''}
           ${canCheckout && tokenParam ? `
             <div style="margin-top:0.4rem;">
               <a href="/checkout.html?token=${encodeURIComponent(tokenParam)}&origin=garcom" class="button primary small" style="text-decoration:none; padding:3px 8px; font-size:0.75rem; border-radius:6px; display:block; background:${t.current_status==='bill_requested'?'#f97316':'#0284c7'};">Cobrar 💳</a>
             </div>
           ` : ''}
         `;
+
+        const btnMarkClean = card.querySelector('.btn-mark-clean');
+        if (btnMarkClean) {
+          btnMarkClean.onclick = async (e) => {
+            e.stopPropagation();
+            btnMarkClean.disabled = true;
+            btnMarkClean.textContent = 'Liberando...';
+            try {
+              const res = await fetch(`/api/restaurants/${restId}/operational/tables/${t.id}/mark-clean`, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+              });
+              const resData = await res.json().catch(() => ({}));
+              if (res.ok) {
+                notice(resData.message || `Mesa ${t.table_code} liberada!`, false);
+                loadData();
+              } else {
+                notice(resData.error || 'Erro ao liberar mesa.');
+                btnMarkClean.disabled = false;
+                btnMarkClean.textContent = '✓ Liberar Mesa';
+              }
+            } catch (err) {
+              notice(err.message);
+              btnMarkClean.disabled = false;
+              btnMarkClean.textContent = '✓ Liberar Mesa';
+            }
+          };
+        }
 
         const btnAssign = card.querySelector('.btn-assign-waiter');
         if (btnAssign) {

@@ -240,15 +240,15 @@ export function renderTablesTab(container, data, { currentLayer = 'financial', s
       const icon = min > 90 ? '⏰' : (min > 0 ? '🕒' : '⚪');
       return `<span class="bi-map-badge">${icon} ${tbl.live_session ? `${min} min ocupada` : 'Desocupada'}</span>`;
     }
-    return `<span class="bi-map-badge">Status: ${escapeHtml(tbl.operational_status)}</span>`;
+    return `<span class="bi-map-badge">${tbl.operational_status === 'cleaning' ? '🧹 Em Preparo' : `Status: ${escapeHtml(tbl.operational_status)}`}</span>`;
   };
 
   container.innerHTML = `
     <div class="bi-kpi-grid">
-      <article class="bi-kpi"><span>Ocupação Atual</span><strong>${k.occupied_now} / ${k.total_tables}</strong><small>Taxa no período: ${formatMetricObj(k.occupancy_rate_pct, formatPct)}</small></article>
+      <article class="bi-kpi"><span>Ocupação Atual</span><strong>${k.occupied_now} / ${k.total_tables}</strong><small>${k.cleaning_now ? `🧹 ${k.cleaning_now} em preparo · ` : ''}Taxa no período: ${formatMetricObj(k.occupancy_rate_pct, formatPct)}</small></article>
       <article class="bi-kpi"><span>RevPASH Geral</span><strong>${formatMetricObj(k.revpash, v => formatPYG(v, cur))}</strong><small>Receita por assento-hora disponível</small></article>
       <article class="bi-kpi"><span>Giro & Permanência</span><strong>${k.total_turnover} sessões</strong><small>Média/mesa: ${k.avg_turnover_per_table} · Permanência: ${k.avg_stay_min ?? 'Indisponível'} min</small></article>
-      <article class="bi-kpi"><span>Tempos Operacionais</span><strong>1º Pedido: ${k.avg_time_to_first_order_min ?? '—'} min</strong><small>Fechamento: ${k.avg_bill_closing_min ?? '—'} min · Limpeza: ${k.avg_cleaning_min ?? '—'} min</small></article>
+      <article class="bi-kpi"><span>Tempos Operacionais</span><strong>1º Pedido: ${k.avg_time_to_first_order_min ?? '—'} min</strong><small>Fechamento: ${k.avg_bill_closing_min ?? '—'} min · Preparo mesa: ${k.avg_prep_time_min ?? k.avg_cleaning_min ?? '—'} min</small></article>
       <article class="bi-kpi"><span>Reservas por Mesa</span><strong>${mostRes ? `${escapeHtml(mostRes.table_code)} (${mostRes.count})` : 'Sem reservas'}</strong><small>${leastRes ? `Menos reservada: ${escapeHtml(leastRes.table_code)} (${leastRes.count}) · ` : ''}Total: ${k.total_table_reservations ?? 0} reservas</small></article>
     </div>
 

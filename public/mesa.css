@@ -219,6 +219,13 @@
 }
 .live-status-pill.status-orange .status-dot { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
 
+.live-status-pill.status-cleaning {
+  background: rgba(124, 58, 237, 0.2);
+  border-color: #a78bfa;
+  color: #ddd6fe;
+}
+.live-status-pill.status-cleaning .status-dot { background: #a78bfa; box-shadow: 0 0 8px #a78bfa; }
+
 /* Corpo Principal */
 .tablet-main {
   flex: 1;
@@ -264,6 +271,11 @@
   box-shadow: 0 0 25px rgba(239, 68, 68, 0.2);
 }
 
+.standby-screen.status-cleaning {
+  border-color: #a78bfa;
+  box-shadow: 0 0 28px rgba(124, 58, 237, 0.3);
+}
+
 .standby-card {
   max-width: 540px;
   width: 100%;
@@ -290,6 +302,11 @@
 .standby-screen.status-red .large-status-circle {
   background: #ef4444;
   box-shadow: 0 0 20px #ef4444;
+}
+
+.standby-screen.status-cleaning .large-status-circle {
+  background: #a78bfa;
+  box-shadow: 0 0 20px #7c3aed;
 }
 
 .standby-status-indicator h2 {

@@ -338,17 +338,20 @@ function renderStep2Layout() {
 
     // Mapeia disponibilidade das mesas
     const availabilityMap = new Map();
+    const cleaningMap = new Map();
     (state.tables || []).forEach(t => {
       availabilityMap.set(t.id, t.status_color || (t.available ? 'green' : 'red'));
+      if (t.is_cleaning || t.current_status === 'cleaning') cleaningMap.set(t.id, true);
     });
 
     for (let i = 0; i < tables.length; i++) {
       const table = tables[i];
       if (table.layout_x == null || table.layout_y == null) continue;
 
-      const statusColor = availabilityMap.get(table.id) || (table.current_status === 'available' ? 'green' : (table.current_status === 'reserved' ? 'blue' : 'red'));
+      const isCleaningNow = Boolean(cleaningMap.get(table.id) || table.current_status === 'cleaning');
+      const statusColor = availabilityMap.get(table.id) || (table.current_status === 'available' || table.current_status === 'cleaning' ? 'green' : (table.current_status === 'reserved' ? 'blue' : 'red'));
       let statusClass = 'status-available';
-      let statusLabel = 'Disponível';
+      let statusLabel = isCleaningNow ? 'Disponível (em preparo agora)' : 'Disponível';
       if (statusColor === 'blue') {
         statusClass = 'status-reserved';
         statusLabel = 'Reservada';
@@ -366,6 +369,13 @@ function renderStep2Layout() {
       marker.setAttribute('aria-label', `${table.table_code || 'Mesa'} - ${statusLabel}`);
       marker.innerHTML = tableTypeIcon(table.icon_key);
       marker.setAttribute('data-table-id', table.id);
+      if (isCleaningNow && statusColor === 'green') {
+        const cleanTag = document.createElement('span');
+        cleanTag.className = 'detail-table-forecast';
+        cleanTag.style.cssText = 'background:#7c3aed;color:#fff;';
+        cleanTag.textContent = '🧹 Em preparo agora';
+        marker.append(cleanTag);
+      }
 
       if (state.selectedTables.some(t => t.id === table.id)) {
         marker.classList.add('is-selected', 'is-multi-selected');

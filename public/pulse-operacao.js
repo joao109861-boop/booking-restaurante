@@ -176,7 +176,7 @@ function renderDashboard(data) {
 
   $('kpiIodAtualVal').textContent = `${kpis.iod_atual}%`;
   $('kpiIodAtualVal').style.color = pulse.color;
-  $('kpiIodAtualSub').textContent = `${kpis.mesas_ocupadas} de ${kpis.total_mesas} mesas ocupadas agora`;
+  $('kpiIodAtualSub').textContent = `${kpis.mesas_ocupadas} de ${kpis.total_tables || kpis.total_mesas} mesas ocupadas agora${kpis.mesas_em_preparo ? ` · 🧹 ${kpis.mesas_em_preparo} em preparo` : ''}`;
   $('kpiIodAtualBadge').textContent = pulse.label;
   $('kpiIodAtualBadge').style.backgroundColor = pulse.bg_color;
   $('kpiIodAtualBadge').style.color = pulse.color;
@@ -205,7 +205,9 @@ function renderDashboard(data) {
   $('kpiIprBadge').textContent = pulse.ipr_badge || '⭐ Ativo';
 
   $('statDuration').textContent = kpis.tempo_medio_permanencia_min !== null ? `${kpis.tempo_medio_permanencia_min} min` : 'Indisponível';
-  $('statBuffer').textContent = `${kpis.tempo_preparacao_mesas_min} min`;
+  $('statBuffer').textContent = kpis.tempo_real_preparo_mesas_min != null
+    ? `${kpis.tempo_preparacao_mesas_min} min (média real: ${kpis.tempo_real_preparo_mesas_min} min)`
+    : `${kpis.tempo_preparacao_mesas_min} min`;
   $('statNoShow').textContent = kpis.taxa_no_show_percent !== null ? `${kpis.taxa_no_show_percent}%` : 'Indisponível';
   $('statAccuracy').textContent = kpis.precisao_previsao_percent !== null ? `${kpis.precisao_previsao_percent}%` : 'Indisponível';
 

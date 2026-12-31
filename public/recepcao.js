@@ -599,8 +599,20 @@ function getOrderStatusMeta(status) {
 function getTableStatusMeta(status) {
   if (status === 'occupied') return { colorClass: 'status-red', label: 'Ocupada' };
   if (status === 'bill_requested') return { colorClass: 'status-orange', label: 'Conta' };
+  if (status === 'cleaning') return { colorClass: 'status-cleaning', label: 'Em Preparo' };
   if (status === 'reserved') return { colorClass: 'status-blue', label: 'Reservada' };
   return { colorClass: 'status-green', label: 'Livre' };
+}
+
+function getCleaningElapsedMin(table) {
+  if (!table || table.current_status !== 'cleaning') return 0;
+  if (table.cleaning_started_at) {
+    const raw = String(table.cleaning_started_at);
+    const norm = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(raw) ? raw.replace(' ', 'T') + 'Z' : raw;
+    const ms = Date.parse(norm);
+    if (Number.isFinite(ms)) return Math.max(0, Math.floor((Date.now() - ms) / 60000));
+  }
+  return Math.max(0, Math.floor(Number(table.cleaning_elapsed_min || 0)));
 }
 
 function syncActiveTableHighlight() {
@@ -621,6 +633,8 @@ function buildTablesRenderSignature() {
       area_name: t.area_name,
       capacity_max: t.capacity_max,
       current_status: t.current_status,
+      cleaning_started_at: t.cleaning_started_at || '',
+      cleaning_elapsed_min: t.cleaning_elapsed_min ?? '',
       pairing_code: t.pairing_code,
       device_paired: Boolean(t.device_paired),
       device_label: t.device_label || '',
@@ -746,23 +760,26 @@ function renderMap() {
     const x = t.layout_x != null ? Number(t.layout_x) : ((index % 5) * 18 + 12);
     const y = t.layout_y != null ? Number(t.layout_y) : (Math.floor(index / 5) * 28 + 20);
     const { colorClass, label: statusLabel } = getTableStatusMeta(t.current_status);
+    const isCleaning = t.current_status === 'cleaning';
+    const cleanMin = isCleaning ? getCleaningElapsedMin(t) : 0;
+    const cleanOverdue = isCleaning && cleanMin >= Number(t.cleaning_buffer_min || 15);
 
     const node = document.createElement('div');
     node.setAttribute('role', 'button');
     node.setAttribute('tabindex', '0');
     node.dataset.tableId = t.id;
-    node.className = `rec-table-btn ${colorClass}`;
+    node.className = `rec-table-btn ${colorClass}${cleanOverdue ? ' cleaning-overdue' : ''}`;
     if (state.selectedTable?.id === t.id) node.classList.add('is-active');
 
     node.style.left = `${x}%`;
     node.style.top = `${y}%`;
-    node.title = `${t.table_code} (${statusLabel}) — clique para ações ou QR`;
+    node.title = `${t.table_code} (${statusLabel}${isCleaning ? ` · ${cleanMin} min` : ''}) — clique para ações ou QR`;
 
     node.innerHTML = `
       <span class="tbl-device-dot ${t.device_paired ? 'linked' : 'unlinked'}" title="${esc(t.device_paired ? `Tablet vinculado (${t.device_label || 'ativo'})` : 'Sem tablet vinculado')}"></span>
       <button type="button" class="rec-table-qr-mini" title="Abrir QR Code do tablet desta mesa" aria-label="Abrir QR Code da ${esc(t.table_code)}">QR</button>
       <span class="tbl-code">${esc(t.table_code)}</span>
-      <span class="tbl-info">${statusLabel}</span>
+      <span class="tbl-info">${isCleaning ? `🧹 ${cleanMin}m` : statusLabel}</span>
     `;
 
     canvas.appendChild(node);
@@ -795,6 +812,9 @@ function renderTablesQrGrid() {
 
   state.tables.forEach(t => {
     const { colorClass, label: statusLabel } = getTableStatusMeta(t.current_status);
+    const isCleaning = t.current_status === 'cleaning';
+    const cleanMin = isCleaning ? getCleaningElapsedMin(t) : 0;
+    const cleanOverdue = isCleaning && cleanMin >= Number(t.cleaning_buffer_min || 15);
     const pairingCode = t.pairing_code || '';
     const pairUrl = pairingCode
       ? `${location.origin}/mesa.html?pair=${encodeURIComponent(pairingCode)}`
@@ -814,8 +834,9 @@ function renderTablesQrGrid() {
           <strong>${esc(t.table_code)}</strong>
           <small>${esc(t.area_name || 'Salão')} · ${esc(t.capacity_max || 4)} lug.</small>
         </div>
-        <span class="table-status-pill ${colorClass}">${esc(statusLabel)}</span>
+        <span class="table-status-pill ${colorClass}${cleanOverdue ? ' cleaning-overdue' : ''}">${esc(isCleaning ? `🧹 ${statusLabel} (${cleanMin}m)` : statusLabel)}</span>
       </div>
+      ${isCleaning ? `<button type="button" class="button primary small rec-btn-mark-clean" data-table-id="${esc(t.id)}" style="width:100%; background:#7c3aed; margin-bottom:6px;">✓ Liberar Mesa</button>` : ''}
       <div class="rec-table-qr-img-wrap">
         ${qrImgUrl
           ? `<img src="${esc(qrImgUrl)}" alt="QR Code ${esc(t.table_code)}" loading="lazy" width="132" height="132">`
@@ -833,6 +854,16 @@ function renderTablesQrGrid() {
         <button type="button" class="button ghost small" data-card-actions data-table-id="${esc(t.id)}">⚙️ Ações</button>
       </div>
     `;
+
+    const btnMarkClean = card.querySelector('.rec-btn-mark-clean');
+    if (btnMarkClean) {
+      btnMarkClean.addEventListener('click', async ev => {
+        ev.stopPropagation();
+        btnMarkClean.disabled = true;
+        btnMarkClean.textContent = 'Liberando...';
+        await markTableClean(t.id);
+      });
+    }
 
     grid.appendChild(card);
   });
@@ -870,6 +901,20 @@ function selectTable(table, { openModal = false } = {}) {
     btnWalkIn.textContent = 'Check-in Walk-in (Entrada sem Reserva) →';
     btnWalkIn.onclick = () => openWalkInModal(table);
     actions.appendChild(btnWalkIn);
+  } else if (status === 'cleaning') {
+    const cleanMin = getCleaningElapsedMin(table);
+    const cleanOverdue = cleanMin >= Number(table.cleaning_buffer_min || 15);
+    pill.classList.add('status-cleaning');
+    if (cleanOverdue) pill.classList.add('cleaning-overdue');
+    pill.textContent = `🧹 Em Preparo (${cleanMin} min)`;
+
+    const btnMarkClean = document.createElement('button');
+    btnMarkClean.type = 'button';
+    btnMarkClean.className = 'button primary small';
+    btnMarkClean.style.background = '#7c3aed';
+    btnMarkClean.textContent = '✓ Liberar Mesa (Pronta)';
+    btnMarkClean.onclick = () => markTableClean(table.id);
+    actions.appendChild(btnMarkClean);
   } else if (status === 'reserved') {
     pill.classList.add('status-blue');
     pill.textContent = '🔵 Reservada';
@@ -890,11 +935,18 @@ function selectTable(table, { openModal = false } = {}) {
     pill.classList.add(status === 'bill_requested' ? 'status-orange' : 'status-red');
     pill.textContent = status === 'bill_requested' ? '🟠 Conta Solicitada' : '🔴 Ocupada';
 
+    const btnSendClean = document.createElement('button');
+    btnSendClean.type = 'button';
+    btnSendClean.className = 'button secondary small';
+    btnSendClean.textContent = 'Encerrar → Em Preparo 🧹';
+    btnSendClean.onclick = () => releaseTable(table.id, { sendToCleaning: true });
+    actions.appendChild(btnSendClean);
+
     const btnRelease = document.createElement('button');
     btnRelease.type = 'button';
     btnRelease.className = 'button primary small';
-    btnRelease.textContent = 'Confirmar Pagamento & Liberar Mesa ✓';
-    btnRelease.onclick = () => releaseTable(table.id);
+    btnRelease.textContent = 'Liberar Imediatamente ✓';
+    btnRelease.onclick = () => releaseTable(table.id, { sendToCleaning: false });
     actions.appendChild(btnRelease);
   }
 
@@ -943,6 +995,9 @@ function updateTableActionsHeader(table) {
     if (status === 'available') {
       pillEl.classList.add('status-green');
       pillEl.textContent = '🟢 Livre';
+    } else if (status === 'cleaning') {
+      pillEl.classList.add('status-cleaning');
+      pillEl.textContent = `🧹 Em Preparo (${getCleaningElapsedMin(table)} min)`;
     } else if (status === 'reserved') {
       pillEl.classList.add('status-blue');
       pillEl.textContent = '🔵 Reservada';
@@ -1060,6 +1115,15 @@ function renderTableActionsDynamicSections() {
           <button type="button" class="button primary small" id="taWalkInBtn">Check-in Walk-in (Entrada sem Reserva) →</button>
         </div>
       `;
+    } else if (status === 'cleaning') {
+      const cleanMin = getCleaningElapsedMin(summaryTable);
+      const bufferMin = Number(summary?.cleaning_buffer_min || summaryTable.cleaning_buffer_min || 15);
+      bodyHtml = `
+        <p class="rec-actions-meta"><strong>Mesa em preparo/limpeza</strong> há <strong>${cleanMin} min</strong> (limite configurado: ${bufferMin} min). Disponível para reserva futura.</p>
+        <div class="rec-actions-btn-row">
+          <button type="button" class="button primary small" id="taMarkCleanBtn" style="background:#7c3aed;">✓ Liberar Mesa (Pronta)</button>
+        </div>
+      `;
     } else if (status === 'reserved') {
       const guestName = reservation?.customer_name || summaryTable.customer_name || 'Cliente agendado';
       const resTime = reservation?.reservation_time || summaryTable.reservation_time || '';
@@ -1078,8 +1142,9 @@ function renderTableActionsDynamicSections() {
         : `<p class="rec-actions-meta">Mesa em atendimento presencial.${dwTag}</p>`;
       bodyHtml = `
         ${guestLine}
-        <div class="rec-actions-btn-row">
-          <button type="button" class="button primary small" id="taReleaseBtn">Confirmar Pagamento &amp; Liberar Mesa ✓</button>
+        <div class="rec-actions-btn-row" style="gap:6px; flex-wrap:wrap;">
+          <button type="button" class="button secondary small" id="taReleaseCleanBtn">Encerrar → Em Preparo 🧹</button>
+          <button type="button" class="button primary small" id="taReleaseBtn">Liberar Imediatamente ✓</button>
         </div>
       `;
     }
@@ -1090,10 +1155,28 @@ function renderTableActionsDynamicSections() {
       closeTableActionsModal();
       openWalkInModal(table);
     });
+    statusSec.querySelector('#taMarkCleanBtn')?.addEventListener('click', async ev => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      await markTableClean(table.id);
+      if (state.actionsModalTableId === table.id) {
+        await fetchTableActionsSummary(table.id, { silent: true });
+      }
+      if (btn.isConnected) btn.disabled = false;
+    });
+    statusSec.querySelector('#taReleaseCleanBtn')?.addEventListener('click', async ev => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      await releaseTable(table.id, { sendToCleaning: true });
+      if (state.actionsModalTableId === table.id) {
+        await fetchTableActionsSummary(table.id, { silent: true });
+      }
+      if (btn.isConnected) btn.disabled = false;
+    });
     statusSec.querySelector('#taReleaseBtn')?.addEventListener('click', async ev => {
       const btn = ev.currentTarget;
       btn.disabled = true;
-      await releaseTable(table.id);
+      await releaseTable(table.id, { sendToCleaning: false });
       if (state.actionsModalTableId === table.id) {
         await fetchTableActionsSummary(table.id, { silent: true });
       }
@@ -1210,7 +1293,7 @@ function renderTableActionsDynamicSections() {
   const transferSec = $('taTransferSection');
   const transferWrap = $('taTransferWrap');
   if (transferSec && transferWrap) {
-    if (summaryTable.current_status === 'available') {
+    if (summaryTable.current_status === 'available' || summaryTable.current_status === 'cleaning') {
       transferSec.hidden = true;
     } else {
       transferSec.hidden = false;
@@ -1461,16 +1544,37 @@ async function handleWalkInSubmit(ev) {
   }
 }
 
-// Liberar Mesa
-async function releaseTable(tableId) {
+// Liberar Mesa (com opção de enviar para preparo ou liberar direto)
+async function releaseTable(tableId, { sendToCleaning = false } = {}) {
   try {
     const res = await fetch(`/api/restaurants/${state.restaurantId}/operational/tables/${tableId}/release`, {
-      method: 'POST'
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ send_to_cleaning: Boolean(sendToCleaning) })
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Erro ao liberar mesa.');
 
     notice(data.message, false);
+    loadDashboard();
+  } catch (err) {
+    notice(err.message);
+  }
+}
+
+// Finalizar preparo/limpeza e liberar mesa (qualquer membro da equipe)
+async function markTableClean(tableId) {
+  try {
+    const res = await fetch(`/api/restaurants/${state.restaurantId}/operational/tables/${tableId}/mark-clean`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Erro ao finalizar preparo da mesa.');
+
+    notice(data.message || 'Mesa liberada e pronta!', false);
     loadDashboard();
   } catch (err) {
     notice(err.message);

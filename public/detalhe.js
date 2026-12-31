@@ -1355,6 +1355,8 @@ function tablesPanel(data) {
       let statusInfo = getMockStatusForTable(table, i);
       if (table.current_status === 'available') {
         statusInfo = { status: 'available', label: 'Disponível', class: 'status-available' };
+      } else if (table.current_status === 'cleaning') {
+        statusInfo = { status: 'cleaning', label: 'Em Preparo (disponível para reserva)', class: 'status-cleaning' };
       } else if (table.current_status === 'occupied') {
         statusInfo = { status: 'occupied', label: 'Ocupada', class: 'status-occupied', forecastMin: 25 };
       } else if (table.current_status === 'reserved') {
@@ -1379,8 +1381,8 @@ function tablesPanel(data) {
       marker.addEventListener('click', (e) => {
         e.stopPropagation();
 
-        if (statusInfo.status !== 'available') {
-          notice(`A mesa ${table.table_code || ''} está ${statusInfo.label.toLowerCase()}. Toque em uma mesa verde (disponível) para reservar.`);
+        if (statusInfo.status !== 'available' && statusInfo.status !== 'cleaning') {
+          notice(`A mesa ${table.table_code || ''} está ${statusInfo.label.toLowerCase()}. Toque em uma mesa verde (disponível) ou em preparo para reservar.`);
           return;
         }
 

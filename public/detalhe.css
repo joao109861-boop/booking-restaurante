@@ -204,6 +204,10 @@
   color: #dc2626; /* Vermelho */
 }
 
+.detail-table-marker.status-cleaning {
+  color: #7c3aed; /* Roxo — Em Preparo (disponível para reserva) */
+}
+
 .detail-table-marker:hover svg {
   filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.42));
 }

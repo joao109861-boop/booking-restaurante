@@ -435,6 +435,9 @@ function updateUI() {
     if (status === 'available') {
       pill.classList.add('status-green');
       pillText.textContent = '🟢 Livre';
+    } else if (status === 'cleaning') {
+      pill.classList.add('status-cleaning');
+      pillText.textContent = '🧹 Em Preparo';
     } else if (status === 'reserved') {
       pill.classList.add('status-blue');
       pillText.textContent = '🔵 Reservada';
@@ -473,7 +476,37 @@ function updateUI() {
 
     standbyScreen.className = 'standby-screen';
 
-    if (status === 'reserved') {
+    if (status === 'cleaning') {
+      standbyScreen.classList.add('status-cleaning');
+      const elapsedMin = Math.max(0, Math.floor(Number(table.cleaning_elapsed_min || 0)));
+      $('standbyHeadline').textContent = '🧹 Mesa em Preparo';
+      $('standbySubhead').textContent = 'Nossa equipe está higienizando e preparando esta mesa. Aguarde a liberação para acessar o cardápio.';
+      $('standbyReservationInfo').hidden = true;
+      $('standbyReservationInfo').style.setProperty('display', 'none', 'important');
+      if ($('guestCheckinSection')) {
+        $('guestCheckinSection').hidden = true;
+        $('guestCheckinSection').style.setProperty('display', 'none', 'important');
+      }
+      if ($('standbyCheckInBox')) {
+        $('standbyCheckInBox').hidden = true;
+        $('standbyCheckInBox').style.setProperty('display', 'none', 'important');
+      }
+      if ($('standbyCleaningBox')) {
+        $('standbyCleaningBox').hidden = false;
+        $('standbyCleaningBox').style.setProperty('display', 'block', 'important');
+      }
+      if ($('cleaningTimerText')) {
+        $('cleaningTimerText').textContent = `Em preparo há ${elapsedMin} min (previsão até ${Number(table.cleaning_buffer_min || 15)} min). Precisa de auxílio?`;
+      }
+    } else if (status === 'reserved') {
+      if ($('standbyCheckInBox')) {
+        $('standbyCheckInBox').hidden = false;
+        $('standbyCheckInBox').style.setProperty('display', 'block', 'important');
+      }
+      if ($('standbyCleaningBox')) {
+        $('standbyCleaningBox').hidden = true;
+        $('standbyCleaningBox').style.setProperty('display', 'none', 'important');
+      }
       standbyScreen.classList.add('status-blue');
       $('standbyHeadline').textContent = `Mesa Reservada para ${state.reservation?.customer_name || 'Cliente'}`;
       $('standbySubhead').textContent = `Horário agendado: ${state.reservation?.reservation_time || 'Hoje'}. Faça o check-in ao sentar.`;
@@ -495,6 +528,14 @@ function updateUI() {
         $('guestCheckinSection').style.setProperty('display', 'block', 'important');
       }
     } else {
+      if ($('standbyCheckInBox')) {
+        $('standbyCheckInBox').hidden = false;
+        $('standbyCheckInBox').style.setProperty('display', 'block', 'important');
+      }
+      if ($('standbyCleaningBox')) {
+        $('standbyCleaningBox').hidden = true;
+        $('standbyCleaningBox').style.setProperty('display', 'none', 'important');
+      }
       standbyScreen.classList.add('status-green');
       $('standbyHeadline').textContent = 'Mesa Livre e Pronta para Receber';
       $('standbySubhead').textContent = 'Acomode-se confortavelmente. Toque no botão abaixo para desbloquear o cardápio digital.';
@@ -1485,30 +1526,34 @@ function startWaiterCooldown(seconds) {
 }
 
 function updateWaiterCooldownButton() {
-  const btn = $('btnCallWaiter');
-  if (!btn) return;
+  const buttons = [$('btnCallWaiter'), $('btnCleaningCallWaiter')].filter(Boolean);
+  if (!buttons.length) return;
 
   const now = Date.now();
   const remainingMs = (state.waiterCooldownUntil || 0) - now;
 
   if (remainingMs > 0) {
-    btn.disabled = true;
     const remainingSec = Math.ceil(remainingMs / 1000);
     const m = Math.floor(remainingSec / 60);
     const s = remainingSec % 60;
     const timeStr = `${m}:${s < 10 ? '0' : ''}${s}`;
-    btn.textContent = `🔔 Garçom Chamado (${timeStr})`;
-    btn.style.opacity = '0.7';
-    btn.style.cursor = 'not-allowed';
+    for (const btn of buttons) {
+      btn.disabled = true;
+      btn.textContent = `🔔 Garçom Chamado (${timeStr})`;
+      btn.style.opacity = '0.7';
+      btn.style.cursor = 'not-allowed';
+    }
 
     if (!state.cooldownInterval) {
       state.cooldownInterval = setInterval(updateWaiterCooldownButton, 1000);
     }
   } else {
-    btn.disabled = false;
-    btn.textContent = '🔔 Chamar Garçom';
-    btn.style.opacity = '1';
-    btn.style.cursor = 'pointer';
+    for (const btn of buttons) {
+      btn.disabled = false;
+      btn.textContent = '🔔 Chamar Garçom';
+      btn.style.opacity = '1';
+      btn.style.cursor = 'pointer';
+    }
     if (state.cooldownInterval) {
       clearInterval(state.cooldownInterval);
       state.cooldownInterval = null;
@@ -1707,6 +1752,7 @@ async function init() {
   if ($('btnRequestGuestCheckin')) $('btnRequestGuestCheckin').onclick = requestGuestCheckin;
   $('btnSendOrderToKitchen').onclick = sendOrder;
   $('btnCallWaiter').onclick = callWaiter;
+  if ($('btnCleaningCallWaiter')) $('btnCleaningCallWaiter').onclick = callWaiter;
   $('btnRequestBill').onclick = requestBill;
   if ($('btnPartialPayment')) $('btnPartialPayment').onclick = openPartialPaymentModal;
   if ($('btnTransferOwnership')) $('btnTransferOwnership').onclick = openTransferOwnershipModal;
